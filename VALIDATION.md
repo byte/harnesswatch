@@ -11,6 +11,12 @@ The Linux adapter uses the [network namespace view](https://man7.org/linux/man-p
 
 Windows uses [owner-PID TCP tables](https://learn.microsoft.com/en-us/windows/win32/api/iphlpapi/nf-iphlpapi-getextendedtcptable) and [process times](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-getprocesstimes). The [UDP owner row](https://learn.microsoft.com/en-us/windows/win32/api/udpmib/ns-udpmib-mib_udprow_owner_pid) has no remote peer. Reports request [OBJ_DONT_REPARSE](https://learn.microsoft.com/en-us/windows/win32/api/ntdef/ns-ntdef-_object_attributes) for the entire path below the drive root. Run `py -3 -B -m unittest -q test_windows test_portable` on Windows. The NTFS test is skipped elsewhere.
 
+### Focused M2 checks
+
+On the intended host run `python3 -B verify_portable.py` on Linux or `py -3 -B verify_portable.py` on Windows. This separate opt-in utility opens real loopback sockets. In the verifier process only, it selects its own interpreter and loopback addresses instead of vendor candidates and public addresses. It uses the live OS table and ownership code. The independent receiver verifies one byte and the sender port on every connection. By default eight clients stay open across two snapshots and another eight complete strictly between them per protocol. The latter measures a deliberate sampling blind spot. It cannot estimate a natural miss rate. Unexpected rows, missing held clients, port reuse and unavailable families fail the check. Windows checks TCP only. Collect vendor and independent trace evidence separately.
+
+On the Intel Mac, `python3 -B verify_portable.py --receiver-only` received all 64 sends across TCP and UDP on IPv4 and IPv6. The native check refused this host. No Linux or Windows adapter ran against native tables. A separate three-second passive macOS sampled watch of the four installed app families produced 50 FIRST, eight TRANSFER and zero GAP records with usable byte readings. The combined regression suite ran 155 tests, 154 passed and the native Windows file test was skipped.
+
 ## macOS event validation
 
 These are local engineering results for the M1 CLI on macOS 14.7.8 (23H730), Intel Core i9-9880H, Python 3.14.4. The machine was shared with running development applications and concurrent workloads. Other macOS releases, Apple silicon, other operating systems and the full app-version matrix remain unqualified.
