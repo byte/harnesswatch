@@ -1166,6 +1166,7 @@ def main():
     mode.add_argument("--replay", nargs="+", type=Path, help="read recorded socket JSONL files")
     mode.add_argument("--seconds", type=int, default=0, help="approximate live duration (default until Ctrl+C)")
     p.add_argument("--network-only", action="store_true", help="skip local evidence checks")
+    p.add_argument("--tray", action="store_true", help="open the dashboard with optional native status controls")
     p.add_argument("--dashboard", action="store_true", help="open the live desktop monitor (Tk 8.6+)")
     p.add_argument("--baseline", type=Path, help="compare with Destinations.csv or a prior --save output")
     p.add_argument("--save", type=Path, help="create private JSONL event report (never overwrites)")
@@ -1197,6 +1198,7 @@ def main():
     p.add_argument("--catalog", type=Path, help="apply advisory catalog labels for this watch only")
     p.add_argument("--context", type=Path, help="offline, expiring peer annotations (JSONL)")
     args = p.parse_args()
+    args.dashboard |= args.tray
     if args.upload_alert is not None and (not 1 <= args.upload_alert <= 2**63 - 1 or args.scan
             or args.replay or args.prepare or args.capabilities or args.pin or args.share or args.preview_catalog):
         p.error("--upload-alert requires a positive byte threshold on a live watch or private --review")

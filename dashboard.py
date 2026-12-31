@@ -2,6 +2,8 @@
 import sys
 import threading
 
+import tray
+
 from dashboard_model import Session, size, stamp
 from reports import APPS, CONTEXT
 
@@ -102,7 +104,9 @@ class Dashboard:
         self.protocol = tk.StringVar(value="All protocols")
         self.changes = tk.BooleanVar()
         self.font = {"darwin": "Helvetica Neue", "win32": "Segoe UI"}.get(sys.platform, "DejaVu Sans")
+        self.controls = None
         self.build()
+        self.launcher = tray.Launcher(root, args.tray)
         self.start()
         root.after_idle(self.tick)
 
@@ -152,16 +156,17 @@ class Dashboard:
 
         body = tk.Frame(root, bg=WASH)
         body.pack(fill="both", expand=True, padx=16, pady=(16, 0))
-        rail = tk.Frame(body, bg=PAPER, padx=13, pady=18, width=182)
+        rail = tk.Frame(body, bg=PAPER, padx=13, pady=11, width=182)
         rail.pack(side="left", fill="y", padx=(0, 14))
         rail.pack_propagate(False)
         self.label(rail, "HARNESSES", MUTED, size=11, bold=True).pack(anchor="w", pady=(0, 12))
         self.filters = {}
         for app in (ALL, *APPS):
             button = ttk.Button(rail, text=app, command=lambda a=app: self.choose(a))
-            button.pack(fill="x", pady=3)
+            button.pack(fill="x", pady=1)
             self.filters[app] = button
-        self.label(rail, "WATCH SCOPE", MUTED, size=11, bold=True).pack(anchor="w", pady=(24, 6))
+        ttk.Button(rail, text="Quick controls", command=self.quick).pack(fill="x", pady=(6, 0))
+        self.label(rail, "WATCH SCOPE", MUTED, size=11, bold=True).pack(anchor="w", pady=(13, 6))
         scope = "Public + local" if self.args.include_local else "Public peers"
         checks = ("Network only" if self.args.network_only else "OpenCode log"
                   if self.args.opencode_log else "Local diagnostics")
@@ -226,11 +231,20 @@ class Dashboard:
         for var in (self.search, self.protocol, self.changes):
             var.trace_add("write", lambda *_: self.refresh())
         modifier = "Command" if sys.platform == "darwin" else "Control"
-        for key, action in (("f", self.search_box.focus_set), ("p", self.toggle), ("w", self.close)):
+        for key, action in (("f", self.search_box.focus_set), ("p", self.toggle), ("w", self.close),
+                            ("k", self.quick)):
             root.bind(f"<{modifier}-{key}>", lambda _, fn=action: fn())
         for i, tab in enumerate(TABS, 1):
             root.bind(f"<{modifier}-{i}>", lambda _, name=tab: self.switch(name))
         self.switch(self.view)
+
+    def quick(self):
+        if self.closing:
+            return
+        if self.controls is None:
+            from quick_controls import Controls
+            self.controls = Controls(self)
+        self.controls.open()
 
     def clear_preview(self):
         if self.preview and self.preview.window.winfo_exists():
@@ -282,6 +296,8 @@ class Dashboard:
         self.worker.start()
 
     def toggle(self):
+        if self.closing:
+            return
         if self.worker.is_alive():
             self.session.stop.set()
             self.pause.configure(text="Pausing…", state="disabled")
@@ -290,6 +306,9 @@ class Dashboard:
 
     def close(self):
         self.closing = True
+        self.launcher.close()
+        if self.controls:
+            self.controls.window.withdraw()
         self.clear_preview()
         self.clear_chart()
         self.activity.configure(state="disabled")
@@ -485,6 +504,10 @@ class Dashboard:
             self.snapshot = self.session.snapshot()
             self.refresh()
         state, age, source = status["state"], status["age"], status["source"]
+        if self.launcher.poll(state):
+            self.quick()
+        elif self.controls and self.controls.window.winfo_viewable():
+            self.controls.update()
         self.badge.configure(text=f"{state}  ·  {source or 'attaching'}",
                              fg=MINT if state == "Live" else "#ffd593")
         if status["ended"] is not None and not self.worker.is_alive():
@@ -504,6 +527,8 @@ class Dashboard:
                   f"{unassigned} UDP updates without a confirmed destination    ·    {status['omitted']} omitted")
         if source == "sampled":
             health += "    ·    Short connections may be missed"
+        if self.launcher.unavailable:
+            health = "Tray unavailable · Use Quick controls    ·    " + health
         self.footer.configure(text=status["error"] or ("Heartbeat overdue    ·    " if status["stale"] else "") + health,
                               fg=AMBER if state in ("Degraded", "Unavailable") else MUTED)
         self.root.after(250, self.tick)
@@ -547,5 +572,6 @@ def run(args, collect):
         root.mainloop()
     finally:
         app.session.stop.set()
+        app.launcher.close()
         app.worker.join()
     return 1 if failed else app.session.code or 0

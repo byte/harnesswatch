@@ -134,12 +134,17 @@ class Session:
         self.coverage = {}
         self.source = None
         self.last_pulse = None
+        self.pulse_at = self.healthy_at = None
         self.ended = None
         self.cadence = None
         self.ready = False
         self.revision = 0
         self.code = None
         self.error = None
+
+    def quick_snapshot(self):
+        with self.lock:
+            return self.inbox.snapshot()
 
     def preview_snapshot(self):
         with self.lock:
@@ -181,6 +186,9 @@ class Session:
             if self.last_pulse is not None:
                 self.cadence = now - self.last_pulse
             self.last_pulse = now
+            self.pulse_at = datetime.now().strftime("%H:%M:%S")
+            if self.ready and not (self.omitted or self.gaps or self.unresolved):
+                self.healthy_at = self.pulse_at
 
     def finish(self, code, error=None):
         with self.lock:
@@ -206,7 +214,11 @@ class Session:
             if "coverage" in row:
                 self.coverage = row["coverage"]
                 self.source = row["source"]
-                self.ready = self.coverage["collector"]["status"] in ("verified", "sampled")
+                ready = self.coverage["collector"]["status"] in ("verified", "sampled")
+                if ready and not self.ready and self.last_pulse is not None and not (
+                        self.omitted or self.gaps or self.unresolved):
+                    self.healthy_at = self.pulse_at
+                self.ready = ready
             if "diagnostic_reads" in row:
                 self.checks = row["diagnostic_reads"]
             if row.get("changes"):
@@ -308,6 +320,7 @@ class Session:
             else:
                 state = "Starting"
             return dict(state=state, age=age, source=self.source, cadence=self.cadence, stale=stale,
+                        pulse_at=self.pulse_at, healthy_at=self.healthy_at,
                         revision=self.revision, gaps=self.gaps, unresolved=self.unresolved,
                         omitted=self.omitted, error=self.error, ended=self.ended)
 
