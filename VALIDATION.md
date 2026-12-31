@@ -221,6 +221,12 @@ On this installation, 20 alternating pairs of uncached and warm reads of 16,001 
 
 A passive `/usr/bin/time -l ./harnesswatch.py --backend events --fields --seconds 600` run took 600.62 seconds including startup. With 21 logged-in users, one-minute load averages at start and finish were 2.18 and 2.35. No test traffic was generated during the watch. It saw 149 flows, zero unknown destinations and one late first sighting. User and system CPU were 6.81 and 4.64 seconds, averaging 1.91% of one core. Reported maximum RSS was 31.99 MiB. This is above the 1% target. The earlier 3.08% session saw different app activity, and the helper also changed between runs.
 
+### Baseline comparisons with a real receiver
+
+Run `python3 -B verify_baselines.py`. The test compiles a temporary bundle with an executable named amp and uses the production event CLI and private reports. The bundle is a controlled test client. The receiver verifies one byte per run on loopback. The version comes from the test Info.plist, and the image change comes from a rebuilt executable. Host, operator and purpose are explicit offline annotations. The test does not resolve a hostname or infer an operator from the address.
+
+All nine sessions matched expectations. The original report, repeat and return to the original configuration showed no changes. The six other runs independently identified version, host, operator, purpose, port and image changes. The original pin remained byte-for-byte identical with mode 0400. The unit suite separately checks a new address, different helper component, different collection scope, new signals, distinct changed images at one peer and combinations absent from the pin. These tests do not demonstrate a vendor upgrade.
+
 ### Interrupted reporting and provider loss
 
 Run `python3 -B verify_recovery.py` after preparing the helper. On the test Mac a 4 KiB file size limit in the disposable child caused a real short write, without exhausting the host filesystem. Two complete rows survived. The console issued one warning and continued through totals. A separate watch terminated its own helper after a real heartbeat. It announced the provider exit, retained 80 complete rows, printed totals and did not downgrade to sampling. Both exited with status 1, allowed offline preview and rejected pinning and counts export. This exercises failed writes and process interruption. Physical disk failure, OS sleep and permission revocation remain untested.
@@ -235,7 +241,7 @@ A healthy 32-second session recorded 83 flows across all four apps and matched a
 - A separate network-only run tracked 354 flows over 604.8 seconds while other loopback tests were active. The command used 84.38 user and 26.20 system CPU seconds and peaked at about 68 MiB RSS as reported by macOS time. This includes startup and compilation. It overlapped the deliberately short process test, and the older helper flagged 49 identity gaps. It was a busy workload, so the proposed idle CPU budget remains unverified.
 - A sampled fallback run recorded 847 socket rows over 16 headers. Across 12 first peers, p50/p95/p99 time from header receipt to notification dispatch was 168/173/173 ms. Header cadence was 996/1179/1179 ms. This omits connections entirely between samples. No sampled completeness claim follows.
 - Pausing a dedicated helper for 6.25 seconds produced a delayed-heartbeat notice and a recovery. The reader continues draining during the grace period and fails if an active source has no heartbeat for 30 seconds.
-- The local regression suite includes 80 tests for the CLI, source failure, process identity, flow state, counters, report permissions, baseline comparisons, cache and WAL evidence, privacy and replay.
+- The local regression suite includes 81 tests for the CLI, source failure, process identity, flow state, counters, report permissions, baseline comparisons, cache and WAL evidence, privacy and replay.
 
 ## Boundaries
 

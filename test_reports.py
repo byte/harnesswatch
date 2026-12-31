@@ -132,6 +132,24 @@ class ReportTests(unittest.TestCase):
             self.assertNotIn(value, output.getvalue())
             self.assertFalse(self.pin.exists())
 
+    def test_distinct_new_images_and_crossed_version_pairs(self):
+        peer = reports.key(self.row)
+        first = dict(self.row, component="bundle", version="4", image="one")
+        second = dict(first, version="5", image="two")
+        self.assertEqual(reports.changes([first, second], peer, dict(first, version="5")),
+                         ["new combination of known attributes"])
+        self.assertFalse(reports.changes([first, second], peer, second))
+        with contextlib.redirect_stdout(io.StringIO()):
+            reports.review(self.file, pin=self.pin)
+        args = SimpleNamespace(profile="work", workload="test", include_local=False,
+                               context=None, baseline=self.pin)
+        compare = reports.Comparison(args)
+        for image, expected in [("one", True), ("two", True), ("one", False)]:
+            fields = dict(ip=peer[1], port=peer[2], protocol=peer[3],
+                          subject=dict(self.row["subject"], image=image))
+            diff = compare.annotate("events", "FIRST", "Claude", fields)
+            self.assertEqual("image changed" in diff, expected)
+
     def test_context_diffs(self):
         prior = dict(self.row, host="old.example", operator="old", purpose="telemetry",
                      component="bundle", version="4")

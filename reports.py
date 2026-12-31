@@ -14,6 +14,7 @@ KINDS = ("FIRST", "ATTEMPT", "CONNECTED", "CLOSED", "END", "UNKNOWN",
          "TRANSFER", "PEER", "KNOWN", "NEW", "HISTORY", "CACHE", "MARKER",
          "LOG", "GAP", "RECOVER", "STATUS", "TOTAL", "UNVERIFIED")
 CONTEXT = ("host", "operator", "service", "purpose", "recipient")
+ATTRIBUTES = ("source", "workload", "profile", "scope", "component", "version", "image", *CONTEXT)
 
 
 # Persist only known detector outcomes, never log lines or observed field values.
@@ -197,10 +198,15 @@ def changes(pinned, peer, current_row):
             result.append("new transport")
         return result
     result = []
-    for k in ("source", "workload", "profile", "scope", "component", "version", "image", *CONTEXT):
+    for k in ATTRIBUTES:
         before = {item.get(k) for item in same}
         if current_row.get(k) not in before:
             result.append(k + (" unavailable" if current_row.get(k) is None else " changed"))
+    # Values from unrelated reference rows cannot establish that a particular
+    # combination (for example this image at this version) has been seen.
+    if not result and not any(all(r.get(k) == current_row.get(k) for k in ATTRIBUTES)
+                              for r in same):
+        result.append("new combination of known attributes")
     return result
 
 
@@ -265,7 +271,7 @@ class Comparison:
                    source=source, component=identity.get("component", fields.get("component")),
                    image=image_id(identity.get("image")), version=identity.get("version"))
         result = changes(self.pinned, peer, row)
-        token = (peer, tuple(result))
+        token = (peer, tuple(row.get(k) for k in ATTRIBUTES))
         if result and token not in self.notified:
             self.notified.add(token)
             return result

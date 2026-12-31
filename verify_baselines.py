@@ -1,0 +1,106 @@
+"""Real macOS CLI baseline checks using a disposable client and receiver."""
+from contextlib import ExitStack
+from datetime import datetime, timedelta, timezone
+import json
+from pathlib import Path
+import plistlib
+import socket
+import subprocess
+import sys
+import tempfile
+
+import harnesswatch
+import reports
+from verify_display import CLIENT
+
+
+CLI = [sys.executable, "-B", harnesswatch.__file__]
+
+
+def build(executable, byte):
+    executable.parent.mkdir(parents=True, exist_ok=True)
+    source = CLIENT.replace('"H"', f'"{byte}"')
+    subprocess.run(["/usr/bin/clang", "-x", "c", "-", "-o", executable],
+                   input=source.encode(), capture_output=True, check=True, timeout=30)
+
+
+def listener(stack):
+    sock = stack.enter_context(socket.socket())
+    sock.bind(("127.0.0.1", 0))
+    sock.listen(1)
+    sock.settimeout(5)
+    return sock
+
+
+def run(folder):
+    contents = folder / "Probe.app/Contents"
+    executable = contents / "MacOS/amp"
+    build(executable, "H")
+    expires = datetime.now(timezone.utc) + timedelta(hours=1)
+    baseline = folder / "reference"
+    context = folder / "labels"
+    with ExitStack() as stack:
+        first, second = listener(stack), listener(stack)
+
+        def sample(name, expected, receiver=first, version="1", byte="H", **labels):
+            # The annotation is test input only. No name lookups or connections
+            # outside the local listener are made by the test.
+            port = receiver.getsockname()[1]
+            address = dict(app="Amp", ip="127.0.0.1", protocol="tcp4", port=port)
+            annotation = dict(host="one.example", operator="Example", purpose="test",
+                              expires=expires.isoformat(), **address)
+            annotation.update(labels)
+            context.write_text(json.dumps(annotation) + "\n")
+            (contents / "Info.plist").write_bytes(plistlib.dumps(
+                {"CFBundleShortVersionString": version}))
+            report = folder / name
+            cmd = CLI + ["--backend", "events", "--network-only", "--seconds", "3",
+                         "--include-local", "--context", context, "--save", report]
+            if baseline.exists():
+                cmd.extend(["--baseline", baseline])
+            with subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as watch:
+                if not any(b" LIVE events |" in line for line in watch.stdout):
+                    raise RuntimeError("collector unavailable")
+                with subprocess.Popen([executable], stdin=subprocess.PIPE,
+                                      stdout=subprocess.PIPE) as client:
+                    try:
+                        client.stdin.write(f"{port}\n".encode())
+                        client.stdin.flush()
+                        with receiver.accept()[0] as conn:
+                            conn.settimeout(3)
+                            if conn.recv(1) != byte.encode():
+                                raise RuntimeError("receiver mismatch")
+                        watch.communicate(timeout=15)
+                    finally:
+                        client.stdin.close()
+                    if watch.returncode or client.wait(timeout=5):
+                        raise RuntimeError("watch or client failed")
+            rows = [r for r in reports.read(report) if r["event"] == "FIRST" and
+                    all(r.get(k) == v for k, v in address.items())]
+            if len(rows) != 1 or rows[0].get("changes", []) != expected:
+                raise RuntimeError(f"{name} comparison failed")
+            if rows[0]["subject"]["version"] != version or not rows[0]["subject"]["image"]:
+                raise RuntimeError("missing test executable metadata")
+            print(name, expected or "no change")
+            return report
+
+        original = sample("original", [])
+        subprocess.run(CLI + ["--review", original, "--pin", baseline],
+                       check=True, capture_output=True, timeout=10)
+        prior = baseline.read_bytes()
+        sample("repeat", [])
+        sample("version", ["version changed"], version="2")
+        sample("host", ["host changed"], host="two.example")
+        sample("operator", ["operator changed"], operator="Other")
+        sample("purpose", ["purpose changed"], purpose="sync")
+        sample("port", ["new port"], receiver=second)
+        sample("rollback", [])
+        build(executable, "I")
+        sample("image", ["image changed"], byte="I")
+        if baseline.read_bytes() != prior or baseline.stat().st_mode & 0o777 != 0o400:
+            raise RuntimeError("baseline modified")
+
+
+if __name__ == "__main__":
+    with tempfile.TemporaryDirectory() as temporary:
+        run(Path(temporary))
