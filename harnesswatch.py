@@ -198,7 +198,7 @@ class Monitor:
                           initial_received=self.initial_received.get(app), counter_scope="socket",
                           incomplete_counter_observations=breaks)
             else:
-                self.send("STATUS", app, "No sockets observed in scope")
+                self.send("STATUS", app, "No peer addresses observed in scope")
 
 
 def source_time(raw):

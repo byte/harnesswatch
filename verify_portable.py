@@ -135,6 +135,43 @@ def check(family, kind, attempts, snapshot):
         return 0
 
 
+def check_bindings(family, snapshot):
+    """Compare idle and active unconnected UDP sockets against the same receiver."""
+    addr = "::1" if family == socket.AF_INET6 else "127.0.0.1"
+    proto = "udp6" if family == socket.AF_INET6 else "udp4"
+    with socket.socket(family, socket.SOCK_DGRAM) as receiver:
+        receiver.bind((addr, 0))
+        receiver.settimeout(2)
+        target = receiver.getsockname()[:2]
+
+        def count():
+            if snapshot is None:
+                return
+            result = snapshot()
+            if result.binding_status.get(proto) != "sampled":
+                raise RuntimeError("binding table unavailable")
+            if any(identity[0] == os.getpid() and protocol == proto and peer == target
+                   for _, identity, protocol, _, peer, _ in result.rows):
+                raise RuntimeError("unconnected sender assigned a peer")
+            return result.bindings["verifier", os.getpid(), proto]
+
+        baseline = count()
+        with socket.socket(family, socket.SOCK_DGRAM) as client:
+            client.bind((addr, 0))
+            idle = count()
+            client.sendto(b"x", target)
+            data, origin = receiver.recvfrom(2)
+            if data != b"x" or origin[:2] != client.getsockname()[:2]:
+                raise RuntimeError("unconnected UDP sender mismatch")
+            active = count()
+        print(f"{proto} unconnected send received")
+        if snapshot is not None:
+            if not baseline or (idle, active, count()) != (baseline + 1, baseline + 1, baseline):
+                raise RuntimeError("binding count mismatch")
+            print("  idle and active bindings indistinguishable, no destination assigned")
+    return 0
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--attempts", type=int, choices=range(1, 65), metavar="1..64", default=8)
@@ -160,6 +197,11 @@ def main():
                 except (OSError, ValueError, RuntimeError) as exc:
                     print(f"INCONCLUSIVE {family.name} {kind.name} {type(exc).__name__}")
                     results.append(1)
+            try:
+                results.append(check_bindings(family, snapshot))
+            except (OSError, ValueError, RuntimeError) as exc:
+                print(f"INCONCLUSIVE {family.name} UDP bindings {type(exc).__name__}")
+                results.append(1)
         return 1 if 1 in results else max(results)
 
 

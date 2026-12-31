@@ -89,8 +89,11 @@ def table(stream, proto, uid, sockets, namespace, result, include_local):
             inode = int(fields[9])
             if not inode or inode not in sockets:
                 continue
-            peer = scoped_peer(*endpoint(fields[2], v6), include_local=include_local)
-            if not peer:
+            remote = endpoint(fields[2], v6)
+            peer = scoped_peer(*remote, include_local=include_local)
+            binding = (include_local and proto.startswith("udp") and remote[1] == 0
+                       and ipaddress.ip_address(remote[0]).is_unspecified)
+            if not peer and not binding:
                 continue
             local = endpoint(fields[1], v6), inode
             owners = sockets[inode]
@@ -103,6 +106,10 @@ def table(stream, proto, uid, sockets, namespace, result, include_local):
                 result.unresolved += 1
                 continue
             app, pid, started, device, image, _ = before
+            if binding:
+                if local[0][1]:
+                    result.bindings[app, pid, proto] += 1
+                continue
             result.rows.add((app, (pid, started, device, image), proto, local,
                              peer, "Linux executable candidate"))
         except PermissionError:
@@ -166,6 +173,8 @@ def snapshot(root=Path("/proc"), *, include_local=False):
         except (OSError, ValueError):
             status = "unavailable"
         result.protocols[proto] = status
+        if include_local and proto.startswith("udp"):
+            result.binding_status[proto] = status
     if sys.platform == "linux" and root == Path("/proc"):
         measure_tcp(result, sockets, uid, namespace)
     return result

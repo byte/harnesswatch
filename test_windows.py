@@ -64,6 +64,46 @@ class WindowsTests(unittest.TestCase):
             raw[offset:offset+len(local)] = bytes(len(local))
             self.assertEqual(list(win.rows(bytes(raw), v6, include_local=True)), [])
 
+    def test_binding_scope_ownership_and_layout(self):
+        raw = {False: struct.pack("<II4sI", 1, 0, b"\x01\xbb\0\0", 55),
+               True: struct.pack("<I16sI4sI", 1, bytes(16), 3, b"\x01\xbb\0\0", 55)}
+        for v6, data in raw.items():
+            self.assertEqual(list(win.udp_rows(data, v6)), [(55, None, None)])
+            for size in range(len(data)):
+                with self.assertRaises(ValueError):
+                    list(win.udp_rows(data[:size], v6))
+            for invalid in (data[:-4] + bytes(4), data[:-8] + bytes(4) + data[-4:]):
+                self.assertEqual(list(win.udp_rows(invalid, v6)), [])
+
+        class Tables:
+            answer = ("Codex", 22, True)
+            reads = 0
+            def timestamp(inner):
+                return 45
+            def read(inner, v6, udp=False):
+                if not udp:
+                    return bytes(4)
+                inner.reads += 1
+                return raw[v6]
+            def owner(inner, pid, before):
+                self.assertEqual((pid, before), (55, 45))
+                if isinstance(inner.answer, Exception):
+                    raise inner.answer
+                return inner.answer
+
+        api = Tables()
+        self.assertFalse(win.snapshot(api).bindings)
+        self.assertEqual(api.reads, 0)
+        sample = win.snapshot(api, include_local=True)
+        self.assertFalse(sample.rows)
+        self.assertEqual(sample.binding_counts(), [["shared ChatGPT host", proto, 1]
+                                                   for proto in ("udp4", "udp6")])
+        self.assertEqual(sample.coverage("win32")["udp4"]["status"], "unavailable")
+        self.assertEqual(sample.coverage("win32")["udp4-bindings"]["status"], "sampled")
+        for answer in (PermissionError(), ProcessLookupError(), None):
+            api.answer = answer
+            self.assertFalse(win.snapshot(api, include_local=True).bindings)
+
     def test_exact_process_names(self):
         for value in ("AmpTool.exe", "ClaudeNotes.exe", "language_server.exe", "node.exe"):
             self.assertIsNone(win.identify(value))

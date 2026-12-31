@@ -1,4 +1,4 @@
-"""Windows owner-PID TCP tables. Bind native functions only on Windows."""
+"""Windows owner-PID TCP and UDP tables. Bind native functions only on Windows."""
 import ctypes as c
 import ipaddress
 import struct
@@ -55,8 +55,9 @@ class Api:
 class Tables(Api):
     def __init__(self):
         super().__init__()
-        self.tcp = function(c.WinDLL("iphlpapi", use_last_error=True), "GetExtendedTcpTable",
-                            DWORD, PTR, PTR, c.c_int, DWORD, DWORD, DWORD)
+        ip = c.WinDLL("iphlpapi", use_last_error=True)
+        self.tcp = function(ip, "GetExtendedTcpTable", DWORD, PTR, PTR, c.c_int, DWORD, DWORD, DWORD)
+        self.udp = function(ip, "GetExtendedUdpTable", DWORD, PTR, PTR, c.c_int, DWORD, DWORD, DWORD)
         self.open = function(self.kernel, "OpenProcess", PTR, DWORD, c.c_int, DWORD)
         self.times = function(self.kernel, "GetProcessTimes", c.c_int, PTR, PTR, PTR, PTR, PTR)
         self.image = function(self.kernel, "QueryFullProcessImageNameW", c.c_int, PTR, DWORD, PTR, PTR)
@@ -68,18 +69,19 @@ class Tables(Api):
         self.clock(c.byref(value))
         return value.value
 
-    def read(self, v6):
+    def read(self, v6, udp=False):
         size = DWORD()
         data = None
         for _ in range(4):
-            # TCP_TABLE_OWNER_PID_CONNECTIONS excludes listeners.
-            error = self.tcp(data, c.byref(size), False, 23 if v6 else 2, 4, 0)
+            # UDP_TABLE_OWNER_PID or TCP_TABLE_OWNER_PID_CONNECTIONS.
+            query, kind = (self.udp, 1) if udp else (self.tcp, 4)
+            error = query(data, c.byref(size), False, 23 if v6 else 2, kind, 0)
             if error == 0 and data is not None:
                 return data.raw
             if error != 122 or not 4 <= size.value <= 16 * 1024 * 1024:
                 raise c.WinError(error)
             data = c.create_string_buffer(size.value)
-        raise OSError("unstable TCP table")
+        raise OSError("unstable socket table")
 
     def owner(self, pid, before):
         # PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE
@@ -138,16 +140,34 @@ def rows(data, v6, include_local=False):
             yield pid, (str(ipaddress.ip_address(local)), int.from_bytes(row[port:port+2], "big")), peer
 
 
+def udp_rows(data, v6):
+    # MIB_UDP[6]ROW_OWNER_PID exposes a binding only. Discard the local
+    # address and port. Never infer whether a datagram was exchanged.
+    stride = 28 if v6 else 12
+    if len(data) < 4:
+        raise ValueError
+    count, = struct.unpack_from("<I", data)
+    if count > (len(data) - 4) // stride:
+        raise ValueError
+    for index in range(count):
+        end = 4 + (index + 1) * stride
+        pid, = struct.unpack_from("<I", data, end - 4)
+        if pid and any(data[end-8:end-6]):
+            yield pid, None, None
+
+
 def snapshot(api=None, *, include_local=False):
     api = api or Tables()
     result = Snapshot()
-    for proto in ("tcp4", "tcp6"):
-        v6 = proto == "tcp6"
+    protocols = ("tcp4", "tcp6", "udp4", "udp6") if include_local else ("tcp4", "tcp6")
+    for proto in protocols:
+        v6, udp = proto.endswith("6"), proto.startswith("udp")
         try:
             before = api.timestamp()
-            data = api.read(v6)
+            entries = (udp_rows(api.read(v6, udp=True), v6) if udp
+                       else rows(api.read(v6), v6, include_local))
             owners = {}
-            for pid, local, peer in rows(data, v6, include_local):
+            for pid, local, peer in entries:
                 if pid not in owners:
                     try:
                         owners[pid] = api.owner(pid, before)
@@ -160,6 +180,9 @@ def snapshot(api=None, *, include_local=False):
                 match = owners[pid]
                 if match and match[0]:
                     app, created, shared = match
+                    if udp:
+                        result.bindings["shared ChatGPT host" if shared else app, pid, proto] += 1
+                        continue
                     component = "shared ChatGPT host" if shared else "Windows executable candidate"
                     result.rows.add((app, (pid, created), proto, local, peer, component))
             status = "sampled"
@@ -167,5 +190,8 @@ def snapshot(api=None, *, include_local=False):
             status = "permission denied"
         except (OSError, ValueError):
             status = "unavailable"
-        result.protocols[proto] = status
+        if udp:
+            result.binding_status[proto] = status
+        else:
+            result.protocols[proto] = status
     return result

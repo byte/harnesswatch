@@ -1,5 +1,5 @@
 """Foreground M2 socket snapshots. No application files or remote lookups."""
-from collections import deque
+from collections import Counter, deque
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 import threading
@@ -20,6 +20,14 @@ class Snapshot:
     malformed: int = 0
     counters: dict = field(default_factory=dict)
     counter_status: str = "unavailable"
+    bindings: Counter = field(default_factory=Counter)
+    binding_status: dict = field(default_factory=dict)
+
+    def binding_counts(self):
+        counts = Counter()
+        for (app, _, proto), count in self.bindings.items():
+            counts[app, proto] += count
+        return [[app, proto, count] for (app, proto), count in sorted(counts.items())]
 
     def counter_coverage(self):
         return len(self.counters), sum(row[2].startswith("tcp") for row in self.rows)
@@ -46,7 +54,9 @@ class Snapshot:
             if name == "collector":
                 reason = description(platform)
             result[name] = dict(status=status, reason=reason)
-        if self.denied and not self.rows:
+        for proto, state in self.binding_status.items():
+            result[proto + "-bindings"] = dict(status=state, reason="bound only, no traffic evidence")
+        if self.denied and not self.rows and not self.bindings:
             result["owner"] = dict(status="permission denied", reason="process metadata checks denied")
         if result["collector"]["status"] != "sampled":
             result["close"] = result["collector"].copy()
@@ -60,7 +70,7 @@ class Snapshot:
 
 
 def description(platform):
-    return "Windows IP Helper TCP" if platform == "win32" else "Linux procfs in current network namespace"
+    return "Windows IP Helper" if platform == "win32" else "Linux procfs in current network namespace"
 
 
 def collect(platform, include_local=False):
@@ -177,6 +187,8 @@ def watch(monitor, platform, seconds, now):
     previous = wall = last_status = None
     current = None
     prior_problems = set()
+    prior_bindings = []
+    binding_interval = None
     measured_tcp = total_tcp = 0
     sequence = 0
     stale = delayed = False
@@ -246,7 +258,8 @@ def watch(monitor, platform, seconds, now):
                              dropped_samples=dropped, missing_flows=None)
                 flows.reset()
             changed = (stale or current is None or current.protocols != sample.protocols
-                       or current.counter_status != sample.counter_status)
+                       or current.counter_status != sample.counter_status
+                       or current.binding_status != sample.binding_status)
             measured, total = sample.counter_coverage()
             measured_tcp += measured
             total_tcp += total
@@ -259,6 +272,17 @@ def watch(monitor, platform, seconds, now):
             if stale:
                 stale = False
                 monitor.send("RECOVER", "Monitor", "Socket sampling resumed", **health())
+            if monitor.include_local:
+                counts = sample.binding_counts()
+                if counts != prior_bindings or (counts and binding_interval != flows.interval):
+                    detail = ", ".join(f"{app} {proto} {n}" for app, proto, n in counts)
+                    if any(state != "sampled" for state in sample.binding_status.values()):
+                        detail = (detail + " | " if detail else "") + "coverage incomplete"
+                    monitor.send("STATUS", "Monitor",
+                                 "UDP bindings with no visible peer | " + (detail or "none observed")
+                                 + " | sends unknown", udp_bindings=counts)
+                    prior_bindings = counts
+                    binding_interval = flows.interval
             if changed or completed - last_status >= 30:
                 available = ", ".join(p for p, s in sample.protocols.items() if s == "sampled")
                 timing = f" | interval {cadence} ms" if cadence is not None else ""
@@ -267,9 +291,12 @@ def watch(monitor, platform, seconds, now):
                 status(f"LIVE sampled | {available} | {boundary(platform, monitor.include_local)}"
                        f"{timing} | age {round(lag * 1000)} ms")
                 last_status = completed
-            problems = {p for p, s in sample.protocols.items() if s != "sampled"}
+            tables = dict(sample.protocols)
+            tables.update({p + " bindings": state for p, state in sample.binding_status.items()
+                           if p not in sample.protocols})
+            problems = {p for p, state in tables.items() if state != "sampled"}
             for p in sorted(problems - prior_problems):
-                monitor.send("GAP", "Monitor", f"{p} {sample.protocols[p]}")
+                monitor.send("GAP", "Monitor", f"{p} {tables[p]}")
             for p in sorted(prior_problems - problems):
                 monitor.send("RECOVER", "Monitor", f"{p} readable again")
             prior_problems = problems

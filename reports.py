@@ -424,6 +424,22 @@ class CaptureHealth:
                                ("sample", "samples"), ("sample_interval_ms", "last sample interval ms")):
                 if row.get(key) is not None:
                     self.metrics[label] = measured(row[key])
+            if "udp_bindings" in row:
+                entries = row["udp_bindings"]
+                if (row.get("source") != "sampled" or not isinstance(entries, list)
+                        or len(entries) > 2 * (len(APPS) + 1)):
+                    raise ValueError("invalid report UDP bindings")
+                seen = set()
+                for entry in entries:
+                    if (not isinstance(entry, list) or len(entry) != 3
+                            or entry[0] not in (*APPS, "shared ChatGPT host")
+                            or entry[1] not in ("udp4", "udp6") or not measured(entry[2])
+                            or tuple(entry[:2]) in seen):
+                        raise ValueError("invalid report UDP binding")
+                    app, proto, count = entry
+                    seen.add((app, proto))
+                    label = f"{app} {proto} bindings without peer, sends unknown"
+                    self.peak[label] = max(count, self.peak.get(label, 0))
             if "tcp_readings" in row or "tcp_observations" in row:
                 total = measured(row.get("tcp_observations"))
                 readings = measured(row.get("tcp_readings"))

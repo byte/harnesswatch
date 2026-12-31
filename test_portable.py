@@ -66,6 +66,24 @@ class LinuxTables(unittest.TestCase):
         row, = linuxwatch.snapshot(self.root, include_local=True).rows
         self.assertEqual(row[4], ("127.0.0.1", 443))
 
+    def test_unconnected_udp_binding_separate_from_peers(self):
+        self.table.unlink()
+        udp = self.root / "self/net/udp"
+        row = ("sl local_address rem_address inode\n"
+               f"0: 00000000:0123 00000000:0000 07 000:000 00:00 00 {self.uid} 0 37\n")
+        udp.write_text(row)
+        self.assertFalse(linuxwatch.snapshot(self.root).bindings)
+        result = linuxwatch.snapshot(self.root, include_local=True)
+        self.assertEqual(result.binding_counts(), [["Codex", "udp4", 1]])
+        self.assertFalse(result.rows)
+        udp.write_text(row.replace("00000000:0000", "01010101:01BB"))
+        result = linuxwatch.snapshot(self.root, include_local=True)
+        self.assertEqual(len(result.rows), 1)
+        self.assertFalse(result.bindings)
+        udp.write_text(row)
+        (self.task / "ns/net").unlink()
+        self.assertFalse(linuxwatch.snapshot(self.root, include_local=True).bindings)
+
     def test_reused_pid(self):
         original = linuxwatch.identity
         def changed(*args):
@@ -102,6 +120,39 @@ class SampleMeasurementTests(unittest.TestCase):
 
 
 class PortableTests(unittest.TestCase):
+    def test_bindings_only_report_changes_and_never_become_flows(self):
+        sample = portable.Snapshot(protocols={"tcp4": "sampled"}, binding_status={"udp4": "sampled"})
+        sample.bindings["OpenCode", 87991, "udp4"] = 2
+        sample.bindings["OpenCode", 87992, "udp4"] = 1
+        missing = portable.Snapshot(protocols={"tcp4": "sampled"},
+                                    binding_status={"udp4": "permission denied"})
+        for local in (True, False):
+            records = []
+            def send(kind, app, detail, **fields):
+                records.append(dict(event=kind, source="sampled", detail=detail, **fields))
+            monitor = hw.Monitor(send, include_local=local)
+            frames = iter([(i, 1., 1., "stamp", 1., snap) for i, snap in
+                           enumerate((sample, sample, missing, sample), 1)] + [None])
+            with patch.object(portable, "snapshots", return_value=contextlib.nullcontext(
+                    (lambda: next(frames), None))), patch.object(portable.time, "monotonic", return_value=1.):
+                portable.watch(monitor, "win32", 0, hw.now)
+            self.assertFalse(monitor.observations)
+            self.assertFalse(monitor.traffic)
+            self.assertNotIn("8799", str(records))
+            self.assertTrue(any("udp4 bindings permission denied" in row["detail"] for row in records))
+            bound = [["OpenCode", "udp4", 3]]
+            self.assertEqual([row["udp_bindings"] for row in records if "udp_bindings" in row],
+                             [bound, [], bound] if local else [])
+            health = reports.CaptureHealth()
+            for row in records:
+                health.record(row)
+            self.assertEqual(health.peak.get("OpenCode udp4 bindings without peer, sends unknown"),
+                             3 if local else None)
+            for invalid in (bound * 2, [["CANARY", "udp4", 1]], [["Amp", "tcp4", 5]],
+                            [["Amp", "udp6", True]], [["Amp", "udp6", -1]]):
+                with self.assertRaises(ValueError):
+                    health.record(dict(event="STATUS", source="sampled", udp_bindings=invalid))
+
     def test_exclusions(self):
         self.assertIsNone(hw.scoped_peer("::ffff:127.0.0.1", 443))
         self.assertEqual(hw.scoped_peer("::ffff:127.0.0.1", 443, True), ("127.0.0.1", 443))
