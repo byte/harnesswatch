@@ -78,6 +78,36 @@ class EventTests(unittest.TestCase):
         self.assertFalse(self.m.seen)
         self.assertFalse(self.m.traffic)
 
+    def test_ownership_change_closes_counter_and_retires_parent(self):
+        self.f.accept(row(tx=3))
+        prior = next(d["subject"] for k, d in self.events if k == "FIRST")
+        child = dict(row()["owner"], process=42, parent=21)
+        self.assertEqual(self.f.subject(child)["parent"], prior["process"])
+        self.f.accept(dict(kind="owner_changed", id=1, at=12, process=21, image="known-image"))
+        self.assertEqual(self.kinds()[-2:], ["END", "GAP"])
+        self.assertFalse(self.f.active)
+        self.assertFalse(self.m.sockets)
+        self.assertIsNone(self.f.subject(child)["parent"])
+        self.assertNotIn("image", self.events[-1][1])
+        self.assertNotIn("process", self.events[-1][1])
+        self.assertEqual(self.m.losses["owner discontinuity"], 1)
+        self.f.accept(row(token=2, tx=13))
+        self.assertEqual(self.m.traffic["Amp"], 0)
+        self.assertNotEqual(self.f.subject(row()["owner"])["process"], prior["process"])
+
+    def test_late_invalidation_cannot_erase_new_owner(self):
+        owner = dict(row()["owner"], image="replacement")
+        prior = self.f.subject(owner)
+        self.f.accept(dict(kind="owner_changed", id=90, at=12, process=21, image="old"))
+        self.assertEqual(self.f.subject(owner), prior)
+        self.assertIsNone(self.events[-1][1]["flow"])
+
+    def test_image_watch_failure_warns_only_when_counter_grows(self):
+        for n in (0, 1, 1, 3):
+            self.f.accept(dict(kind="pulse", dropped=0, at=10, watchFailures=n))
+        self.assertEqual(self.kinds(), ["GAP", "GAP"])
+        self.assertEqual(self.f.watch_failures, 3)
+
     def test_exec_replaces_the_owner_token(self):
         first = row()["owner"]
         one = self.f.subject(first)

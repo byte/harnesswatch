@@ -23,6 +23,7 @@ class Flows:
         self.next_process = 0
         self.dropped = 0
         self.undescribed = 0
+        self.watch_failures = 0
         self.host_failures = Counter()
         self.diagnostics = None
         self.late_flows = 0
@@ -159,6 +160,12 @@ class Flows:
                                       "macOS socket event delivery failed for one or more listeners. "
                                       "Affected apps and missing flow count unknown.",
                                       system_delivery_failures=e["hostFailures"], interval=self.interval)
+            if e.get("watchFailures", 0) > self.watch_failures:
+                self.watch_failures = e["watchFailures"]
+                self.monitor.send("GAP", "Monitor",
+                                  "Process notifications unavailable for some owners. "
+                                  "Fast executable changes may be missed.",
+                                  unavailable_process_watches=self.watch_failures)
             if e.get("undescribed", 0) > self.undescribed:
                 self.undescribed = e["undescribed"]
                 self.monitor.send("GAP", "Monitor",
@@ -171,6 +178,21 @@ class Flows:
                     self.close(source, at, "UDP idle 60s (estimated)")
             return
         source = e["id"]
+        if kind == "owner_changed":
+            name = e["process"]
+            previous = self.processes.get(name)
+            if previous and previous["identity"][0] == e["image"]:
+                del self.processes[name]
+                self.tokens.pop(name, None)
+            item = self.active.get(source)
+            if item:
+                self.close(source, at, "owner identity changed or could not be revalidated")
+            self.monitor.losses["owner discontinuity"] += 1
+            self.monitor.send("GAP", "Monitor",
+                              "Socket ownership changed or could not be revalidated. "
+                              "Further bytes on this socket withheld.",
+                              at=at, flow=item["token"] if item else None, interval=self.interval)
+            return
         if kind == "unverified":
             self.serial += 1
             self.monitor.loss("unverified owner")

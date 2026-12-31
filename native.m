@@ -3,6 +3,7 @@
 #include <mach/mach_time.h>
 #include <fcntl.h>
 #include <errno.h>
+#include <sys/event.h>
 #include <sys/ioctl.h>
 #include <sys/sysctl.h>
 #include <sys/kern_control.h>
@@ -154,6 +155,93 @@ static NSString *family(NSString *exe) {
 
 // Keep only previously checked, same-user harness identities. A dead PID
 // alone cannot recover an owner. Require the lifetime and socket image too.
+// A socket can outlive the executable that created it. The descriptor's UUID
+// may still describe the old image after exec. Share one bounded, local
+// kqueue per observed lifetime so a fast exec followed by exit is visible.
+static unsigned openWatches;
+static uint64_t watchFailures;
+
+@interface HWImageWatch : NSObject {
+    int fd;
+    pid_t pid;
+    uint64_t unique;
+    uuid_t image;
+    BOOL changed, exited;
+}
+- (instancetype)initWithPID:(pid_t)process identity:(Identity)identity;
+- (BOOL)unchanged;
+@end
+
+@implementation HWImageWatch
+- (void)closeQueue {
+    if (fd >= 0) {
+        close(fd);
+        fd = -1;
+        openWatches--;
+    }
+}
+
+- (instancetype)initWithPID:(pid_t)process identity:(Identity)identity {
+    if (!(self = [super init])) return nil;
+    pid = process;
+    unique = identity.unique;
+    uuid_copy(image, identity.image);
+    fd = openWatches < 64 ? kqueue() : -1;
+    if (fd >= 0) {
+        openWatches++;
+        struct kevent event;
+        EV_SET(&event, pid, EVFILT_PROC, EV_ADD | EV_CLEAR, NOTE_EXEC | NOTE_EXIT, 0, NULL);
+        if (kevent(fd, &event, 1, NULL, 0, NULL) < 0) [self closeQueue];
+    }
+    if (fd < 0) watchFailures++;
+    return self;
+}
+
+- (BOOL)unchanged {
+    if (changed || exited) return !changed;
+    if (fd >= 0) {
+        struct kevent event;
+        struct timespec now = {0};
+        int n = kevent(fd, NULL, 0, &event, 1, &now);
+        if (n < 0 || (n && (event.flags & EV_ERROR))) {
+            watchFailures++;
+            [self closeQueue];
+        } else if (n) {
+            changed = (event.fflags & NOTE_EXEC) != 0;
+            exited = (event.fflags & NOTE_EXIT) != 0;
+            if (changed || exited) {
+                [self closeQueue];
+                return !changed;
+            }
+        }
+    }
+    // Also cover the gap between path verification and registration, and
+    // live image or credential changes when process notifications are denied.
+    Identity check = {0};
+    struct proc_bsdinfo bsd = {0};
+    if (proc_pidinfo(pid, 17, 0, &check, sizeof(check)) != sizeof(check)) {
+        exited = errno == ESRCH;
+        changed = !exited;
+    } else {
+        changed = check.unique != unique || uuid_compare(check.image, image) != 0;
+        if (!changed) {
+            if (proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &bsd, sizeof(bsd)) != sizeof(bsd)) {
+                exited = errno == ESRCH;
+                changed = !exited;
+            } else {
+                changed = bsd.pbi_uid != getuid() || bsd.pbi_ruid != getuid();
+            }
+        }
+    }
+    if (changed || exited) [self closeQueue];
+    return !changed;
+}
+
+- (void)dealloc {
+    [self closeQueue];
+}
+@end
+
 static NSMutableDictionary *recent;
 static double secondsNow(void) {
     return mach_continuous_time() * (double)timebase.numer / timebase.denom / 1e9;
@@ -169,7 +257,7 @@ static void expireOwners(void) {
 static NSDictionary *retiredOwner(pid_t pid, uint64_t key, NSString *image) {
     if (!key || !image) return nil;
     NSDictionary *entry = recent[@(key)];
-    if ([entry[@"until"] doubleValue] <= secondsNow() ||
+    if (![entry[@"watch"] unchanged] || [entry[@"until"] doubleValue] <= secondsNow() ||
         [entry[@"pid"] intValue] != pid ||
         ![image isEqual:entry[@"owner"][@"image"]]) return nil;
     NSMutableDictionary *match = [entry[@"owner"] mutableCopy];
@@ -178,7 +266,7 @@ static NSDictionary *retiredOwner(pid_t pid, uint64_t key, NSString *image) {
 }
 
 // Never forward command lines, executable paths or unselected applications.
-static NSDictionary *subject(NSDictionary *d, BOOL *excluded) {
+static NSDictionary *subject(NSDictionary *d, BOOL *excluded, HWImageWatch **watch) {
     pid_t pid = [d[@"processID"] intValue];
     if (pid <= 0) return nil;
     if (testPID && pid != testPID) {
@@ -209,7 +297,10 @@ static NSDictionary *subject(NSDictionary *d, BOOL *excluded) {
         if (key && recent[@(key)] &&
             proc_pidinfo(pid, 17, 0, &confirmed, sizeof(confirmed)) == 0 && errno == ESRCH) {
             NSDictionary *retired = retiredOwner(pid, key, socketImage);
-            if (retired) return retired;
+            if (retired) {
+                *watch = recent[@(key)][@"watch"];
+                return retired;
+            }
         }
         NSString *name = d[@"processName"];
         NSDictionary *aliases = @{@"Claude":@"Claude", @"Claude Helper":@"Claude",
@@ -241,8 +332,15 @@ static NSDictionary *subject(NSDictionary *d, BOOL *excluded) {
     NSDictionary *owner = @{@"app":app, @"component":component, @"image":image, @"version":version,
              @"process":@(key), @"parent":@(idn.parent), @"uid":@(bsd.pbi_uid),
              @"birth":@(bsd.pbi_start_tvsec + bsd.pbi_start_tvusec / 1e6)};
-    if (!testPID && !uuid_is_null(idn.image) && (recent.count < 4096 || recent[@(key)])) {
-        recent[@(key)] = @{@"owner":owner, @"until":@(secondsNow() + 15), @"pid":@(pid)};
+    NSDictionary *cached = recent[@(key)];
+    if ([cached[@"owner"][@"image"] isEqual:image] && [cached[@"watch"] unchanged]) {
+        *watch = cached[@"watch"];
+    } else {
+        *watch = [[HWImageWatch alloc] initWithPID:pid identity:idn];
+    }
+    if (!uuid_is_null(idn.image) && (recent.count < 4096 || cached)) {
+        recent[@(key)] = @{@"owner":owner, @"until":@(secondsNow() + 15),
+                           @"pid":@(pid), @"watch":*watch};
     }
     return owner;
 }
@@ -250,6 +348,7 @@ static NSDictionary *subject(NSDictionary *d, BOOL *excluded) {
 static void watch(Ref src) {
     uint64_t token = ++nextFlow;
     __block NSDictionary *owner, *last;
+    __block HWImageWatch *identity;
     __block NSNumber *age;
     __block BOOL checked = NO, described = NO;
     void (^record)(NSDictionary *) = ^(NSDictionary *d) {
@@ -259,7 +358,7 @@ static void watch(Ref src) {
                 if (![d[@"processID"] intValue]) return;
                 described = YES;
                 BOOL excluded = NO;
-                owner = subject(d, &excluded);
+                owner = subject(d, &excluded, &identity);
                 checked = owner || excluded;
                 // Remove only this observer's subscription to the source.
                 // Keep unknown identities eligible for a later description.
@@ -298,6 +397,17 @@ static void watch(Ref src) {
                 @"established":d[@"connectSuccesses"] ?: @0,
                 @"initial":@(initial)};
             if (![row isEqual:last]) {
+                uint64_t key = [d[@"uniqueProcessID"] unsignedLongLongValue];
+                if ((key && key != [owner[@"process"] unsignedLongLongValue]) ||
+                    ![identity unchanged]) {
+                    // The next bytes may span two images. Never carry them
+                    // forward or reassign this socket using its original UUID.
+                    emit(@{@"kind":@"owner_changed", @"id":@(token),
+                           @"process":owner[@"process"], @"image":owner[@"image"]});
+                    last = owner = nil;
+                    identity = nil;
+                    return;
+                }
                 emit(row);
                 last = row;
             }
@@ -347,7 +457,7 @@ int main(int argc, char **argv) {
                 if (!buffer) buffer = receiveBuffer();
                 emit(@{@"kind":@"pulse", @"sources":@(nextFlow), @"dropped":@(dropped),
                        @"buffer":@(buffer), @"hostFailures":deliveryFailures(),
-                       @"undescribed":@(noDescription)});
+                       @"watchFailures":@(watchFailures), @"undescribed":@(noDescription)});
             });
         });
         dispatch_resume(timer);

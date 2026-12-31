@@ -167,6 +167,18 @@ In 60 seconds of simultaneous collection, the original and revised helpers match
 
 Concurrent stress checks matched 60,000/60,000 IPv4 UDP sockets and removals at 999.92/s and 6,000/6,000 sockets and removals across the six transport cases. Neither reported event loss. The UDP stress active set drained in 0.955 seconds. Unconnected IPv6 still lacked the peer on all 1,000 sends. A subsequent 1,000-connection display check matched all FIRST, ATTEMPT, CONNECTED and END events with p50/p95/p99 of 0.951/1.827/2.059 ms and two all-app owner notices.
 
+### Inherited TCP sockets
+
+Run `python3 -B verify_exec.py` to compile disposable loopback clients named `amp` and `claude`. This is a controlled process test. A receiver verifies three bytes before exec and ten more on the same socket afterward. The original helper attributed 13 bytes to the first image even after the live executable changed. The socket description retained the original lifetime and image UUID. The revised helper checks the live identity and subscribes to exec and exit notifications.
+
+| Scenario | Receiver bytes | Attributed to first image | Ownership gaps |
+|---|---:|---:|---:|
+| Same executable | 13 | 13 | 0 |
+| Replaced executable | 13 | 3 | 1 |
+| Replaced executable immediately exits | 13 | 3 | 1 |
+
+The remaining ten bytes cannot be safely assigned across the change. A separate test matched 100/100 normal two-send exit pairs without a false owner transition. A 32-second application session matched 11/11 sampled public TCP peers and flagged one late first sighting. The revised build matched all 6,000 lifecycle records and removals across six transport cases (p95 range 1.099–1.240 ms). All 1,000 unconnected UDP6 destinations remained unavailable. The stress test matched 60,000/60,000 sockets and removals in 60.004 seconds with no reported drops. Its active set drained in 0.996 seconds.
+
 ## Additional runtime checks
 
 - In a separate load run the event engine handled 60,000 connected IPv4 UDP flows to a local receiver over 63.74 seconds, about 941/s. All first sightings and removals matched, with no sequence gaps or active entries left behind. The longest observed heartbeat interval was 1.23 seconds. This fell short of sustaining 1,000/s.
@@ -175,7 +187,7 @@ Concurrent stress checks matched 60,000/60,000 IPv4 UDP sockets and removals at 
 - A separate network-only run tracked 354 flows over 604.8 seconds while other loopback tests were active. The command used 84.38 user and 26.20 system CPU seconds and peaked at about 68 MiB RSS as reported by macOS time. This includes startup and compilation. It overlapped the deliberately short process test, and the older helper flagged 49 identity gaps. It was a busy workload, so the proposed idle CPU budget remains unverified.
 - A sampled fallback run recorded 847 socket rows over 16 headers. Across 12 first peers, p50/p95/p99 time from header receipt to notification dispatch was 168/173/173 ms. Header cadence was 996/1179/1179 ms. This omits connections entirely between samples. No sampled completeness claim follows.
 - Pausing a dedicated helper for 6.25 seconds produced a delayed-heartbeat notice and a recovery. The reader continues draining during the grace period and fails if an active source has no heartbeat for 30 seconds.
-- The local regression suite includes 66 tests for the CLI, source failure, process identity, flow state, counters, report permissions, baseline comparisons, cache and WAL evidence, privacy and replay.
+- The local regression suite includes 69 tests for the CLI, source failure, process identity, flow state, counters, report permissions, baseline comparisons, cache and WAL evidence, privacy and replay.
 
 ## Boundaries
 
