@@ -212,6 +212,30 @@ class Tests(unittest.TestCase):
         self.assertEqual([a[0] for a, _ in self.events], ["GAP", "RECOVER", "HISTORY"])
         self.assertNotIn("PRIVATE", str(self.events))
 
+    def test_desktop_reads_only_the_prefix_of_an_unrelated_key(self):
+        stream = io.BytesIO(pixel(b"unrelated.example", extra=b"&private=" + b"x" * 4000))
+        self.assertIsNone(hw.sift(stream))
+        self.assertEqual(stream.tell(), 24 + 88)
+        for invalid in (b"\t", b"\r", b"\n", b"\0", b"\x7f", b" "):
+            self.assertIsNone(hw.sift(io.BytesIO(pixel(extra=b"&t=hidden" + invalid))))
+        self.assertEqual(hw.sift(io.BytesIO(pixel(extra=b"&t=" + b"x" * 4000)))[-1].title_state,
+                         "sensitive")
+
+    def test_cache_hard_links_are_never_read(self):
+        from unittest.mock import patch
+        folder = self.evidence.claude / "Cache/Cache_Data"
+        folder.mkdir(parents=True)
+        outside = self.home / "private"
+        outside.write_bytes(pixel())
+        os.link(outside, folder / "entry_0")
+        with patch("harnesswatch.pixel_key", side_effect=AssertionError):
+            self.evidence.pixels()
+        self.assertEqual([a[0] for a, _ in self.events], ["GAP"])
+        self.assertFalse(self.evidence.cache)
+        outside.unlink()
+        self.evidence.pixels()
+        self.assertEqual([a[0] for a, _ in self.events], ["GAP", "RECOVER", "HISTORY"])
+
     def test_replaced_cache_entry_cannot_redirect_reads(self):
         from unittest.mock import patch
         folder = self.evidence.claude / "Cache/Cache_Data"

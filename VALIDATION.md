@@ -1,5 +1,13 @@
 # Platform validation
 
+## Bounded Claude cache reads
+
+On Intel macOS 14.7.8, Core i9-9880H, a 23.027-second minimized watch with per-reader timing on 4f13466 measured 1,502 and 599 ms of thread CPU for two startup pixel batches and 26 and 29 ms for the subsequent passes. The combined desktop and helpers averaged 1.885% of a core after the first ten seconds, including 0.832% in helpers. There were 23 intervals, peak one-minute load 2.78, 62 retained flows, eight checked sources and one skipped log prefix. A separate six-second instrumented helper saw 171–174 callbacks and only 3–4 ownership checks per second. No cadence was changed.
+
+The updated desktop reader checked the same 16,470 installed Claude cache entries as 4f13466, alternating read order per 256 files with Python 3.13. All results agreed, including 22 matching Sift entries. Across 64 full batches, CPU fell from 534.367 to 426.992 ms total and from 8.651/10.160/12.087 to 7.113/8.722/9.728 ms p50/p95/p99 per batch. These are warm filesystem reads with one shared inventory. They exclude the partial final batch, directory enumeration, live UI and network collection. No ten-minute idle qualification follows from this comparison.
+
+`python3 -B -W error::ResourceWarning -m unittest -q` ran 366 tests with one Windows-only skip. New tests exercise prefix bounds, long titles, unsafe characters, hard-link refusal before reads and recovery as history. Browser coverage in this run used fixtures only.
+
 ## OpenCode installer records
 
 The installed 1.18.30 CLI logs `upgraded` after a zero installer exit and before invoking a version check. Its automatic update path can check the latest version without emitting this record. The unquoted message was invisible to the earlier quoted-message prefilter. The new signal has an updates purpose with no inferred endpoint. It cannot establish a running version, network delivery or tracing state.

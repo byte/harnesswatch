@@ -384,6 +384,8 @@ Browser results are labeled **Chrome Default**. Browser title values stay redact
 
 ### Claude Desktop
 
+The desktop and Chrome readers check a 24-byte cache header and at most 88 bytes of each key before looking for the rest of an Anthropic pixel key. The exact host and path prefix must fit in those 88 bytes. An unfamiliar or longer partition prefix can leave a pixel undetected. The readers refuse hard-linked entries and report a coverage gap. Control characters and literal spaces in the resource URL invalidate it.
+
 The Claude cache view shows the host, HTTP/pixel/certificate evidence and categories found in the retained Sift query. Use `./harnesswatch.py --fields` for parameter names or `./harnesswatch.py --scan --fields` for history alone. Missing and empty titles are distinguished. Familiar generic page titles appear on screen. An unfamiliar title triggers a **SENSITIVE** warning because it could contain a conversation name. The warning alone cannot establish that it did.
 
 To view those titles deliberately, use `./harnesswatch.py --scan --reveal-titles` in a private interactive terminal. Values can remain in terminal scrollback. The preview escapes control characters and limits repeated values to four titles of 200 characters each. JSONL reports omit every title value, including generic titles.

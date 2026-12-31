@@ -464,36 +464,37 @@ _CHROME_TARGET = re.compile(
     rb"(https://s-cdn\.anthropic\.com/images/)")
 
 
-def chrome_pixel_key(f, size):
-    # Compare only a bounded prefix for unrelated sites. Never inspect their
-    # response bodies, metadata, or titles. Simple cache key lengths exclude
-    # the fixed file header.
-    prefix = f.read(min(size, 88))
-    match = _CHROME_TARGET.match(prefix)
-    if not match:
-        return None
-    key = prefix + f.read(size - len(prefix))
-    if len(key) != size or re.search(rb"[\x00-\x20\x7f]", key[match.start(1):]):
-        return None
-    return key[match.start(1):]
+_DESKTOP_TARGET = re.compile(rb"(?:[0-9]+/[0-9]+/)?(https://s-cdn\.anthropic\.com/images/)")
+_PIXEL_PATH = re.compile(rb"[0-9]+\.gif\?[^\x00-\x20\x7f]+")
 
 
-def sift(f, reveal=False, detailed=False, browser=False):
-    """Inspect only a validated cache key and response metadata."""
-    head = f.read(24)
-    if head[:8] != CACHE_MAGIC:
+def pixel_key(read, browser):
+    # Cache key length excludes the 24-byte header. Do not read a response
+    # or the rest of an unrelated key to decide if it belongs to Claude.
+    head = read(24)
+    if len(head) != 24 or head[:8] != CACHE_MAGIC:
         return
     size = int.from_bytes(head[12:16], "little")
     if not 0 < size <= 65536:
         return
-    key = chrome_pixel_key(f, size) if browser else f.read(size)
-    if not key:
-        return
-    # A nested URL or a text mention in the response must not trigger.
-    match = re.fullmatch(rb"(?:[0-9]+/[0-9]+/)?(https://s-cdn\.anthropic\.com/images/[0-9]+\.gif\?.+)", key)
+    prefix = read(min(size, 88))
+    match = (_CHROME_TARGET if browser else _DESKTOP_TARGET).match(prefix)
     if not match:
         return
-    url = urlsplit(match[1].decode("ascii"))
+    key = prefix + read(size - len(prefix))
+    if len(key) == size and _PIXEL_PATH.fullmatch(key, match.end()):
+        return key[match.start(1):]
+
+
+def sift(f, reveal=False, detailed=False, browser=False):
+    """Inspect only a validated cache key and response metadata."""
+    key = pixel_key(f.read, browser)
+    if key:
+        return pixel_response(f, key, reveal, detailed, browser)
+
+
+def pixel_response(f, key, reveal, detailed, browser):
+    url = urlsplit(key.decode("ascii"))
     if browser:
         page = parse_qs(url.query, keep_blank_values=True, max_num_fields=512).get("u", [])
         if len(page) != 1 or not re.fullmatch(r"https://claude\.ai(?:[/?#][^\s]*)?", page[0]):
@@ -501,12 +502,13 @@ def sift(f, reveal=False, detailed=False, browser=False):
     fields = describe_fields(url.query, reveal and not browser, detailed)
     if fields is None:
         return
+    key_end = f.tell()
     gif = f.read(10) in (b"GIF89a\x01\x00\x01\x00", b"GIF87a\x01\x00\x01\x00")
     f.seek(-24, 2)
     end = f.read(24)
     length = int.from_bytes(end[16:20], "little")
     if end[:8] != bytes.fromhex("d8410d97456ffaf4") or not (
-            0 < length <= 262144 and f.tell() >= length + 56 + size + 24):
+            0 < length <= 262144 and f.tell() >= length + 56 + key_end):
         return
     f.seek(-length - 56, 2)
     meta = f.read(length)
@@ -778,18 +780,24 @@ class Evidence:
         return self.desktop.chunks
 
     def read_pixel(self, directory, name, sig, browser=False):
-        def open_entry(name, flags):
-            return os.open(name, flags | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_NOCTTY,
-                           dir_fd=directory)
-
-        with open(name, "rb", buffering=0, opener=open_entry) as f:
-            current = localfiles.regular(os.fstat(f.fileno()))
-            if signature(current) != sig:
-                raise ValueError("cache entry replaced")
-            result = sift(f, self.reveal, self.detailed, browser)
-            if signature(os.fstat(f.fileno())) != sig:
+        flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_NOCTTY
+        fd = os.open(name, flags, dir_fd=directory)
+        try:
+            current = localfiles.regular(os.fstat(fd))
+            if current.st_nlink != 1 or signature(current) != sig:
+                raise ValueError("shared or replaced cache entry")
+            # Only build a seekable stream for a matching Sift key.
+            key = pixel_key(lambda size: os.read(fd, size), browser)
+            result = None
+            if key:
+                with open(fd, "rb", buffering=0, closefd=False) as f:
+                    result = pixel_response(f, key, self.reveal, self.detailed, browser)
+            after = os.fstat(fd)
+            if after.st_nlink != 1 or signature(after) != sig:
                 raise ValueError("cache entry changed")
             return result
+        finally:
+            os.close(fd)
 
     def pixels(self):
         folder = self.claude / "Cache/Cache_Data"
