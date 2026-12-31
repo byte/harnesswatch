@@ -228,6 +228,65 @@ class SampleMeasurementTests(unittest.TestCase):
 
 
 class PortableTests(unittest.TestCase):
+    def test_inherited_counters_stay_out_of_second_owner_totals(self):
+        for platform in ("linux", "win32"):
+            local = ("127.0.0.1", 1234)
+            if platform == "linux":
+                local = local, 98765432
+            socket_id = b"PRIVATE" if platform == "linux" else 87654321
+            first = ("Amp", (123456, 1, 7, 8) if platform == "linux" else (123456, 1))
+            second = ("OpenCode", (123456, 1, 7, 9) if platform == "linux" else (234567, 2))
+            frames, events = [], []
+            for i, (owner, rx, tx) in enumerate(((first, 4, 3), (second, 11, 13), (second, 14, 18)), 1):
+                row = (*owner, "tcp4", local, ("127.0.0.1", 5678), "cli")
+                sample = portable.Snapshot(protocols={"tcp4": "sampled"}, rows={row},
+                                           counters={row: (socket_id, rx, tx)}, counter_status="sampled")
+                if platform == "win32":
+                    sample.socket_ids[row] = socket_id
+                frames.append((i, 1., 1., "stamp", 1., None, False, True, sample))
+            stream = iter(frames + [None])
+            def send(kind, app, detail, **fields):
+                events.append(dict(event=kind, app=app, detail=detail, **fields))
+            m = hw.Monitor(send, include_local=True)
+            with patch.object(portable, "snapshots", return_value=contextlib.nullcontext(
+                    (lambda: next(stream), None))), patch.object(portable.time, "monotonic", return_value=1.):
+                portable.watch(m, platform, 0, hw.now)
+            self.assertEqual(m.losses["owner discontinuity"], 1)
+            self.assertEqual((m.initial["Amp"], m.initial_received["Amp"]), (3, 4))
+            self.assertEqual((m.initial["OpenCode"], m.initial_received["OpenCode"]), (0, 0))
+            self.assertEqual((m.traffic["OpenCode"], m.received["OpenCode"]), (5, 3))
+            prior, later = [r for r in events if r["event"] == "FIRST"]
+            self.assertNotEqual(prior["subject"]["process"], later["subject"]["process"])
+            self.assertTrue(later["discontinuity"])
+            for r in events:
+                if r["app"] == "OpenCode" and r["event"] in ("PEER", "FIRST"):
+                    self.assertTrue(r["counter_continuation"])
+                    self.assertIsNone(r["first_sent"])
+                    self.assertIsNone(r["first_received"])
+            self.assertNotRegex(str(events), "PRIVATE|123456|234567|98765432|87654321")
+
+    def test_no_handoff_across_reset_disappearance_or_reuse(self):
+        for case in ("reset", "missing", "new socket", "new address", "new peer", "no ID"):
+            m = hw.Monitor(lambda *args, **kw: None)
+            tracker = hw.engine.SampledFlows(m)
+            tracker.begin()
+            tracker.observe("start", "Amp", (11, 1), "tcp4", "local", ("1.1.1.1", 443),
+                            0, 3, "cli", socket_id=1)
+            tracker.complete()
+            if case == "reset":
+                tracker.reset()
+            elif case == "missing":
+                tracker.begin()
+                tracker.complete()
+            tracker.begin()
+            tracker.observe("end", "OpenCode", (12, 2), "tcp4", "other" if case == "new address" else "local",
+                            ("1.1.1.1", 80 if case == "new peer" else 443), 0, 4, "cli",
+                            socket_id={"new socket": 2, "no ID": None}.get(case, 1))
+            tracker.complete()
+            self.assertEqual(m.initial["OpenCode"], 4)
+            self.assertFalse(m.losses)
+            self.assertLessEqual(len(tracker.holders), 1)
+
     def test_bindings_only_report_changes_and_never_become_flows(self):
         sample = portable.Snapshot(protocols={"tcp4": "sampled"}, binding_status={"udp4": "sampled"})
         sample.bindings["OpenCode", 87991, "udp4"] = 2

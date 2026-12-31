@@ -1,8 +1,10 @@
-"""Opt-in macOS loopback regression for TCP sockets inherited across exec."""
+"""Opt-in macOS and Linux loopback regression for TCP sockets inherited across exec."""
 import argparse
 from pathlib import Path
+import shutil
 import socket
 import subprocess
+import sys
 import tempfile
 import threading
 
@@ -35,7 +37,11 @@ static int finish(int fd, int delay) {
 int main(int argc, char **argv) {
 #ifdef FIRST
     int fd = socket(AF_INET, SOCK_STREAM, 0);
-    struct sockaddr_in a = {.sin_len=sizeof(a), .sin_family=AF_INET,
+    struct sockaddr_in a = {
+#ifdef __APPLE__
+        .sin_len=sizeof(a),
+#endif
+        .sin_family=AF_INET,
         .sin_port=htons(atoi(argv[1])), .sin_addr={htonl(INADDR_LOOPBACK)}};
     if (connect(fd, (void *)&a, sizeof(a))) return 1;
     if (send(fd, "abc", 3, 0) != 3) return 2;
@@ -129,11 +135,16 @@ def trial(folder, mode):
 def sampled_trial(folder, target):
     # Keep the same process start and TCP tuple, optionally the same basename.
     # Hold the connection through the final sample.
-    from harnesswatch import live
+    from harnesswatch import live, now
+    import portable
+    compiler = "/usr/bin/clang" if sys.platform == "darwin" else (
+        shutil.which("cc") or shutil.which("clang") or shutil.which("clang-18"))
+    if not compiler:
+        raise RuntimeError("a local C compiler is required")
     second = folder / "other" / target.lower()
     second.parent.mkdir(exist_ok=True)
     for binary, flags in ((folder / "amp", ["-DFIRST"]), (second, ["-DRESUME"])):
-        subprocess.run(["/usr/bin/clang", *flags, "-x", "c", "-", "-o", binary],
+        subprocess.run([compiler, *flags, "-x", "c", "-", "-o", binary],
                        input=CLIENT.encode(), check=True, timeout=60)
     with socket.socket() as listener:
         listener.bind(("127.0.0.1", 0))
@@ -162,7 +173,11 @@ def sampled_trial(folder, target):
                     conn.settimeout(4)
                     if conn.recv(3, socket.MSG_WAITALL) != b"abc":
                         raise RuntimeError("wrong starting bytes")
-                    live(Monitor(emit, include_local=True), None, 5)
+                    monitor = Monitor(emit, include_local=True)
+                    if sys.platform == "linux":
+                        portable.watch(monitor, "linux", 5, now)
+                    else:
+                        live(monitor, None, 5)
                     if conn.recv(15, socket.MSG_WAITALL) != b"0123456789later":
                         raise RuntimeError("wrong inherited socket bytes")
                     client.stdin.write(b"x")
@@ -181,8 +196,10 @@ def sampled_trial(folder, target):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--sampled", action="store_true", help="check same-name and cross-app exec with nettop")
+    parser.add_argument("--sampled", action="store_true", help="check same-name and cross-app exec with the OS sampler")
     args = parser.parse_args()
+    if sys.platform != "darwin" and not (sys.platform == "linux" and args.sampled):
+        parser.error("requires macOS or Linux with --sampled")
     with tempfile.TemporaryDirectory() as tmp:
         folder = Path(tmp)
         if args.sampled:

@@ -117,6 +117,7 @@ class SampledFlows:
         self.monitor = monitor
         self.time_basis = time_basis
         self.active = {}
+        self.holders = {}
         self.processes = {}
         self.serial = self.process_serial = self.sample = 0
         self.interval = 1
@@ -125,6 +126,7 @@ class SampledFlows:
     def reset(self):
         self.interval += 1
         self.active.clear()
+        self.holders.clear()
         self.processes.clear()
         self.monitor.sockets.clear()
         self.monitor.recent.clear()
@@ -146,12 +148,20 @@ class SampledFlows:
             return
         incomplete = sum(self.monitor.losses.values()) != self.before
         keep = {}
-        for sock, (_, sample, process, _) in list(self.active.items()):
+        self.holders.clear()
+        for sock, (_, sample, process, socket_id) in list(self.active.items()):
             if sample != self.sample:
                 reason = "missing from incomplete sample" if incomplete else "absent from next sample"
                 self.end(sock, reason)
             else:
                 keep[process] = self.processes[process]
+                if socket_id is not None:
+                    # An inherited TCP socket can keep its cumulative counters
+                    # across a change of executable or process. Index only the
+                    # preceding sweep and never select between multiple holders.
+                    (_, *peer), _, proto, local = sock
+                    key = proto, local, tuple(peer), socket_id
+                    self.holders[key] = None if key in self.holders else sock
         self.processes = keep
         self.before = None
 
@@ -162,6 +172,11 @@ class SampledFlows:
         process = app, pid, component, hint, process_identity
         previous_sock = sock
         previous = self.active.get(sock)
+        if previous is None and socket_id is not None:
+            other = self.holders.get((proto, local, peer, socket_id))
+            prior = self.active.get(other)
+            if prior and prior[1] == self.sample - 1:
+                previous_sock, previous = other, prior
         if previous is None and process_identity is not None:
             # An inherited tuple can also move between two harness families.
             # Check only the same PID/start pair and exact socket addresses.
@@ -176,7 +191,8 @@ class SampledFlows:
             for value, prior in zip((rx, tx), old))
         replaced = bool(previous and previous[3] is not None and socket_id is not None
                         and previous[3] != socket_id)
-        changed = bool(previous and (previous_sock != sock or previous[2][-1] != process_identity))
+        changed = bool(previous and (previous_sock != sock or previous[2][-1] != process_identity or
+                                     (socket_id is not None and not replaced and process != previous[2])))
         if previous and (reset or replaced or process != previous[2]):
             if changed:
                 reason = "process identity changed or unavailable"

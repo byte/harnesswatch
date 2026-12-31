@@ -1,5 +1,13 @@
 # Platform validation
 
+## TCP counters across sampled owner changes
+
+On a disconnected Ubuntu 24.04 x86-64 guest (kernel 6.8.0-31, loopback only), `python3 -Bu verify_exec.py --sampled` exercises the production sampler as an ordinary user. This check requires a local C compiler, readable process information and TCP_INFO counters. Disposable Amp-to-Amp and Amp-to-OpenCode clients keep the TCP tuple, socket inode, cookie, PID and process start across exec. Each receiver verified 3 bytes before exec, 10 after exec and 5 more after the next reading.
+
+The guest fed the same real sample rows into the accounting code at 5e7c0fb and the revised code. In both trials, 5e7c0fb summed first readings of 3 and 13 to 16 and added 5 bytes of growth with no warning. The second first reading counted the original 3 again. The revised sampler kept only the initial 3, showed one ownership gap, withheld the 10 spanning exec and measured 5 later bytes for the second image. No change to connection timing, permissions or application settings. The guest ran 43 tests in `test_linuxdiag`, `test_portable` and `test_windows` with one skip.
+
+Intel macOS 14.7.8 passed the same two live scenarios with nettop and the existing kernel image checks. The 67 focused host tests in those three modules plus `test_collector` ran with one skip. Windows owner changes at a stable bind time were exercised with fixtures only. None of these results establish vendor behavior, detection of same-file re-execution by the samplers, or native Windows qualification.
+
 ## Why an owner was withheld
 
 On Intel macOS 14.7.8, `python3 -Bu verify_exit.py --count 100 --after-reap` matched 99/100 immediate waits and 100/100 delayed waits on receiver-confirmed UDP loopback traffic. The reference launch matched. The cold launch, different-image client and additional already-reaped control were withheld. The helper returned two Amp name hints without recent image corroboration and two without a live or exit snapshot. It did not expose addresses or raw process IDs in those notices. There were no incorrect owners or extra records. Exit 2 reflects the missed immediate send. Name hints are aggregated across candidates. They cannot establish a one-to-one mapping to a missed send.
