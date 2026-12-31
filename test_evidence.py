@@ -104,6 +104,28 @@ class EvidenceTests(unittest.TestCase):
         self.assertEqual([a[0] for a in self.events], ["GAP", "RECOVER", "HISTORY", "HISTORY"])
 
     @unittest.skipUnless(sys.platform == "darwin", "requires the macOS write-denial profile")
+    def test_worker_recovers_after_exit_and_closes_on_shutdown(self):
+        path, db = self.database()
+        db.execute("PRAGMA journal_mode=WAL")
+        self.insert(db)
+        db.commit()
+        self.reader.statsig()
+        proc = self.reader.db_worker.proc
+        proc.terminate()
+        proc.wait(timeout=3)
+        self.insert(db)
+        db.commit()
+        self.reader.statsig()
+        self.assertEqual([item[0] for item in self.events], ["HISTORY", "LOG"])
+        new = self.reader.db_worker.proc
+        self.assertIsNot(proc, new)
+        self.reader.close()
+        self.assertIsNotNone(new.poll())
+        self.assertTrue(new.stdout.closed)
+        self.assertTrue(new.stdin.closed)
+        self.reader.close()
+
+    @unittest.skipUnless(sys.platform == "darwin", "requires the macOS write-denial profile")
     def test_committed_wal_before_checkpoint_no_mutation(self):
         path, db = self.database()
         db.execute("PRAGMA journal_mode=WAL")
@@ -117,7 +139,9 @@ class EvidenceTests(unittest.TestCase):
             return {f.name: (f.stat().st_mtime_ns, f.read_bytes()) for f in path.parent.iterdir()}
         before = snapshot()
         self.reader.statsig()
+        child = self.reader.db_worker.proc
         self.reader.statsig()
+        self.assertIs(child, self.reader.db_worker.proc)
         self.assertEqual(before, snapshot())
         self.assertEqual([a[0] for a in self.events], ["LOG"])
         self.assertNotIn("SECRET", str(self.events))

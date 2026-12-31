@@ -463,8 +463,11 @@ class Evidence:
         self.gaps = {}
         self.ready = set()
         self.db_id = self.db_identity = None
+        self.db_worker = None
 
     def close(self):
+        if self.db_worker is not None:
+            self.db_worker.close()
         for handle in self.handles.values():
             handle.close()
         self.handles.clear()
@@ -593,7 +596,9 @@ class Evidence:
             st = path.stat()
             identity = (st.st_dev, st.st_ino)
             prior = self.db_id if self.db_identity == identity else None
-            top, rows = statsig.read(path, prior)
+            if self.db_worker is None:
+                self.db_worker = statsig.Worker()
+            top, rows = statsig.read(path, prior, self.db_worker)
             check = path.stat()
             if (check.st_dev, check.st_ino) != identity:
                 raise ValueError("database replaced during read")
@@ -817,6 +822,7 @@ def main():
         p.error("use nonnegative seconds and no network options with --scan")
     os.umask(0o077)
     out = None
+    evidence = None
 
     session = uuid.uuid4().hex
     sequence = 0
@@ -906,6 +912,8 @@ def main():
         print(f"Monitor stopped ({reason}). Check access and input format.", file=sys.stderr)
         return 1
     finally:
+        if evidence and evidence.db_worker:
+            evidence.db_worker.close()
         with output_lock:
             closed = True
             if out:
