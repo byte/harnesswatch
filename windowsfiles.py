@@ -90,8 +90,39 @@ def log_identity(api, handle):
     return info.volume, info.high, info.low
 
 
-def open_file(path, *, write=False, frozen=False, binary=False, diagnostic=False):
+def history_security(api, handle):
+    # Compare the actual owner and protected DACL to the owner-only template
+    # using the same Windows converter for both descriptors.
+    info = PTR()
+    get = function(api.security, "GetSecurityInfo", DWORD, PTR, DWORD, DWORD, PTR, PTR, PTR, PTR, PTR)
+    if get(handle, 1, 5, None, None, None, None, c.byref(info)):
+        raise PermissionError("activity permissions unavailable")
+
+    def sddl(value):
+        result = PTR()
+        convert = function(api.security, "ConvertSecurityDescriptorToStringSecurityDescriptorW",
+                           c.c_int, PTR, DWORD, DWORD, PTR, PTR)
+        check(convert(value, 1, 5, c.byref(result), None))
+        try:
+            return c.wstring_at(result)
+        finally:
+            api.free(result)
+
+    try:
+        expected = descriptor(api, False)
+        try:
+            if sddl(info) != sddl(expected):
+                raise PermissionError("private activity file required")
+        finally:
+            api.free(expected)
+    finally:
+        api.free(info)
+
+
+def open_file(path, *, write=False, frozen=False, binary=False, diagnostic=False, history=False):
     import msvcrt
+    if history and (diagnostic or frozen or not binary):
+        raise ValueError("private activity file required")
     if diagnostic and (write or frozen or not binary):
         raise ValueError("read-only log required")
     anchor, relative = parts(path, os.getcwd())
@@ -112,8 +143,10 @@ def open_file(path, *, write=False, frozen=False, binary=False, diagnostic=False
         # relative path in one kernel operation, never follow a junction.
         attrs = Attributes(c.sizeof(Attributes), root, c.pointer(text), 0x1040, acl, None)
         # FILE_CREATE (exclusive) or FILE_OPEN. Non-directory, synchronous.
-        result = create(c.byref(out), 0x120116 if write else 0x120089, c.byref(attrs),
-                        io, None, 0x80, 7 if diagnostic else 1, 2 if write else 1,
+        access = 0x12019F if history else 0x120116 if write else 0x120089
+        sharing = 0 if history else 7 if diagnostic else 1
+        result = create(c.byref(out), access, c.byref(attrs),
+                        io, None, 0x80, sharing, 2 if write else 1,
                         0x60, None, 0)
         if result != 0:
             if result == -1073741771:  # STATUS_OBJECT_NAME_COLLISION
@@ -128,12 +161,17 @@ def open_file(path, *, write=False, frozen=False, binary=False, diagnostic=False
     try:
         if diagnostic:
             identity = log_identity(api, out)
-        flags = os.O_BINARY | (os.O_WRONLY if write else os.O_RDONLY)
+        if history:
+            log_identity(api, out)
+            history_security(api, out)
+        flags = os.O_BINARY | (os.O_RDWR if history else os.O_WRONLY if write else os.O_RDONLY)
         fd = msvcrt.open_osfhandle(out.value, flags)
     except BaseException:
         api.close(out)
         raise
     try:
+        if history:
+            return os.fdopen(fd, "r+b", buffering=0)
         if diagnostic:
             return os.fdopen(fd, "rb", buffering=0), identity
         if binary:

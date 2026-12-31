@@ -319,7 +319,7 @@ class Dashboard:
     def show_chart(self):
         if self.chart and self.chart.window.winfo_exists():
             self.chart.window.lift()
-        elif self.worker.is_alive():
+        elif not self.closing:
             from activity_window import Chart
             self.chart = Chart(self, self.app)
 
@@ -615,13 +615,17 @@ class Dashboard:
         if status["ended"] is not None and not self.worker.is_alive():
             self.pause.configure(text="New watch", state="disabled" if self.args.save else "normal")
             clock = "Ended " + status["ended"]
-            self.activity.configure(state="disabled")
         else:
             clock = "Waiting for heartbeat" if age is None else f"Heartbeat {age:.1f}s ago"
             if source == "sampled" and status["cadence"] is not None:
                 clock += f"  ·  {status['cadence']:.1f}s interval"
         self.clock.configure(text=clock)
         scope = "Report requested" if self.args.save else "In memory only"
+        if self.chart and self.chart.job:
+            state = self.chart.job.status()[0]
+            scope = "Saving activity" if state in ("Recording", "Saving") else "Activity file · " + state
+            if self.args.save:
+                scope += " + report"
         reference = "Comparing baseline" if self.args.baseline else "No baseline"
         self.rail_note.configure(text=f"{reference}\n{scope}\nClosing stops capture")
         unassigned = sum(self.snapshot["unassigned"].values())
@@ -674,6 +678,8 @@ def run(args, collect):
         root.mainloop()
     finally:
         app.session.stop.set()
+        if app.chart and app.chart.job:
+            app.chart.job.close()
         app.launcher.close()
         app.worker.join()
     return 1 if failed else app.session.code or 0

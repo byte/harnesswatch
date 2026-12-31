@@ -1,5 +1,6 @@
 # Local traffic observations, baselines and audit reports
 *.jsonl
+*.hwa
 *.csv
 *.log
 *.pcap

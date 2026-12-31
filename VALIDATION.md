@@ -1,5 +1,13 @@
 # Platform validation
 
+## Opt-in private activity files
+
+On Intel macOS 14.7.8, `uv run --offline --python 3.13 python -Bu verify_activity.py` exercised the event collector and Aqua Tk with test-only filtering to the controlled loopback receiver. Disposable OpenCode and Amp clients sent 60 and 40 one-byte TCP messages respectively. Saved growth matched 73 bytes in the live table, with 27 bytes already present at first sighting. The file grouped those 100 flows into three records plus the header (1,024 bytes). The graph was visually checked at 740 × 530. The test supplied dialog choices programmatically. Declining did not create a file. Reopening stayed offline, selective deletion kept all 40 Amp flows, resuming added ten more and clearing everything left only the header. An invalid file was rejected unchanged. Paused review opened without recording controls. No vendor traffic was saved in this test.
+
+On the network-disconnected Ubuntu 24.04 guest (x86_64, kernel 6.8.0-31), `python3 -Bu -m unittest -q test_activity test_activity_archive test_activity_recording` passed 17 tests as uid 1000. A separate headless test passed the actual sampled backend through the desktop session and file worker, using a two-second watch and the guest's controlled OpenCode-named executable. Twenty held TCP sockets delivered one byte each to the loopback receiver. Reopening recovered 20 first observations in one 512-byte file including the header. Clearing OpenCode removed them. The client and check exited successfully. This validates held connections, not short connection coverage, Linux GUI behavior or byte growth.
+
+`python3 -B -W error::ResourceWarning -m unittest -q` ran 305 tests on the Mac with one Windows-only skip. Controlled clocks and reduced capacity exercise wraparound, expiration and deletion. A separate sparse-file check at exactly 262,144,000 logical bytes rotated one entry and passed reopen and clear. Only 8 KiB was allocated. A stalled writer test kept recording in memory, and an injected I/O failure detached saving. Real disk exhaustion, sustained full-file performance, seven elapsed days, Windows and physical GUI input remain unqualified. Windows uses the existing local NTFS handle path and compares the owner and protected DACL via [GetSecurityInfo](https://learn.microsoft.com/en-us/windows/win32/api/aclapi/nf-aclapi-getsecurityinfo) and [Windows descriptor conversion](https://learn.microsoft.com/en-us/windows/win32/api/sddl/nf-sddl-convertsecuritydescriptortostringsecuritydescriptorw). Only mock descriptor comparisons ran here.
+
 ## Activity accounting
 
 On Intel macOS, `uv run --offline --python 3.13 python -Bu verify_dashboard.py` matched the chart to all 100 controlled TCP flows and the 59 bytes of subsequent growth. First readings held 41 bytes. The receiver got all 100. `python3 -B -m unittest -q test_activity test_dashboard` passed 19 tests. These include two interleaved owners sharing an address with distinct service and version labels, and consistent totals across three graph widths when a bar includes both complete and interrupted seconds. Labels, versions and interruptions in these tests are controlled inputs.
@@ -240,7 +248,7 @@ Remaining limits include missing UDP peer and TCP state metadata, attribution of
 | Baselines | Nine controlled CLI sessions, immutable rollback, independent field and coverage tests | Changes during genuine vendor upgrades |
 | Privacy | Redaction, private output, restricted SQLite worker, passive observer socket snapshots | Independent DNS and short outbound activity checks across installation and all modes |
 | Recovery | Delayed output, terminated helper, filesystem write limit, watch recovery | System sleep, OS permission revocation and actual disk exhaustion |
-| Compatibility | Offline replay, legacy baselines, CLI stop and report tests | Desktop history and graph checks await those features |
+| Compatibility | Offline replay, legacy baselines, CLI stop and report tests, Mac Activity and saved review | Long retention under load and cross-platform graphical checks |
 
 ## Running applications
 

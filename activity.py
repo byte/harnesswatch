@@ -23,6 +23,8 @@ class Bucket:
     blocks: int
     recent: tuple
     partial: bool
+    source: str = "events"
+    watch: int = 0
 
 
 def add(a, b):
@@ -33,7 +35,9 @@ def add(a, b):
 
 class History:
     """Owned by one Session. Callers use the session lock."""
-    def __init__(self):
+    def __init__(self, wall=False):
+        self.sink = None
+        self.wall = wall
         self.rows = OrderedDict()
         self.dropped = 0
         self.cutoff = None
@@ -54,10 +58,12 @@ class History:
             self.dropped = 0
 
     def record(self, row, peer=None, group=None):
-        second = int(time.monotonic())
+        if self.sink is not None:
+            self.sink.record(row, peer, group)
+        second = int(time.time() if self.wall else time.monotonic())
         kind = row["event"]
         if kind == "GAP":
-            self.rows[second, None] = Bucket(second, None, (), None, None, None, None, 0, 0, (), True)
+            self.rows[second, None] = Bucket(second, None, (), None, None, None, None, 0, 0, (), True, row["source"])
             self.trim(second)
             return
         if not peer or kind not in ("FIRST", "TRANSFER", "TCP_IO", "DECISION", "TARGET"):
@@ -87,7 +93,7 @@ class History:
                                 (old.flows if old else 0) + int(kind == "FIRST"),
                                 add(old.blocks if old else None,
                                     int(row["outcome"] == "blocked") if kind == "DECISION" else None),
-                                recent, bool(row.get("discontinuity") or (old and old.partial)))
+                                recent, bool(row.get("discontinuity") or (old and old.partial)), row["source"])
         self.trim(second)
 
     def snapshot(self):

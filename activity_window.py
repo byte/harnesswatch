@@ -1,7 +1,9 @@
-"""Opt-in desktop activity view. Uses the existing Tk session and no disk storage."""
+"""Opt-in Activity graph with an explicit, separate private file choice."""
 from collections import Counter
 import tkinter as tk
-from tkinter import ttk
+from tkinter import filedialog, messagebox, ttk
+
+from activity_recording import Recording
 
 from activity import address, series
 from dashboard_model import size
@@ -10,11 +12,14 @@ from reports import APPS
 
 class Chart:
     def __init__(self, parent, app):
+        self.parent = parent
         self.session = parent.session
+        self.job = None
+        self.visible_actions = None
         self.window = win = tk.Toplevel(parent.root)
         win.title("HarnessWatch · Activity")
-        win.geometry("820x550")
-        win.minsize(690, 460)
+        win.geometry("840x590")
+        win.minsize(740, 530)
         win.configure(bg="white", padx=16, pady=16)
         win.protocol("WM_DELETE_WINDOW", self.close)
         controls = tk.Frame(win, bg="white")
@@ -28,9 +33,22 @@ class Chart:
         period = ttk.Combobox(controls, values=(15, 60, 1440, 10080), textvariable=self.minutes, width=7)
         period.pack(side="left")
         ttk.Label(controls, text="minutes").pack(side="left", padx=6)
-        ttk.Button(controls, text="Stop & clear all", command=self.close).pack(side="right")
+        ttk.Button(controls, text="Close", command=self.close, width=0).pack(side="right")
+        self.clear_all = ttk.Button(controls, text="Clear all", command=lambda: self.clear_data(None), width=0)
+        self.clear_all.pack(side="right", padx=5)
         self.clear = ttk.Button(controls, text="Clear selected", command=self.clear_app)
         self.clear.pack(side="right", padx=6)
+        files = tk.Frame(win, bg="white")
+        files.pack(fill="x", pady=(8, 0))
+        self.actions = {name: ttk.Button(files, text=name, command=action, width=0)
+                        for name, action in (("Save history…", lambda: self.choose_file(True)),
+                                             ("Open history…", lambda: self.choose_file(False)),
+                                             ("Record here", self.toggle_recording), ("Stop saving", self.toggle_recording),
+                                             ("Close file", self.leave_file))}
+        self.file_label = ttk.Label(files)
+        self.file_label.pack(side="right")
+        self.note = ttk.Label(win, text="")
+        self.note.pack(side="bottom", fill="x", pady=(8, 0))
         self.caption = ttk.Label(win, text="")
         self.caption.pack(fill="x", pady=(14, 5))
         self.graph = tk.Canvas(win, height=170, background="#eff4f7", highlightthickness=0, takefocus=True)
@@ -42,8 +60,6 @@ class Chart:
         self.detail.configure(yscrollcommand=scrollbar.set)
         scrollbar.pack(side="right", fill="y")
         self.detail.pack(fill="both", expand=True)
-        self.note = ttk.Label(win, text="")
-        self.note.pack(fill="x", pady=(8, 0))
         self.selected = None
         self.previous = None
         self.handle = None
@@ -58,18 +74,118 @@ class Chart:
         self.session.begin_history()
         self.tick()
 
+    def choose_file(self, create):
+        if self.job:
+            return
+        choose = filedialog.asksaveasfilename if create else filedialog.askopenfilename
+        path = choose(parent=self.window, title="New private activity file" if create else "Open private activity",
+                      defaultextension=".hwa", filetypes=(("HarnessWatch activity", "*.hwa"),))
+        if not path or not self.window.winfo_exists():
+            return
+        if create:
+            if not self.consent():
+                return
+        elif not messagebox.askokcancel("Review saved activity",
+                "Open this file for review? Records older than seven days will be removed. "
+                "No new traffic is saved unless you choose Record here.", parent=self.window):
+            return
+        self.job = Recording(self.session, path, create)
+        self.reset()
+
+    def consent(self):
+        return messagebox.askokcancel("Save future activity for all harnesses?",
+            "Starts a new Activity graph and saves future observations across all harnesses, "
+            "including those hidden by filters. The file contains numeric peers, times, app versions, "
+            "flow numbers, counters, blocks and gaps. No titles, prompts, paths or custom labels.\n\n"
+            "Choose a private local folder outside cloud sync. The file is owner-only and unencrypted. "
+            "Up to seven days or 250 MiB. Expiry runs while the file is open and on reopening. "
+            "Closing Activity stops recording and leaves the file in place.", parent=self.window)
+
+    def toggle_recording(self):
+        if self.job:
+            if self.job.status()[0] == "Recording":
+                self.job.stop()
+            elif self.consent():
+                self.job.start()
+            self.reset()
+
+    def close_file(self):
+        if not self.job:
+            return
+        failed = self.job.status()[0] == "Failed"
+        if not self.job.close() and not failed:
+            messagebox.showwarning("History incomplete",
+                                   "Could not confirm the final save. Check the activity file.",
+                                   parent=self.window)
+        self.job = None
+
+    def leave_file(self):
+        self.close_file()
+        self.reset()
+
+    def clear_data(self, app):
+        if self.job:
+            if self.job.status()[0] != "Review" or not messagebox.askyesno(
+                    "Clear saved activity", f"Remove saved and in-memory Activity records for {app or 'all harnesses'}? "
+                    "This cannot be undone. Separate reports, rules and pins are preserved.",
+                    default="no", parent=self.window):
+                return
+            self.job.clear(app)
+        else:
+            self.session.clear_history(app)
+        self.reset()
+
+    def file_state(self, app, request):
+        state, stats, result, failure = self.job.status(request) if self.job else ("Memory", None, None, None)
+        ended = bool(self.session.status()["ended"])
+        if ended and state == "Recording":
+            self.job.stop()
+            state = "Saving"
+        actions = (["Open history…"] if ended else ["Save history…", "Open history…"]) if not self.job else []
+        if state == "Recording":
+            actions.append("Stop saving")
+        elif state == "Review" and not ended:
+            actions.append("Record here")
+        if self.job:
+            actions.append("Close file")
+        if actions != self.visible_actions:
+            for button in self.actions.values():
+                button.pack_forget()
+            for name in actions:
+                self.actions[name].pack(side="left", padx=(0, 6))
+            self.visible_actions = actions
+        clear = state in ("Memory", "Review")
+        self.clear.configure(state="normal" if app and clear else "disabled")
+        self.clear_all.configure(state="normal" if clear else "disabled")
+        description = {"Memory": "In memory", "Review": "Saved history · offline",
+                       "Recording": "Recording all harnesses", "Failed": "File unavailable"}.get(state, state)
+        self.file_label.configure(text=description, foreground="#982b2b" if failure else "#086b65")
+        if stats:
+            size_bytes, count, rotated = stats
+            self.note.configure(text=f"File {size(size_bytes)} / 250 MiB   ·   {count:,} records   ·   "
+                                     f"{rotated:,} rotated since opening   ·   Closing keeps saved data")
+        else:
+            self.note.configure(text="")
+        if failure:
+            reason = ("File writer fell behind. Recording incomplete." if failure == "BufferError" else
+                      f"{failure} · Check file type, permissions, lock and space.")
+            self.note.configure(text=f"Saving stopped · {reason}")
+        return state, result
+
     def close(self):
         if self.handle:
             self.window.after_cancel(self.handle)
+        self.close_file()
         self.session.end_history()
         self.bins.clear()
         self.previous = None
         self.window.destroy()
+        if self.parent.chart is self:
+            self.parent.chart = None
 
     def clear_app(self):
         if self.app.get() in APPS:
-            self.session.clear_history(self.app.get())
-            self.reset()
+            self.clear_data(self.app.get())
 
     def reset(self, event=None):
         self.selected = None
@@ -109,23 +225,34 @@ class Chart:
         graph = self.graph
         graph.delete("all")
         app = self.app.get() if self.app.get() in APPS else None
-        self.clear.configure(state="normal" if app else "disabled")
-        snapshot = self.session.history_snapshot()
-        end, rows, dropped = snapshot
         width = max(graph.winfo_width(), 1)
-        top = Counter()
         try:
-            self.first, self.step, self.bins = series(snapshot, app, int(self.minutes.get()), max(1, width // 6),
-                                                      top=top)
+            minutes = int(self.minutes.get())
         except ValueError:
+            minutes = 0
+        valid = 1 <= minutes <= 10080
+        request = (app, minutes, max(1, width // 6)) if valid else None
+        state, result = self.file_state(app, request)
+        if not valid or (state not in ("Memory", "Recording") and not result):
             self.bins = []
             self.summary.configure(text="")
-            self.caption.configure(text="Enter 1 to 10080 minutes and press Return.")
+            message = "Enter 1 to 10080 minutes and press Return." if not valid else (
+                "Activity file unavailable. Close file to return to memory." if state == "Failed" else
+                "Reading saved history…" if state == "Review" else f"{state} activity…")
+            self.caption.configure(text=message)
             self.show("")
             return
+        if result:
+            end, (self.first, self.step, self.bins), top = result
+        else:
+            snapshot = self.session.history_snapshot()
+            end, rows, dropped = snapshot
+            top = Counter()
+            self.first, self.step, self.bins = series(snapshot, *request, top=top)
+            if state == "Memory":
+                self.note.configure(text=f"{len(rows):,} buckets across all apps   ·   {dropped:,} rotated   ·   "
+                                         "Closing clears unsaved activity")
         self.scale = width / len(self.bins)
-        state = "Stopped" if self.session.status()["ended"] else "In memory"
-        self.note.configure(text=f"{state}   ·   {len(rows):,} buckets across all apps   ·   {dropped:,} rotated   ·   Closing clears this history")
         peak = max((max(c.get("sent") or 0, c.get("received") or 0) for c in self.bins), default=0)
         totals = {"sent": None, "received": None}
         flow_count = 0
@@ -162,7 +289,9 @@ class Chart:
         i = (self.selected - self.first) // self.step if self.selected is not None else -1
         if not 0 <= i < len(self.bins):
             self.selected = None
-            self.show("Top destinations by observed bytes\n" +
+            title = ("Destination limit reached · partial ranking" if any(c.get("rank_limit") for c in self.bins)
+                     else "Top destinations by observed bytes")
+            self.show(title + "\n" +
                       "\n".join(f"{name}    {size(n)}" for name, n in top.most_common(20)))
             return
         graph.create_rectangle(i*self.scale, 1, (i+1)*self.scale, 168, outline="#112c3c", width=2)
@@ -183,6 +312,8 @@ class Chart:
                 continue
             block_info = f"   OS blocks {row.blocks}" if row.blocks is not None else ""
             tokens = ", ".join(map(str, row.recent)) or "unknown"
+            if row.watch:
+                tokens += f"   ·   {row.source} watch {row.watch:08x}"
             lines.append(f"{end-row.second}s ago   {row.app}   {address(row)}   {row.peer[3]}   ↑ {size(row.sent)}   ↓ {size(row.received)}"
                          f"   version {row.version or 'unknown'}{block_info}   recent flow IDs {tokens}")
         self.show("\n".join(lines))

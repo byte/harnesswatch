@@ -241,6 +241,31 @@ class WindowsTests(unittest.TestCase):
         self.assertEqual(win.identify(r"C:\apps\opencode.exe"), "OpenCode")
         self.assertIsNone(win.identify("opencode-helper.exe"))
 
+    def test_history_rejects_owner_or_dacl_drift_and_frees_descriptors(self):
+        api = Mock()
+        expected = c.create_unicode_buffer("owner-only")
+        altered = c.create_unicode_buffer("owner-plus-other")
+        info = c.create_unicode_buffer("raw")
+        def get(handle, kind, flags, owner, group, acl, audit, descriptor):
+            self.assertEqual((kind, flags), (1, 5))
+            descriptor._obj.value = c.addressof(info)
+            return 0
+
+        def convert(descriptor, revision, flags, output, length):
+            self.assertEqual((revision, flags), (1, 5))
+            output._obj.value = c.addressof(value if descriptor.value == c.addressof(info) else expected)
+            return 1
+
+        with patch.object(windowsfiles, "descriptor", return_value=win.PTR(121)), patch.object(
+                windowsfiles, "function", side_effect=lambda lib, name, *_: get if name == "GetSecurityInfo" else convert):
+            value = expected
+            windowsfiles.history_security(api, 1)
+            self.assertEqual(api.free.call_count, 4)
+            value = altered
+            with self.assertRaises(PermissionError):
+                windowsfiles.history_security(api, 1)
+            self.assertEqual(api.free.call_count, 8)
+
     def test_only_local_paths(self):
         for path in (r"\\server\share\file", r"\\?\C:\file", r"\\.\pipe\test",
                      r"C:\x\..\escape", r"C:file", r"C:\dir\file:stream", "bad."):
