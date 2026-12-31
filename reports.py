@@ -401,9 +401,63 @@ def signal_summary(row):
             "summit-last": "Glistening Summit last trace"}[signal]
 
 
+def report_time(stamp):
+    if not isinstance(stamp, str):
+        raise ValueError("invalid report time")
+    return dt.datetime.fromisoformat(stamp.replace("Z", "+00:00"))
+
+
+def extend_range(entry, stamp):
+    # Old reports can have naive timestamps. Don't silently assign a zone
+    # to them or sort mixed offsets lexicographically.
+    stamp = report_time(stamp)
+    if (entry["first"].tzinfo is None) != (stamp.tzinfo is None):
+        raise ValueError("invalid report time zone combination")
+    entry["first"] = min(entry["first"], stamp)
+    entry["last"] = max(entry["last"], stamp)
+
+
+class PeerBytes:
+    """Aggregate observed counters only. Never assign cross-peer UDP deltas."""
+    def __init__(self):
+        self.values = {}
+        self.continued = self.incomplete = 0
+
+    def record(self, row):
+        initial = row["event"] != "TRANSFER"
+        if initial and row.get("counter_continuation"):
+            self.continued += 1
+            return
+        fields = ("first_sent", "first_received") if initial else ("sent_delta", "received_delta")
+        incomplete = False
+        for field in fields:
+            value = row.get(field)
+            if value is None:
+                incomplete = True
+            elif type(value) is not int or not 0 <= value < 2**64:
+                raise ValueError("invalid report byte counter")
+            else:
+                self.values[field] = self.values.get(field, 0) + value
+        if incomplete or row.get("discontinuity"):
+            self.incomplete += 1
+
+    def describe(self, growth_only=False):
+        def size(field):
+            return f"{self.values[field]:,} B" if field in self.values else "unknown"
+        growth = (f"  Observed growth | sent {size('sent_delta')} | received {size('received_delta')}"
+                  f" | incomplete readings {self.incomplete}")
+        if growth_only:
+            return growth
+        return (f"  Socket counters at first sight | sent {size('first_sent')} | "
+                f"received {size('first_received')}\n"
+                f"{growth} | continued sockets skipped {self.continued}")
+
+
 def review(path, pin=None, share=None):
     counts = Counter()
     peers = {}
+    counters = {}
+    unassigned = {}
     active = {}
     sessions = set()
     sources = set()
@@ -460,9 +514,28 @@ def review(path, pin=None, share=None):
                 latest[summary] = (stamp, evidence_time(file_time) if file_time is not None else None)
             else:
                 omitted += 1
-        ref = row.get("session"), row.get("flow")
+        session, flow = row.get("session"), row.get("flow")
+        if flow is not None and (type(flow) is not int or flow <= 0):
+            raise ValueError("invalid report flow")
+        ref = session, flow
+        if kind == "GAP" and "interrupted" in row:
+            active = {k: v for k, v in active.items() if k[0] != session}
+        if kind == "TRANSFER" and (row.get("counter_scope") == "socket"
+                                   or row.get("destination_known") is False or ref not in active):
+            app = row["app"]
+            if app not in APPS:
+                raise ValueError("invalid report app")
+            unassigned.setdefault(app, PeerBytes()).record(row)
+            continue
         if ref in active and kind in ("ATTEMPT", "CONNECTED", "CLOSED", "TRANSFER", "END"):
-            active[ref]["last"] = dt.datetime.fromisoformat(row["time"].replace("Z", "+00:00")).isoformat()
+            token = active[ref]
+            entry = peers[token]
+            for field in ("app", "ip", "port", "protocol", "source"):
+                if field in row and row[field] != entry[field]:
+                    raise ValueError("invalid report flow identity")
+            extend_range(entry, row["time"])
+            if kind == "TRANSFER":
+                counters[token].record(row)
             if kind == "END":
                 active.pop(ref)
         if kind not in ("FIRST", "PEER", "KNOWN", "NEW"):
@@ -491,22 +564,26 @@ def review(path, pin=None, share=None):
             if field not in ("ip", "port") and value is not None:
                 label(value)
         token = tuple(values.values())
-        stamp = dt.datetime.fromisoformat(row["time"].replace("Z", "+00:00")).isoformat()
+        stamp = report_time(row["time"])
         chain = identity.get("parents", [])
         if not isinstance(chain, list) or any(p not in APPS for p in chain):
             raise ValueError("invalid report parent")
         if token not in peers:
-            peers[token] = dict(values, first=stamp, count=0, parents=chain,
+            counters[token] = PeerBytes()
+            peers[token] = dict(values, first=stamp, last=stamp, count=0, parents=chain,
                                 confidence=label(identity.get("confidence") or "unknown"),
                                 method=label(dest.get("method") or "unknown"),
                                 expires=dest.get("expires"))
         entry = peers[token]
         if entry["expires"]:
             entry["expires"] = dt.datetime.fromisoformat(entry["expires"]).isoformat()
-        entry["last"] = stamp
+        extend_range(entry, row["time"])
         entry["count"] += 1
-        if kind == "FIRST" and row.get("flow") is not None:
-            active[ref] = entry
+        counters[token].record(row)
+        if kind == "FIRST" and flow is not None:
+            if ref in active:
+                raise ValueError("invalid report overlapping flow")
+            active[ref] = token
     if not counts:
         raise ValueError("empty report")
     # Rebuild from a fixed enum. Never copy user-controlled labels or details.
@@ -531,9 +608,18 @@ def review(path, pin=None, share=None):
         print(f"   Last recorded {stamp}{suffix}")
     if omitted:
         print("GAP | evidence summary limit reached | omitted rows", omitted)
-    for item in peers.values():
+    if peers or unassigned:
+        print("Socket bytes | first readings can predate capture or repeat after gaps. "
+              "Growth covers measured changes only. Neither establishes payload or receipt.")
+    for app, values in sorted(unassigned.items()):
+        print(app, "| growth without a single confirmed peer")
+        print(values.describe(growth_only=True))
+    for token, item in peers.items():
+        item["first"] = item["first"].isoformat()
+        item["last"] = item["last"].isoformat()
         print(item["app"], item["protocol"], item["ip"], item["port"],
               "| first sightings", item["count"], "|", item["first"], "through", item["last"])
+        print(counters[token].describe())
         print("  Owner", item["component"] or "unknown", item["confidence"],
               "| version", item["version"] or "unknown", "| known parents", item["parents"],
               "| image ID", "observed" if item["image"] else "unavailable",

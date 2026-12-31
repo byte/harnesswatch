@@ -27,6 +27,51 @@ class ReportTests(unittest.TestCase):
                         detail="CANARY", destination=dict(host="service.example", operator="old"))
         self.file.write_text(json.dumps(self.row) + "\n")
 
+    def test_review_matches_overlapping_sockets_and_keeps_initial_separate(self):
+        first = dict(self.row, flow=1, first_sent=11, first_received=0)
+        earlier = dict(first, flow=2, first_sent=19, time="2026-01-01T01:30:00+02:00")
+        change = dict(first, event="TRANSFER", sent_delta=7, received_delta=0,
+                      time="2026-01-02T00:00:00Z")
+        rows = [first, earlier, change, dict(earlier, event="END"),
+                dict(change, sent_delta=None, received_delta=2, discontinuity=True)]
+        self.file.write_text("".join(json.dumps(r) + "\n" for r in rows))
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            reports.review(self.file, pin=self.pin)
+        self.assertIn("first sight | sent 30 B | received 0 B", out.getvalue())
+        self.assertIn("growth | sent 7 B | received 2 B | incomplete readings 1", out.getvalue())
+        entry, = reports.read(self.pin)
+        self.assertEqual(entry["first"], earlier["time"])
+        self.assertEqual(entry["last"], "2026-01-02T00:00:00+00:00")
+        self.assertNotRegex(self.pin.read_text(), "sent|received|counter|growth")
+
+    def test_review_withholds_cross_peer_and_interrupted_changes(self):
+        first = dict(self.row, flow=1, protocol="udp4", first_sent=5, first_received=8)
+        second = dict(first, flow=2, port=444, first_sent=12, counter_continuation=True)
+        swap = dict(first, event="TRANSFER", counter_scope="socket",
+                    destination_known=False, sent_delta=7, received_delta=1)
+        rows = [first, second, swap, dict(second, event="TRANSFER", sent_delta=0, received_delta=1),
+                dict(first, event="GAP", interrupted=2),
+                dict(first, event="TRANSFER", sent_delta=100, received_delta=0)]
+        self.file.write_text("".join(json.dumps(r) + "\n" for r in rows))
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            reports.review(self.file)
+        output = out.getvalue()
+        self.assertIn("without a single confirmed peer\n  Observed growth | sent 107 B", output)
+        self.assertIn("growth | sent unknown | received unknown", output)
+        self.assertIn("growth | sent 0 B | received 1 B", output)
+        self.assertIn("continued sockets skipped 1", output)
+        self.assertNotIn("sent 12 B", output)
+
+    def test_review_rejects_wrong_peer_and_invalid_counters(self):
+        first = dict(self.row, flow=1)
+        for bad in (dict(port=999), dict(app="Amp"), dict(sent_delta=True),
+                    dict(received_delta=-1), dict(received_delta=2**64), dict(sent_delta="CANARY")):
+            change = dict(first, event="TRANSFER", **bad)
+            self.file.write_text(json.dumps(first) + "\n" + json.dumps(change) + "\n")
+            with self.assertRaisesRegex(ValueError, "invalid report"), contextlib.redirect_stdout(io.StringIO()):
+                reports.review(self.file, pin=self.pin)
+            self.assertFalse(self.pin.exists())
+
     def test_diagnostic_review_accepts_only_known_sources_and_states(self):
         import diagnostics
         checks = diagnostics.Health().snapshot()

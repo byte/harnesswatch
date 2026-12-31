@@ -93,10 +93,21 @@ def check(binary, scenario):
              and r["event"] in ("FIRST", "TRANSFER")]
     ids = {r["flow"] for r in local if r["event"] == "FIRST"}
     ends = {r["flow"] for r in rows if r["event"] == "END"}
-    sent = sum((r.get("first_sent") or 0) + (r.get("sent_delta") or 0) for r in local)
+    # These are fresh controlled sockets whose entire lifetime is known.
+    first = [r["first_sent"] for r in local if r["event"] == "FIRST" and r.get("first_sent") is not None]
+    changes = [r["sent_delta"] for r in local if r.get("sent_delta") is not None]
+    sent = sum(first) + sum(changes)
+    review = subprocess.run([sys.executable, "-B", "harnesswatch.py", "--review", str(path)],
+                            capture_output=True, timeout=20, check=True).stdout.decode()
+    heading = f"Amp udp4 127.0.0.1 {port} | first sightings "
+    peer = review.partition(heading)[2].splitlines()
+    initial = f"{sum(first):,} B" if first else "unknown"
+    growth = f"{sum(changes):,} B" if changes else "unknown"
+    reviewed = (len(peer) >= 3 and f"first sight | sent {initial} |" in peer[1]
+                and f"growth | sent {growth} |" in peer[2])
     print(f"{scenario} | {len(ids)} first | {len(ids & ends)} end | "
-          f"{sent}/{expected} bytes | stop {elapsed:.3f}s | exit {watch.returncode}")
-    return (not watch.returncode and not errors and not client.returncode and sent == expected
+          f"{sent}/{expected} bytes | first {initial} | growth {growth} | review {reviewed} | stop {elapsed:.3f}s | exit {watch.returncode}")
+    return (reviewed and not watch.returncode and not errors and not client.returncode and sent == expected
             and len(ids) == (expected if burst else 1) and (not burst or ids <= ends))
 
 
