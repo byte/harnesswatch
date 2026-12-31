@@ -96,6 +96,22 @@ A 32-second app session with local evidence and private reporting recorded 78 FI
 
 On the active Codex WAL database, 20 incremental scans with a new restricted process each took 1.924 combined CPU seconds. Elapsed p50/p95/p99 was 98.76/113.18/113.57 ms. Reusing the restricted process with a fresh SQLite transaction per read took 0.110 combined CPU seconds for 20 scans and 0.57/0.97/91.71 ms including the first launch. This benchmark starts after a historical read. It measures incremental scan cost, not overall idle CPU. The regression suite checks committed WAL changes, byte-for-byte file preservation, process death, recovery and shutdown.
 
+### Real CLI display and deliberate backpressure
+
+Run these manually on a test Mac. They compile a temporary program named `amp` and start the ordinary verbose CLI in network-only mode with local addresses included. The temporary executable sends only a fixed byte to a loopback test listener. It does not use vendor software. Other monitors can see these test connections. The test consumes output in memory and prints aggregate results only.
+
+```sh
+python3 -B verify_display.py --attempts 1000
+python3 -B verify_display.py --attempts 1000 --refused
+python3 -B verify_display.py --attempts 1000 --stall-output
+```
+
+The driver timestamps each request before signaling the client. It checks a byte at the receiver or requires ECONNREFUSED from the client. It matches the individual listener port and FIFO occurrence to the first matching FIRST line read from stdout, then checks flow tokens for lifecycle events. Timings include client scheduling, capture, formatting and output buffering. They exclude terminal painting. A deliberate stall is expected to fail timing even if every socket arrives. Exit 1 means an incomplete match, impossible success for a refusal or failed latency target. Exit 2 indicates coverage notices or missing state metadata.
+
+- All 1,000 successful connections produced FIRST, ATTEMPT, CONNECTED and END at 100/s. Display p50/p95/p99 was 0.921/1.513/8.084 ms.
+- With the stdout reader deliberately paused for two seconds, all 1,000 connections still produced all four events. The CLI flagged delay and recovery. Display p50/p95/p99 was 1.035/1497.544/1895.621 ms. The test failed its p95 target as expected.
+- The first refusal setup timed out because a bound non-listening socket did not return ECONNREFUSED. Releasing each port before connect and refusing to write on unexpected success confirmed 1,000 refusals. All 1,000 FIRST and END records appeared, with zero CONNECTED and only one explicit ATTEMPT. Display p50/p95/p99 was 0.924/1.558/3.132 ms. Exit 2 reflects incomplete transport state metadata. A refusal is not a firewall decision.
+
 ## Additional runtime checks
 
 - In a separate load run the event engine handled 60,000 connected IPv4 UDP flows to a local receiver over 63.74 seconds, about 941/s. All first sightings and removals matched, with no sequence gaps or active entries left behind. The longest observed heartbeat interval was 1.23 seconds. This fell short of sustaining 1,000/s.
@@ -104,7 +120,7 @@ On the active Codex WAL database, 20 incremental scans with a new restricted pro
 - A separate network-only run tracked 354 flows over 604.8 seconds while other loopback tests were active. The command used 84.38 user and 26.20 system CPU seconds and peaked at about 68 MiB RSS as reported by macOS time. This includes startup and compilation. It overlapped the deliberately short process test, and the older helper flagged 49 identity gaps. It was a busy workload, so the proposed idle CPU budget remains unverified.
 - A sampled fallback run recorded 847 socket rows over 16 headers. Across 12 first peers, p50/p95/p99 time from header receipt to notification dispatch was 168/173/173 ms. Header cadence was 996/1179/1179 ms. This omits connections entirely between samples. No sampled completeness claim follows.
 - Pausing a dedicated helper for 6.25 seconds produced a delayed-heartbeat notice and a recovery. The reader continues draining during the grace period and fails if an active source has no heartbeat for 30 seconds.
-- The local regression suite includes 60 tests for the CLI, source failure, process identity, flow state, counters, report permissions, baseline comparisons, cache and WAL evidence, privacy and replay.
+- The local regression suite includes 62 tests for the CLI, source failure, process identity, flow state, counters, report permissions, baseline comparisons, cache and WAL evidence, privacy and replay.
 
 ## Boundaries
 

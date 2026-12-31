@@ -5,7 +5,9 @@ import json
 import stat
 import os
 from pathlib import Path
+import queue
 import select
+import threading
 import subprocess
 import sys
 import tempfile
@@ -92,6 +94,61 @@ def helper(test=False):
                     proc.kill()
                     proc.wait()
             proc.stdout.close()
+
+
+@contextmanager
+def buffered(events, capacity=4096):
+    """Drain the native pipe independently of terminal, report and scan I/O."""
+    pending = queue.Queue(maxsize=capacity)
+    stopping = threading.Event()
+    error = []
+
+    def offer(item):
+        while not stopping.is_set():
+            try:
+                pending.put(item, timeout=0.1)
+                return
+            except queue.Full:
+                # Apply backpressure at the limit. Any actual pipe loss
+                # remains visible through the producer sequence numbers.
+                continue
+
+    def drain():
+        try:
+            for item in events:
+                if stopping.is_set():
+                    break
+                offer((time.monotonic(), item))
+        except Exception as exc:
+            error.append(exc)
+        finally:
+            offer(None)
+
+    def consume():
+        slow = False
+        while True:
+            value = pending.get()
+            if value is None:
+                if error:
+                    raise error[0]
+                return
+            received, item = value
+            lag = time.monotonic() - received
+            if lag >= 0.5 and not slow:
+                slow = True
+                yield dict(kind="lag", seconds=lag, pending=pending.qsize())
+            elif slow and lag < 0.1:
+                slow = False
+                yield dict(kind="caught_up", seconds=lag, pending=pending.qsize())
+            yield item
+
+    thread = threading.Thread(target=drain, name="event-pipe", daemon=True)
+    thread.start()
+    try:
+        yield consume()
+    finally:
+        stopping.set()
+        thread.join(timeout=1)
 
 
 def stream(proc, seconds=0):

@@ -3,7 +3,7 @@ import ipaddress
 import threading
 import time
 
-from eventsource import helper, stream, Unavailable
+from eventsource import buffered, helper, stream, Unavailable
 from flows import Flows
 
 
@@ -156,8 +156,14 @@ def watch(monitor, evidence, args, sampled, select_mode):
     last_offset = time.time() - start
     slow = set()
     try:
-        with helper() as process:
-            for row in stream(process, args.seconds):
+        with helper() as process, buffered(stream(process, args.seconds)) as events:
+            for row in events:
+                if row["kind"] in ("lag", "caught_up"):
+                    slow_output = row["kind"] == "lag"
+                    monitor.send("GAP" if slow_output else "RECOVER", "Monitor",
+                                 "Output delayed over 500 ms" if slow_output else "Output caught up",
+                                 pending_events=row["pending"], queue_delay_ms=round(1000 * row["seconds"]))
+                    continue
                 observed.update(observed_features(row))
                 if row["kind"] == "pulse":
                     current = time.monotonic()

@@ -1,0 +1,196 @@
+"""Opt-in macOS CLI timing test with a controlled local client, never vendor traffic."""
+import argparse
+from collections import Counter, defaultdict, deque
+import math
+import os
+from pathlib import Path
+import re
+import select
+import signal
+import socket
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+
+
+# Name the disposable executable "amp" to exercise the normal kernel path
+# classifier. It can only send a single fixed byte per request on loopback.
+CLIENT = r"""
+#include <arpa/inet.h>
+#include <stdio.h>
+#include <unistd.h>
+#include <errno.h>
+int main(int argc, char **argv) {
+    int refused = argc == 2;
+    unsigned port;
+    while (scanf("%u", &port) == 1) {
+        if (!port || port > 65535) return 1;
+        int fd = socket(AF_INET, SOCK_STREAM, 0);
+        if (fd < 0) return 2;
+        struct sockaddr_in addr = {.sin_len=sizeof(addr), .sin_family=AF_INET,
+            .sin_addr={htonl(INADDR_LOOPBACK)}, .sin_port=htons(port)};
+        if (connect(fd, (void *)&addr, sizeof(addr))) {
+            if (errno != ECONNREFUSED) return 3;
+            putchar('R');
+        } else {
+            if (refused) return 5; // The released port was claimed. Never write.
+            if (send(fd, "H", 1, 0) != 1) return 4;
+            putchar('S');
+        }
+        close(fd);
+        fflush(stdout);
+    }
+    return 0;
+}
+"""
+FIRST = re.compile(rb"\sFIRST\s+Amp\s+flow (\d+) \| tcp4 127\.0\.0\.1 port (\d+) ")
+STATE = re.compile(rb"\s(END|CONNECTED|ATTEMPT)\s+Amp\s+flow (\d+) ")
+
+
+def measure(client, watch, n, refused, stall_output):
+    seen = defaultdict(deque)
+    # Only consider the exact local ports allocated by this receiver.
+    targets = set()
+    states = defaultdict(set)
+    notices = Counter()
+    ready = threading.Event()
+    paused = False
+
+    def consume():
+        nonlocal paused
+        # Never save or print unrelated application output.
+        for line in watch.stdout:
+            arrival = time.monotonic()
+            if b" LIVE events |" in line:
+                ready.set()
+            if b" GAP " in line:
+                notices["coverage notices (all applications)"] += 1
+            if b" Output delayed over " in line:
+                notices["output delayed"] += 1
+            if b" Output caught up" in line:
+                notices["output recovered"] += 1
+            match = FIRST.search(line)
+            if match:
+                flow, port = map(int, match.groups())
+                if port in targets:
+                    seen[port].append((arrival, flow))
+                    if stall_output and not paused:
+                        paused = True
+                        time.sleep(2)
+            state = STATE.search(line)
+            if state:
+                states[int(state[2])].add(state[1])
+
+    reader = threading.Thread(target=consume, daemon=True)
+    reader.start()
+    if not ready.wait(15):
+        raise RuntimeError("no live CLI readiness")
+    expected = []
+    load = []
+    start = time.monotonic()
+    for i in range(n):
+        if watch.poll() is not None or not reader.is_alive():
+            raise RuntimeError("watch stopped")
+        with socket.socket() as server:
+            server.settimeout(3)
+            server.bind(("127.0.0.1", 0))
+            port = server.getsockname()[1]
+            targets.add(port)
+            if refused:
+                # Bound non-listening sockets can silently discard SYNs.
+                # The client must confirm ECONNREFUSED for every attempt.
+                server.close()
+            else:
+                server.listen()
+            before = time.monotonic()
+            client.stdin.write(f"{port}\n".encode())
+            client.stdin.flush()
+            if not refused:
+                conn, _ = server.accept()
+                with conn:
+                    conn.settimeout(3)
+                    if conn.recv(1) != b"H":
+                        raise RuntimeError("receiver mismatch")
+            if not select.select([client.stdout], [], [], 3)[0]:
+                raise RuntimeError("client stalled")
+            if client.stdout.read(1) != (b"R" if refused else b"S"):
+                raise RuntimeError("unexpected connection outcome")
+            expected.append((port, before))
+        if i % 100 == 0:
+            load.append(os.getloadavg()[0])
+        time.sleep(max(0, start + (i + 1) / 100 - time.monotonic()))
+        if (i + 1) % 10000 == 0:
+            print("confirmed attempts", i + 1, flush=True)
+    duration = time.monotonic() - start
+    # Keep the client alive to isolate the display path from the exit race.
+    time.sleep(3)
+    watch.send_signal(signal.SIGINT)
+    if watch.wait(timeout=6):
+        raise RuntimeError("watch failed to stop cleanly")
+    reader.join(2)
+    if reader.is_alive():
+        raise RuntimeError("display reader did not drain")
+    latencies = []
+    events = Counter()
+    for port, before in expected:
+        if seen[port] and seen[port][0][0] >= before:
+            arrival, flow = seen[port].popleft()
+            latencies.append((arrival - before) * 1000)
+            events.update(states[flow])
+    latencies.sort()
+    extra = sum(len(rows) for rows in seen.values())
+    print("refused" if refused else "received", n, "displayed", len(latencies),
+          "extra", extra, "states", dict(events), "notices", dict(notices))
+    print("rate", round(n / duration, 2), "peak 1-minute load", round(max(load), 2))
+    if not latencies:
+        return 1
+    values = [latencies[math.ceil(len(latencies) * p) - 1] for p in (.5, .95, .99)]
+    print("attempt through FIRST stdout p50/p95/p99 ms", [round(x, 3) for x in values])
+    failed = (len(latencies) != n or extra or events[b"END"] != n or
+              (refused and events[b"CONNECTED"]) or values[1] > 500 or values[2] > 2000)
+    if events[b"ATTEMPT"] != n or (not refused and events[b"CONNECTED"] != n):
+        notices["partial TCP state metadata"] += 1
+        print("Some confirmed client outcomes lacked corresponding TCP state metadata.")
+    if stall_output:
+        print("Deliberate two-second stdout stall included in latency.")
+    return 1 if failed else 2 if notices else 0
+
+
+def run(n, refused, stall_output):
+    with tempfile.TemporaryDirectory() as tmp:
+        binary = Path(tmp) / "amp"
+        subprocess.run(["/usr/bin/clang", "-x", "c", "-", "-o", binary],
+                       input=CLIENT.encode(), check=True, timeout=60)
+        cli = Path(__file__).resolve().with_name("harnesswatch.py")
+        command = [sys.executable, "-B", cli, "--backend", "events", "--include-local",
+                   "--network-only", "--verbose"]
+        with subprocess.Popen(command, stdout=subprocess.PIPE) as watch:
+            try:
+                args = [binary, "refused"] if refused else [binary]
+                with subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as child:
+                    try:
+                        return measure(child, watch, n, refused, stall_output)
+                    finally:
+                        if child.poll() is None:
+                            child.kill()
+            finally:
+                if watch.poll() is None:
+                    watch.terminate()
+                    try:
+                        watch.wait(timeout=3)
+                    except subprocess.TimeoutExpired:
+                        watch.kill()
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--attempts", type=int, default=1000)
+    parser.add_argument("--refused", action="store_true")
+    parser.add_argument("--stall-output", action="store_true",
+                        help="stop reading the dedicated CLI pipe for two seconds")
+    args = parser.parse_args()
+    if not 1 <= args.attempts <= 60000:
+        parser.error("select 1..60000 attempts")
+    raise SystemExit(run(args.attempts, args.refused, args.stall_output))

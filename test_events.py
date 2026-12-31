@@ -205,6 +205,35 @@ class EventTests(unittest.TestCase):
                 self.assertEqual([next(events)["kind"] for _ in range(4)],
                                  ["pulse", "gap", "resumed", "pulse"])
 
+    def test_buffer_backpressure_preserves_order_and_errors(self):
+        from eventsource import buffered
+        import threading
+        import time
+        reached = threading.Event()
+
+        def source():
+            yield {"kind": "first"}
+            reached.set()
+            yield {"kind": "second"}
+            raise engine.Unavailable("source lost")
+
+        with buffered(source(), capacity=1) as events:
+            self.assertTrue(reached.wait(2))
+            time.sleep(0.55)
+            self.assertEqual(next(events)["kind"], "lag")
+            self.assertEqual(next(events)["kind"], "first")
+            self.assertEqual(next(events)["kind"], "second")
+            with self.assertRaisesRegex(engine.Unavailable, "source lost"):
+                next(events)
+
+    def test_buffer_shutdown_releases_blocked_producer(self):
+        from eventsource import buffered
+        import itertools
+        import threading
+        with buffered(itertools.repeat({"kind": "pulse"}), capacity=1) as events:
+            self.assertEqual(next(events)["kind"], "pulse")
+        self.assertFalse(any(t.name == "event-pipe" for t in threading.enumerate()))
+
     def test_stream_supervision(self):
         from types import SimpleNamespace
         from eventsource import stream
