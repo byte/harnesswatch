@@ -694,7 +694,11 @@ class Dashboard:
             for name, check in data["checks"].items():
                 age = check["last_success_s"]
                 note = "No successful check" if age is None else f"Read {age:g}s before the health update"
-                yield ("check", name), (name, check["state"], note), "", lambda a=name, b=note: [a, b]
+                attempt = check.get("last_attempt_s")
+                details = [f"{name}   /   {check['state']}", note,
+                           "No attempt recorded" if attempt is None else
+                           f"Last attempt started {attempt:g}s before the health update"]
+                yield ("check", name), (name, check["state"], note), "", lambda lines=details: lines
             for name, cell in data["coverage"].items():
                 yield ("feature", name), (name, cell["status"], cell["reason"]), "", (
                     lambda a=name, b=cell: [a + "   /   " + b["status"], b["reason"]])

@@ -1,5 +1,11 @@
 # Platform validation
 
+## Diagnostic summary consistency
+
+On Intel macOS 14.7.8 the Aqua dashboard with `--backend sampled --opencode-log` displayed 14 live peer groups. The first read of the installed log showed a checked source, partial history and unqualified version compatibility. A test-only permission exception on the second poll updated the selected source, inspector and overall diagnostics row to permission denied. The inspector retained the last successful age and displayed the newer attempt. The exception canary was absent from notices. The test changed no permissions and did not launch OpenCode. It cannot establish behavior under a real OS permission change.
+
+`python3 -B -m unittest -q test_dashboard test_opencode test_events test_collector test_reports` passed 152 tests, including stale and denied reads and preservation of prior capability snapshots.
+
 ## Evidence stalls on event and sampled feeds
 
 On Intel macOS 14.7.8 two concurrent 21-second passive watches used the production event and nettop collectors with a controlled reader that slept 16.4 seconds on its first pass. No harness was launched. The test used real sockets and no application files. Times below are seconds from each reader's start.

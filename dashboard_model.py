@@ -10,6 +10,7 @@ from time import monotonic
 
 from activity import History
 from inbox import Inbox
+import diagnostics
 import network_ranges
 import policy
 import reports
@@ -460,8 +461,16 @@ class Session:
     def snapshot(self, by_process=False):
         with self.lock:
             groups = {k: replace(g) for k, g in self.groups.items()} if by_process else {}
+            coverage = self.coverage
+            if self.checks and "diagnostics" in coverage:
+                # A heartbeat can supersede the latest periodic STATUS. Keep
+                # both levels in sync without mutating recorded snapshots.
+                cell = diagnostics.capability(self.checks)
+                if self.partial_logs:
+                    cell["reason"] += " | partial log history"
+                coverage = dict(coverage, diagnostics=cell)
             return dict(groups=groups, group_omissions=self.group_omissions,
                         **self.inbox.snapshot(), peers=[replace(p) for p in self.peers.values()],
                         signals=list(self.signals.values()), notices=list(self.notices),
-                        coverage=self.coverage, checks=self.checks, partial_logs=frozenset(self.partial_logs),
+                        coverage=coverage, checks=self.checks, partial_logs=frozenset(self.partial_logs),
                         unassigned=dict(self.unassigned))

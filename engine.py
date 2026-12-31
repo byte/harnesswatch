@@ -42,9 +42,9 @@ def capabilities(mode, observed=(), ready=False, diagnostics=True):
                  feature("close", "source removal, may differ from TCP close"),
         "bytes": feature("bytes", "socket counters, separate initial values"),
         "hostname": cell("unavailable", "numeric peers, offline annotations only"),
-        "diagnostics": cell("untested", "local records, live scan warns after 15s") if
-                       diagnostics and mode in ("events", "history") else
-                       cell("unavailable", "no freshness guarantee in this mode"),
+        "diagnostics": (cell("untested", "local records, live scan warns after 15s") if diagnostics and live
+                        else cell("untested", "awaiting one-time scan") if diagnostics and mode == "history"
+                        else cell("unavailable", "local checks disabled or offline replay")),
         "udp-sendto": cell("unavailable", "no reliable per-datagram destination"),
         "guest ownership": cell("unavailable", "host view may end at a proxy or VM"),
         "inspection": cell("unavailable", "no plaintext interception"),

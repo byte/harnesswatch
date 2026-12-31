@@ -231,6 +231,30 @@ class DesktopTests(unittest.TestCase):
             self.assertIn(value, text)
         self.assertNotIn("canary", repr(history) + text)
 
+    def test_diagnostic_summary_tracks_heartbeat_and_preserves_original_status(self):
+        caps = hw.engine.capabilities("sampled", ready=True)
+        self.assertEqual(caps["diagnostics"]["status"], "untested")
+        self.assertEqual(hw.engine.capabilities("sampled", diagnostics=False)["diagnostics"]["status"],
+                         "unavailable")
+        self.send("STATUS", coverage=caps)
+        checks = hw.diagnostics.Health().snapshot()
+        for cell in checks.values():
+            cell.update(state="checked", last_attempt_s=0, last_success_s=0)
+        self.session.pulse(checks)
+        healthy = self.session.snapshot()["coverage"]
+        self.assertEqual(healthy["diagnostics"]["status"], "verified")
+        self.send("GAP", "Monitor", gap_scope="evidence", log_app="OpenCode", skipped_bytes=1)
+        for state, status in [("stale", "unavailable"), ("permission denied", "permission denied")]:
+            self.session.pulse({**checks, "Amp log": dict(checks["Amp log"], state=state)})
+            cell = self.session.snapshot()["coverage"]["diagnostics"]
+            self.assertEqual(cell["status"], status)
+            self.assertIn("Amp log " + state, cell["reason"])
+            self.assertIn("partial log history", cell["reason"])
+        self.session.pulse({"OpenCode log": checks["OpenCode log"]})
+        self.assertIn("unqualified", self.session.snapshot()["coverage"]["diagnostics"]["reason"])
+        self.assertEqual(healthy["diagnostics"]["status"], "verified")
+        self.assertEqual(caps["diagnostics"]["status"], "untested")
+
     def test_desktop_pulse_updates_checks_without_redrawing_for_age(self):
         monitor = hw.Monitor(lambda *args: None, None, False)
         monitor.desktop = self.session
