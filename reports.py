@@ -1,0 +1,241 @@
+"""Local report inspection, explicit pinning and allowlist-only sharing."""
+from collections import Counter
+import datetime as dt
+import ipaddress
+import json
+import os
+from pathlib import Path
+import re
+
+
+APPS = ("Claude", "Codex", "Amp", "Antigravity")
+PROTOCOLS = ("tcp4", "tcp6", "udp4", "udp6")
+KINDS = ("FIRST", "ATTEMPT", "CONNECTED", "CLOSED", "END", "UNKNOWN",
+         "TRANSFER", "PEER", "KNOWN", "NEW", "HISTORY", "CACHE", "MARKER",
+         "LOG", "GAP", "RECOVER", "STATUS", "TOTAL", "CHANGE")
+CONTEXT = ("host", "operator", "service", "purpose", "recipient")
+
+
+def private_file(path, frozen=False):
+    # Traverse using directory handles. Refuse user-controlled symlink parents,
+    # leaf links and existing files, including hard links.
+    path = Path(os.path.abspath(path))
+    parts = path.parts[1:]
+    if not parts:
+        raise ValueError("invalid output path")
+    if parts[0] in ("tmp", "var", "etc") and Path("/", parts[0]).is_symlink():
+        parts = ("private", *parts)
+    flags = os.O_DIRECTORY | os.O_NOFOLLOW | os.O_RDONLY
+    directory = os.open("/", flags)
+    try:
+        for part in parts[:-1]:
+            nxt = os.open(part, flags, dir_fd=directory)
+            os.close(directory)
+            directory = nxt
+        fd = os.open(parts[-1], os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+                     0o400 if frozen else 0o600, dir_fd=directory)
+    finally:
+        os.close(directory)
+    return os.fdopen(fd, "w", encoding="utf-8")
+
+
+def read(path):
+    if path.is_symlink() or not path.is_file():
+        raise ValueError("invalid report file")
+    with path.open("rb") as f:
+        while True:
+            line = f.readline(65537)
+            if not line:
+                break
+            if len(line) > 65536:
+                raise ValueError("oversized report row")
+            item = json.loads(line)
+            if not isinstance(item, dict) or item.get("schema", 1) != 1:
+                raise ValueError("invalid report schema")
+            yield item
+
+
+def label(value):
+    if not isinstance(value, str) or not re.fullmatch(r"[A-Za-z0-9_. -]{1,120}", value):
+        raise ValueError("invalid label")
+    return value
+
+
+def key(row):
+    addr = ipaddress.ip_address(row["ip"])
+    if "%" in str(addr) or row["app"] not in APPS or row["protocol"] not in PROTOCOLS:
+        raise ValueError("invalid report peer")
+    if type(row["port"]) is not int or not 0 < row["port"] <= 65535:
+        raise ValueError("invalid report port")
+    return row["app"], str(addr), row["port"], row["protocol"]
+
+
+def read_context(path):
+    # No resolver activity. An annotation is a user assertion for this exact peer.
+    entries = {}
+    if path:
+        for row in read(path):
+            if not isinstance(row.get("expires"), str):
+                raise ValueError("invalid annotation expiry")
+            expires = dt.datetime.fromisoformat(row["expires"].replace("Z", "+00:00"))
+            if not expires.tzinfo or key(row) in entries:
+                raise ValueError("invalid annotation")
+            entries[key(row)] = dict({k: label(row[k]) for k in CONTEXT if row.get(k)},
+                                     method="local annotation", confidence="unverified",
+                                     expires=expires.isoformat())
+    return entries
+
+
+def current(annotation, now):
+    if annotation and dt.datetime.fromisoformat(annotation["expires"]) > now:
+        return annotation
+    return {}
+
+
+def changes(pinned, peer, current_row):
+    matches = [r for r in pinned if r["app"] == peer[0]]
+    same = [r for r in matches if key(r) == peer]
+    if not same:
+        if not matches:
+            return ["first app"]
+        result = []
+        if not any(r["ip"] == peer[1] for r in matches):
+            result.append("new address")
+        if not any(r["port"] == peer[2] and r["ip"] == peer[1] for r in matches):
+            if "new address" not in result or not any(r["port"] == peer[2] for r in matches):
+                result.append("new port")
+        if not result:
+            result.append("new transport")
+        return result
+    result = []
+    for k in ("source", "workload", "profile", "scope", "component", "version", "image", *CONTEXT):
+        before = {item.get(k) for item in same}
+        if current_row.get(k) not in before:
+            result.append(k + (" unavailable" if current_row.get(k) is None else " changed"))
+    return result
+
+
+class Comparison:
+    def __init__(self, args):
+        self.profile = label(args.profile)
+        self.workload = label(args.workload)
+        self.scope = "local-and-public" if args.include_local else "public"
+        self.entries = read_context(args.context)
+        self.pinned = []
+        self.notified = set()
+        if args.baseline and args.baseline.suffix.lower() != ".csv":
+            for item in read(args.baseline):
+                if item.get("event") == "PIN":
+                    key(item)
+                    self.pinned.append(item)
+
+    def annotate(self, source, kind, app, fields):
+        fields.update(profile=self.profile, workload=self.workload, scope=self.scope)
+        if kind not in ("FIRST", "PEER", "NEW", "KNOWN"):
+            return []
+        peer = key(dict(fields, app=app))
+        now = dt.datetime.now(dt.timezone.utc)
+        context = current(self.entries.get(peer), now)
+        fields["destination"] = dict({k: context.get(k) for k in CONTEXT},
+                                     method=context.get("method", "numeric socket only"),
+                                     confidence=context.get("confidence", "unknown"),
+                                     expires=context.get("expires"), observed=now.isoformat())
+        if not self.pinned or (source == "events" and kind != "FIRST"):
+            return []
+        identity = fields.get("subject", {})
+        row = dict(context, profile=self.profile, workload=self.workload, scope=self.scope,
+                   source=source, component=identity.get("component", fields.get("component")),
+                   image=identity.get("image"), version=identity.get("version"))
+        result = changes(self.pinned, peer, row)
+        token = (peer, tuple(result))
+        if result and token not in self.notified:
+            self.notified.add(token)
+            return result
+        return []
+
+def review(path, pin=None, share=None):
+    counts = Counter()
+    peers = {}
+    active = {}
+    sessions = set()
+    sources = set()
+    for row in read(path):
+        kind = row["event"]
+        if kind not in KINDS:
+            raise ValueError("invalid report event")
+        counts[kind] += 1
+        if share:
+            continue
+        source = row.get("source", "legacy")
+        if source not in ("events", "sampled", "replay", "history", "legacy"):
+            raise ValueError("invalid report source")
+        if not isinstance(row.get("time"), str) or not isinstance(row.get("session", ""), str):
+            raise ValueError("invalid report timestamp or session")
+        sessions.add(row.get("session"))
+        ref = row.get("session"), row.get("flow")
+        if ref in active and kind in ("ATTEMPT", "CONNECTED", "CLOSED", "TRANSFER", "END"):
+            active[ref]["last"] = dt.datetime.fromisoformat(row["time"].replace("Z", "+00:00")).isoformat()
+            if kind == "END":
+                active.pop(ref)
+        if kind not in ("FIRST", "PEER", "KNOWN", "NEW"):
+            continue
+        if source == "events" and kind != "FIRST":
+            continue
+        sources.add(source)
+        app, addr, port, proto = key(row)
+        identity = row.get("subject", {})
+        dest = row.get("destination", {})
+        if not isinstance(identity, dict) or not isinstance(dest, dict):
+            raise ValueError("invalid report attributes")
+        values = dict(app=app, ip=addr, port=port, protocol=proto, source=source,
+                      component=identity.get("component", row.get("component")),
+                      image=identity.get("image"), version=identity.get("version"))
+        for field in ("scope", "profile", "workload"):
+            values[field] = row.get(field)
+        for field in CONTEXT:
+            values[field] = dest.get(field)
+        for field, value in values.items():
+            if field not in ("ip", "port") and value is not None:
+                label(value)
+        token = tuple(values.values())
+        stamp = dt.datetime.fromisoformat(row["time"].replace("Z", "+00:00")).isoformat()
+        chain = identity.get("parents", [])
+        if not isinstance(chain, list) or any(p not in APPS for p in chain):
+            raise ValueError("invalid report parent")
+        if token not in peers:
+            peers[token] = dict(values, first=stamp, count=0, parents=chain,
+                                confidence=label(identity.get("confidence") or "unknown"),
+                                method=label(dest.get("method") or "unknown"),
+                                expires=dest.get("expires"))
+        entry = peers[token]
+        if entry["expires"]:
+            entry["expires"] = dt.datetime.fromisoformat(entry["expires"]).isoformat()
+        entry["last"] = stamp
+        entry["count"] += 1
+        if kind == "FIRST" and row.get("flow") is not None:
+            active[ref] = entry
+    if not counts:
+        raise ValueError("empty report")
+    # Rebuild from a fixed enum. Never copy user-controlled labels or details.
+    safe = json.dumps(dict(schema=1, counts=dict(counts)), sort_keys=True)
+    print("Aggregate event counts", safe)
+    if share:
+        with private_file(share) as f:
+            print(safe, file=f)
+        return
+    for item in peers.values():
+        print(item["app"], item["protocol"], item["ip"], item["port"],
+              "| first sightings", item["count"], "|", item["first"], "through", item["last"])
+        print("  Owner", item["component"] or "unknown", item["confidence"],
+              "| version", item["version"] or "unknown", "| known parents", item["parents"])
+        print("  Source", item["source"], "| profile", item["profile"], "| workload", item["workload"])
+        print("  Evidence", item["method"], "| expires", item["expires"] or "unknown")
+        for field in CONTEXT:
+            print(" ", field, item[field] or "unknown")
+    if pin:
+        if len(sessions) != 1 or None in sessions or len(sources) != 1 or not sources <= {"events", "sampled"}:
+            raise ValueError("pin requires one live report with peers")
+        with private_file(pin, frozen=True) as f:
+            for item in peers.values():
+                print(json.dumps(dict(item, schema=1, event="PIN", gaps=counts["GAP"])), file=f)
+        print("Pinned read-only comparison. This grants no permissions.")

@@ -1,0 +1,88 @@
+import contextlib
+import datetime as dt
+import io
+import json
+from pathlib import Path
+import tempfile
+from types import SimpleNamespace
+import unittest
+
+import reports
+import harnesswatch as hw
+
+
+class ReportTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.dir = Path(tmp.name)
+        self.file = self.dir / "report"
+        self.pin = self.dir / "ref"
+        self.row = dict(schema=1, source="events", session="s", time="2026-01-01T00:00:00+00:00",
+                        event="FIRST", app="Claude", ip="1.1.1.1", port=443, protocol="tcp4",
+                        scope="public", profile="work", workload="test",
+                        subject=dict(component="bundle", version="4", image="abcdef"),
+                        detail="CANARY", destination=dict(host="service.example", operator="old"))
+        self.file.write_text(json.dumps(self.row) + "\n")
+
+    def test_pin_and_compare(self):
+        with contextlib.redirect_stdout(io.StringIO()):
+            reports.review(self.file, pin=self.pin)
+        self.assertEqual(self.pin.stat().st_mode & 0o777, 0o400)
+        self.assertNotIn("CANARY", self.pin.read_text())
+        self.assertEqual(hw.baseline(self.pin), {("Claude", "1.1.1.1", 443)})
+        original = self.pin.read_bytes()
+        with self.assertRaises(FileExistsError), contextlib.redirect_stdout(io.StringIO()):
+            reports.review(self.file, pin=self.pin)
+        self.assertEqual(original, self.pin.read_bytes())
+        args = SimpleNamespace(profile="work", workload="test", include_local=False,
+                               context=None, baseline=self.pin)
+        comparison = reports.Comparison(args)
+        fields = dict(ip="1.1.1.1", port=443, protocol="tcp4", subject=self.row["subject"])
+        self.assertEqual(comparison.annotate("events", "FIRST", "Claude", fields),
+                         ["host unavailable", "operator unavailable"])
+        self.assertFalse(comparison.annotate("events", "FIRST", "Claude", fields))
+
+    def test_context_diffs(self):
+        prior = dict(self.row, host="old.example", operator="old", purpose="telemetry",
+                     component="bundle", version="4")
+        for attr, value in [("operator", "new"), ("host", "new.example"), ("version", "5"),
+                            ("purpose", "sync"), ("source", "sampled"), ("component", "cli")]:
+            self.assertEqual(reports.changes([prior], reports.key(prior), dict(prior, **{attr: value})),
+                             [attr + " changed"])
+        self.assertEqual(reports.changes([prior], ("Claude", "8.8.8.8", 443, "tcp4"), prior),
+                         ["new address"])
+        self.assertEqual(reports.changes([prior], ("Claude", "1.1.1.1", 80, "tcp4"), prior),
+                         ["new port"])
+        self.assertEqual(reports.changes([prior], ("Claude", "1.1.1.1", 443, "udp4"), prior),
+                         ["new transport"])
+        self.assertEqual(reports.current(dict(expires=self.row["time"]),
+                                         dt.datetime(2027, 1, 1, tzinfo=dt.timezone.utc)), {})
+
+    def test_share_counts_only_and_no_pin_replay(self):
+        self.row["source"] = "replay"
+        self.file.write_text(json.dumps(self.row))
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            reports.review(self.file, share=self.pin)
+        self.assertEqual(json.loads(self.pin.read_text()), {"schema": 1, "counts": {"FIRST": 1}})
+        self.assertNotRegex(buf.getvalue(), "CANARY|Claude|example|2026")
+        with self.assertRaises(ValueError), contextlib.redirect_stdout(io.StringIO()):
+            reports.review(self.file, pin=self.dir / "other")
+
+    def test_no_symlink_output_or_overwrite(self):
+        link = self.dir / "shortcut"
+        link.symlink_to(self.dir, target_is_directory=True)
+        with self.assertRaises(OSError):
+            reports.private_file(link / "new")
+        self.pin.symlink_to(self.file)
+        with self.assertRaises(FileExistsError):
+            reports.private_file(self.pin)
+        self.assertIn("CANARY", self.file.read_text())
+
+    def test_untrusted_fields_do_not_enter_terminal(self):
+        self.row["destination"]["host"] = "\x1b[2JPRIVATE"
+        self.file.write_text(json.dumps(self.row))
+        with self.assertRaises(ValueError):
+            reports.review(self.file, pin=self.pin)
+        self.assertFalse(self.pin.exists())
