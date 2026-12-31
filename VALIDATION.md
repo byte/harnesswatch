@@ -1,5 +1,13 @@
 # Platform validation
 
+## OpenSnitch disabled proposals
+
+On a disconnected Ubuntu 24.04 x86-64 guest, kernel 6.8.0-31, UID 1000, `python3 -Bu verify_opensnitch.py`'s verification function exercised the sampled CLI with 20 held one-byte TCP sends from a disposable OpenCode-named process. The independent loopback receiver and the journal both counted 20. Preview made no file. Export created an owner-only disabled rule with five exact conditions. Overwrite and stale executable metadata checks passed.
+
+In the same guest a separate test binary loaded a copy named `sample.json` in an isolated temporary directory using the unmodified [OpenSnitch v1.8.0 rule package](https://github.com/evilsocket/opensnitch/tree/v1.8.0/daemon/rule) with its own core file helpers, logger and pinned fsnotify. The test used minimal substitutes for connection objects, process cache and UI protocol types. `NewLoader(false).Load` admitted one disabled deny. `FindFirstMatch` returned no active rule. The [loader](https://github.com/evilsocket/opensnitch/blob/v1.8.0/daemon/rule/loader.go) skips compilation when disabled, so the test separately compiled the list and each term in memory. The [matcher](https://github.com/evilsocket/opensnitch/blob/v1.8.0/daemon/rule/operator.go) accepted the receiver tuple and rejected changes to user, port, protocol, family, executable suffix, path case and address. The rule remained inactive. The standalone Python verifier checks the generated artifact, without the separate Go loader test.
+
+`python3 -B -W error::ResourceWarning -m unittest -q test_opensnitch test_reports test_policy test_pin_review` passed 68 tests. The [transport names](https://github.com/evilsocket/opensnitch/blob/v1.8.0/daemon/conman/connection.go) for IPv6 and UDP have fixture coverage only. No running firewall daemon, UI import, kernel enforcement, conflicting rules, containers or other firewall products were tested.
+
 ## Declared local tool chains
 
 On Intel macOS 14.7.8, `python3 -Bu verify_toolmap.py` exercised the real event helper with temporary native executables and loopback TCP. It observed 100/100 one-byte sends from a declared child of an OpenCode-named client and 100/100 behind its declared runner. It excluded 10/10 with an Amp-named parent, 10/10 without a harness parent and 10/10 with a changed executable image. Zero gap notices appeared. Review, pinning and the absence of test executable names in output passed.

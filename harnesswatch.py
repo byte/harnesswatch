@@ -1192,6 +1192,9 @@ def main():
     export = p.add_mutually_exclusive_group()
     export.add_argument("--pin", type=Path, help="pin a reviewed live report as a read-only baseline")
     export.add_argument("--share", type=Path, help="write event counts only, never upload")
+    p.add_argument("--opensnitch", metavar="EXECUTABLE", help="preview disabled deny proposals from a Linux --review")
+    export.add_argument("--export-deny", nargs=2, metavar=("ID", "FILE.json.disabled"),
+                        help="with --opensnitch, save one reviewed proposal without installing")
     p.add_argument("--accept-change", action="append", default=[], metavar="ID",
                    help="with --review and --baseline, include a previewed change in a new --pin")
     p.add_argument("--workload", default="unspecified", help="short workload label without paths")
@@ -1205,6 +1208,24 @@ def main():
     p.add_argument("--context", type=Path, help="offline, expiring peer annotations (JSONL)")
     args = p.parse_args()
     args.dashboard |= args.tray
+    if args.opensnitch is not None or args.export_deny:
+        if (sys.platform != "linux" or not args.review or not args.opensnitch or args.pin or args.share
+                or args.dashboard or args.baseline or args.preview_rules or args.compare_rules or args.accept_change
+                or args.context or args.catalog or args.upload_alert is not None or args.tool_map or args.include_local
+                or args.save or args.network_only or args.chrome_default or args.opencode_log or args.fields
+                or args.reveal_titles or args.profile != "unspecified" or args.workload != "unspecified"
+                or args.backend != "auto"):
+            p.error("--opensnitch requires a separate Linux --review and an explicit executable")
+        import opensnitch
+        try:
+            opensnitch.review(args.review, args.opensnitch, args.export_deny)
+        except FileExistsError:
+            print("Output exists. Choose another name.", file=sys.stderr)
+            return 1
+        except (OSError, ValueError, KeyError, TypeError, RecursionError, OverflowError):
+            print("Proposal unavailable. Check the Linux watch, executable, review ID and output.", file=sys.stderr)
+            return 1
+        return 0
     args.tools = None
     if args.tool_map:
         if (sys.platform != "darwin" or args.backend == "sampled" or args.review or args.replay

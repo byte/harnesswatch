@@ -276,6 +276,19 @@ The simulation uses only attributes available on the **first** socket record, Li
 - Matched counts explicit winners including isolation. Changed counts different **known** results against an allow default or the supplied earlier policy. Comparison unknown counts pairs with either side indeterminate. Unresolved records and gap notices appear separately. Missing observations cannot be simulated. Review refuses replay, historical scans, legacy inputs and incomplete journals. Outcomes remain separate from saved observations.
 - Use one JSON object with no duplicate or extra keys, at most 128 rules and 128 KiB, and a positive integer version up to 999999. Invalid drafts fail before capture. Warnings cover broad rules, identical or contained scopes with earlier winners, conflicting actions and expiry. They are advisory.
 
+### Export one disabled OpenSnitch proposal on Linux
+
+For a completed Linux watch, supply the **absolute executable path** you want the proposal to target. The first command previews candidates. The second requires the exact ID you chose from that preview. Use an actual regular executable in place of the example path. Run as your normal Linux user.
+
+```sh
+python3 harnesswatch.py --review run.jsonl --opensnitch /opt/tools/opencode
+python3 harnesswatch.py --review run.jsonl --opensnitch /opt/tools/opencode --export-deny ID proposed.json.disabled
+```
+
+This creates a **new outbound deny proposal** for [OpenSnitch 1.8.0](https://github.com/evilsocket/opensnitch/tree/v1.8.0/daemon/rule). The file is private, contains your Linux UID and selected path, ends in `.json.disabled` and sets `enabled` to false. HarnessWatch never installs it, contacts a firewall or changes your settings. The [OpenSnitch rule format](https://github.com/evilsocket/opensnitch/wiki/Rules) uses a list of conditions. The proposal requires all five to match — current user, case-sensitive path, one numeric address, one port and one protocol. The observed endpoint alone cannot prove which executable initiated the connection. Check the path independently. The scope includes every profile and future build at that path, indefinitely, including other services on the same IP and port.
+
+Only recognized Linux candidates with an unspecified profile are eligible. Supply a canonical path without symlinks to an executable ELF file. Scripts and generic interpreter paths are unsupported. Annotated destinations, parent or image constraints, mismatched Claude versions and ambiguous address families are excluded. Policy translation, app-wide blocking, automatic import and fallback to IP-only rules are unavailable. If the journal or executable changes, preview again. Keep proposals away from active rule directories. See [what the importer test covers](VALIDATION.md#opensnitch-disabled-proposals).
+
 ### Optional destination annotations
 
 No DNS, WHOIS or cloud enrichment runs. Host, operator, service, recipient and purpose remain unknown from a numeric socket alone. To add your own unverified local context, pass `--context peers.jsonl` with one object per exact app, address, port and protocol. Example using a documentation-only address
