@@ -231,7 +231,7 @@ def watch(monitor, evidence, args, sampled, select_mode):
     observed = set()
     slow = set()
     try:
-        with helper() as process, interrupts(lambda: ready) as stopping, \
+        with helper() as process, monitor.interrupts(lambda: ready) as stopping, \
                 buffered(stream(process, args.seconds, stopping)) as events:
             for row in events:
                 if row["kind"] in ("lag", "caught_up"):
@@ -244,6 +244,7 @@ def watch(monitor, evidence, args, sampled, select_mode):
                 if row["kind"] == "pulse":
                     current = time.monotonic()
                     last_pulse = row["at"]
+                    monitor.pulse()
                     ages = readers.health()
                     late = {k for k, age in ages.items()
                             if (age if age is not None else current - readers.started) > 15}

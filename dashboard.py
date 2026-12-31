@@ -1,0 +1,455 @@
+"""Foreground Tk dashboard. No web server, external resources or saved UI state."""
+import sys
+import threading
+
+from dashboard_model import Session, size, stamp
+from reports import APPS, CONTEXT
+
+
+INK = "#182b3d"
+MUTED = "#526579"
+NAVY = "#112c3c"
+TEAL = "#086b65"
+MINT = "#95ead3"
+PAPER = "#ffffff"
+WASH = "#eff4f7"
+LINE = "#d8e3e9"
+AMBER = "#8d470d"
+ALL = "All harnesses"
+TABS = ("Connections", "Evidence", "Coverage")
+
+
+def endpoint(key):
+    _, host, port, _ = key
+    return f"[{host}]:{port}" if ":" in host else f"{host}:{port}"
+
+
+def peer_text(p):
+    app, ip, port, proto = p.key
+    owner, dest = p.owner, p.destination
+    lines = [f"{app}   /   {endpoint(p.key)}   ·   {proto.upper()}",
+             f"First seen {p.first}     Last seen {p.last}     {p.events:,} records",
+             "Changes   " + (", ".join(p.changes) or "None flagged"),
+             f"Latest owner   {owner.get('component') or 'Unknown'}   ·   {owner.get('confidence') or 'unknown'}"
+             f"   ·   {owner.get('method') or 'unknown'}   ·   Version {owner.get('version') or 'unknown'}"]
+    if p.flows:
+        lines.insert(2, f"{p.flows:,} observed flows   ·   TCP growth   ↑ {size(p.sent)}   ↓ {size(p.received)}"
+                     if proto.startswith("tcp") else f"{p.flows:,} observed socket peers")
+    if owner.get("parents"):
+        lines.append("Observed chain   " + " → ".join([*reversed(owner["parents"]), app]))
+    if owner.get("role") == "shared":
+        lines.append("Shared host   The initiating client is unknown.")
+    if p.key[3].startswith("udp"):
+        lines.append("UDP   A socket peer can be cached. Socket totals are not assigned to this address.")
+    else:
+        lines.append(f"First readings   Sent {size(p.initial_sent)}   Received {size(p.initial_received)}"
+                     "   ·   May include earlier activity")
+    if p.attempted is not None:
+        lines.append("UDP attempted   " + size(p.attempted) + "   ·   Receipt unknown")
+    if p.incomplete:
+        lines.append("Some byte readings were interrupted.")
+    lines.append(f"Destination evidence   {dest.get('method') or 'Unknown'}   ·   {dest.get('confidence') or 'unknown'}")
+    for field in CONTEXT:
+        lines.append(f"{field.title()}   {dest.get(field) or 'Unknown'}")
+    if dest.get("expires"):
+        lines.append("Annotation expires   " + dest["expires"])
+    lines.append("Recent activity   ·   Newest first")
+    lines.extend(f"{at}     {event}" for at, event in p.recent)
+    return lines
+
+
+def evidence_text(s):
+    lines = [f"{s.app}   /   {s.origin}   ·   {s.count:,} records", s.summary,
+             "Last detected   " + s.times.discovery["last"].isoformat(timespec="seconds")]
+    if s.times.basis:
+        span = s.times.retained
+        dates = " through ".join(span[k].isoformat(timespec="seconds") for k in ("first", "last")) if span else "Unknown"
+        lines.append(s.times.basis + "   " + dates + ("   ·   Partial dates" if span and s.times.incomplete else ""))
+    if s.changed:
+        lines.append("Changed since the reference")
+    lines.append("Local evidence only. No connection or successful upload is inferred from timing.")
+    return lines
+
+
+class Dashboard:
+    def __init__(self, root, args, collect):
+        self.root = root
+        self.args = args
+        self.collect = collect
+        self.session = None
+        self.worker = None
+        self.closing = False
+        self.view = TABS[0]
+        self.app = ALL
+        self.version = -1
+        self.snapshot = None
+        self.details = {}
+        self.visible_detail = None
+        self.search = tk.StringVar()
+        self.protocol = tk.StringVar(value="All protocols")
+        self.changes = tk.BooleanVar()
+        self.font = {"darwin": "Helvetica Neue", "win32": "Segoe UI"}.get(sys.platform, "DejaVu Sans")
+        self.build()
+        self.start()
+        root.after_idle(self.tick)
+
+    def label(self, parent, text, fg=INK, bg=PAPER, size=13, bold=False, **kwargs):
+        return tk.Label(parent, text=text, bg=bg, fg=fg, bd=0, padx=0, pady=0,
+                        font=(self.font, -size, "bold" if bold else "normal"), **kwargs)
+
+    def build(self):
+        root = self.root
+        root.title("HarnessWatch")
+        root.configure(bg=WASH)
+        root.geometry(f"{min(1170, root.winfo_screenwidth()-40)}x{min(780, root.winfo_screenheight()-85)}")
+        root.minsize(900, 585)
+        root.protocol("WM_DELETE_WINDOW", self.close)
+        self.style = style = ttk.Style(root)
+        style.theme_use("clam")
+        style.configure(".", font=(self.font, -13), foreground=INK, background=PAPER)
+        style.configure("TButton", borderwidth=1, bordercolor=LINE, relief="flat",
+                        lightcolor=PAPER, darkcolor=PAPER, padding=(10, 7))
+        style.map("TButton", background=[("pressed", "#c5e5df"), ("active", WASH)])
+        style.configure("Selected.TButton", background=TEAL, foreground=PAPER,
+                        bordercolor=TEAL, lightcolor=TEAL, darkcolor=TEAL)
+        style.map("Selected.TButton", background=[("active", "#085d59")])
+        style.configure("Treeview", background=PAPER, fieldbackground=PAPER, rowheight=34,
+                        borderwidth=0, font=(self.font, -13))
+        style.map("Treeview", foreground=[("selected", INK)], background=[("selected", "#c8eee4")])
+        style.configure("Treeview.Heading", padding=(6, 8), relief="flat",
+                        background=WASH, foreground=MUTED, font=(self.font, -12, "bold"))
+        style.configure("TEntry", padding=6, fieldbackground=PAPER)
+        style.configure("TCombobox", padding=5)
+        top = tk.Frame(root, bg=NAVY, padx=20, pady=15)
+        top.pack(fill="x")
+        icon = tk.Canvas(top, width=36, height=36, bg=NAVY, highlightthickness=0)
+        icon.pack(side="left", padx=(0, 10))
+        icon.create_oval(2, 2, 34, 34, outline=MINT, width=2)
+        icon.create_line(5, 19, 12, 19, 16, 10, 21, 26, 25, 17, 31, 17, fill=MINT, width=2)
+        self.label(top, "HarnessWatch", PAPER, NAVY, 20, True).pack(side="left")
+        self.badge = self.label(top, "Starting", MINT, NAVY, 14, True)
+        self.badge.pack(side="left", padx=(25, 12))
+        self.clock = self.label(top, "", "#c4d5dc", NAVY, 12)
+        self.clock.pack(side="left")
+        ttk.Button(top, text="Stop & close", command=self.close).pack(side="right")
+        self.pause = ttk.Button(top, text="Pause", command=self.toggle)
+        self.pause.pack(side="right", padx=8)
+
+        body = tk.Frame(root, bg=WASH)
+        body.pack(fill="both", expand=True, padx=16, pady=(16, 0))
+        rail = tk.Frame(body, bg=PAPER, padx=13, pady=18, width=182)
+        rail.pack(side="left", fill="y", padx=(0, 14))
+        rail.pack_propagate(False)
+        self.label(rail, "HARNESSES", MUTED, size=11, bold=True).pack(anchor="w", pady=(0, 12))
+        self.filters = {}
+        for app in (ALL, *APPS):
+            button = ttk.Button(rail, text=app, command=lambda a=app: self.choose(a))
+            button.pack(fill="x", pady=3)
+            self.filters[app] = button
+        self.label(rail, "WATCH SCOPE", MUTED, size=11, bold=True).pack(anchor="w", pady=(24, 6))
+        scope = "Public + local" if self.args.include_local else "Public peers"
+        checks = ("Network only" if self.args.network_only else "OpenCode log"
+                  if self.args.opencode_log else "Local diagnostics")
+        self.label(rail, "Observe only\n" + scope + "\n" + checks, anchor="w",
+                   justify="left", size=13).pack(anchor="w")
+        self.rail_note = self.label(rail, "", MUTED, justify="left", wraplength=148, size=12)
+        self.rail_note.pack(side="bottom", anchor="w")
+
+        main = tk.Frame(body, bg=PAPER, padx=16, pady=13)
+        main.pack(side="left", fill="both", expand=True)
+        bar = tk.Frame(main, bg=PAPER)
+        bar.pack(fill="x", pady=(0, 11))
+        self.tabs = {}
+        for tab in TABS:
+            button = ttk.Button(bar, text=tab, command=lambda name=tab: self.switch(name))
+            button.pack(side="left", padx=(0, 5))
+            self.tabs[tab] = button
+        self.search_box = ttk.Entry(bar, width=17, textvariable=self.search)
+        self.search_box.pack(side="right")
+        self.label(bar, "Find", MUTED).pack(side="right", padx=(5, 6))
+        tools = tk.Frame(main, bg=PAPER)
+        tools.pack(fill="x", pady=(1, 10))
+        self.title = self.label(tools, "", size=18, bold=True)
+        self.title.pack(side="left")
+        self.protocol_box = ttk.Combobox(tools, state="readonly", textvariable=self.protocol,
+                                         values=("All protocols", "TCP", "UDP"), width=13)
+        self.protocol_box.pack(side="right")
+        self.changes_box = ttk.Checkbutton(tools, variable=self.changes, text="Changes only")
+        self.changes_box.pack(side="right", padx=12)
+        self.note = self.label(main, "", MUTED, anchor="w", justify="left", size=12)
+        self.note.pack(fill="x", pady=(0, 10))
+        panes = ttk.Panedwindow(main, orient="vertical")
+        panes.pack(fill="both", expand=True)
+        grid = tk.Frame(panes, bg=PAPER)
+        panes.add(grid, weight=3)
+        self.table = ttk.Treeview(grid, show="headings", selectmode="browse", height=7)
+        scroll = ttk.Scrollbar(grid, command=self.table.yview)
+        self.table.configure(yscrollcommand=scroll.set)
+        scroll.pack(side="right", fill="y")
+        self.table.pack(fill="both", expand=True)
+        self.table.tag_configure("change", foreground=TEAL, font=(self.font, -13, "bold"))
+        self.table.tag_configure("issue", foreground=AMBER)
+        self.empty = self.label(grid, "", MUTED, justify="center")
+        self.table.bind("<<TreeviewSelect>>", self.inspect)
+        inspector = tk.Frame(panes, bg=WASH)
+        panes.add(inspector, weight=2)
+        self.text = tk.Text(inspector, wrap="word", height=8, width=42, padx=14, pady=10, borderwidth=0,
+                            bg=WASH, fg=INK, font=(self.font, -13), spacing3=4, state="disabled",
+                            highlightthickness=1, highlightbackground=LINE, highlightcolor=TEAL)
+        scroll = ttk.Scrollbar(inspector, command=self.text.yview)
+        self.text.configure(yscrollcommand=scroll.set)
+        self.text.tag_configure("title", font=(self.font, -15, "bold"), spacing3=7, foreground=TEAL)
+        scroll.pack(side="right", fill="y")
+        self.text.pack(fill="both", expand=True)
+        self.footer = self.label(root, "Preparing collector…", MUTED, WASH, 12, anchor="w")
+        self.footer.pack(fill="x", padx=18, pady=10)
+        for var in (self.search, self.protocol, self.changes):
+            var.trace_add("write", lambda *_: self.refresh())
+        modifier = "Command" if sys.platform == "darwin" else "Control"
+        for key, action in (("f", self.search_box.focus_set), ("p", self.toggle), ("w", self.close)):
+            root.bind(f"<{modifier}-{key}>", lambda _, fn=action: fn())
+        for i, tab in enumerate(TABS, 1):
+            root.bind(f"<{modifier}-{i}>", lambda _, name=tab: self.switch(name))
+        self.switch(self.view)
+
+    def start(self):
+        self.session = session = Session()
+        self.version = -1
+        self.snapshot = None
+        self.clear_table()
+        self.pause.configure(text="Pause", state="normal")
+
+        def watch():
+            try:
+                code = self.collect(session)
+            except BaseException as exc:
+                session.finish(1, "Collector stopped · " + type(exc).__name__)
+            else:
+                session.finish(code, None if not code else "Check coverage, permissions and input settings.")
+
+        self.worker = threading.Thread(target=watch, name="watch")
+        self.worker.start()
+
+    def toggle(self):
+        if self.worker.is_alive():
+            self.session.stop.set()
+            self.pause.configure(text="Pausing…", state="disabled")
+        elif not self.args.save:
+            self.start()
+
+    def close(self):
+        self.closing = True
+        self.session.stop.set()
+        self.pause.configure(state="disabled")
+
+    def clear_table(self):
+        self.details.clear()
+        self.table.delete(*self.table.get_children())
+        self.inspect()
+
+    def choose(self, app):
+        self.app = app
+        self.refresh()
+
+    def switch(self, tab):
+        self.view = tab
+        self.clear_table()
+        for name, button in self.tabs.items():
+            button.configure(style="Selected.TButton" if name == tab else "TButton")
+        columns = {
+            "Connections": [("Harness", 95), ("Destination", 190), ("Protocol", 75),
+                            ("Sent ↑", 76), ("Received ↓", 93), ("Latest", 108), ("Time", 75)],
+            "Evidence": [("Harness", 100), ("Source", 100), ("Local signal", 330), ("Records", 78), ("Found", 85)],
+            "Coverage": [("Source", 150), ("State", 122), ("Observation", 385)]
+        }[tab]
+        self.table.configure(columns=[h for h, _ in columns])
+        for name, width in columns:
+            self.table.heading(name, text=name)
+            self.table.column(name, width=width, minwidth=55, anchor="w")
+        self.protocol_box.configure(state="readonly" if tab == TABS[0] else "disabled")
+        self.changes_box.configure(state="disabled" if tab == TABS[2] or not self.args.baseline else "normal")
+        self.search.set("")
+        self.refresh()
+
+    def entries(self):
+        data = self.snapshot
+        only = self.changes.get()
+        if self.view == "Connections":
+            proto = self.protocol.get()
+            for p in data["peers"]:
+                app, _, _, transport = p.key
+                if self.app not in (ALL, app) or (only and not p.changes):
+                    continue
+                if proto != "All protocols" and not transport.startswith(proto.lower()):
+                    continue
+                change = bool(p.changes)
+                cells = (app, endpoint(p.key), transport.upper(), size(p.sent), size(p.received),
+                         "Changed" if change else p.activity, stamp(p.last))
+                yield p.key, cells, "change" if change else "", lambda p=p: peer_text(p)
+        elif self.view == "Evidence":
+            for s in reversed(data["signals"]):
+                if self.app not in (ALL, s.app) or (only and not s.changed):
+                    continue
+                title = s.summary.split(" | ")[0]
+                if s.sensitive:
+                    title = "Sift · possible chat title (redacted)"
+                yield (s.app, s.origin, s.summary), (s.app, s.origin, title, s.count, s.times.discovery["last"].astimezone().strftime("%H:%M:%S")), (
+                    "issue" if s.sensitive else "change" if s.changed else ""), lambda s=s: evidence_text(s)
+        else:
+            for i, (when, kind, message) in enumerate(data["notices"]):
+                yield ("notice", when, i), (when, kind, message), "issue", (
+                    lambda text=message, title=kind: [title, text])
+            for name, check in data["checks"].items():
+                age = check["last_success_s"]
+                note = "No successful check" if age is None else f"Read {age:g}s before the health update"
+                yield ("check", name), (name, check["state"], note), "", lambda a=name, b=note: [a, b]
+            for name, cell in data["coverage"].items():
+                yield ("feature", name), (name, cell["status"], cell["reason"]), "", (
+                    lambda a=name, b=cell: [a + "   /   " + b["status"], b["reason"]])
+
+    def refresh(self):
+        if self.snapshot is None:
+            return
+        data = self.snapshot
+        count = {app: 0 for app in self.filters}
+        for p in data["peers"]:
+            count[p.key[0]] += 1
+            count[ALL] += 1
+        for app, btn in self.filters.items():
+            btn.configure(text=f"{app}   {count[app]}", style="Selected.TButton" if self.app == app else "TButton")
+            btn.configure(state="disabled" if self.view == "Coverage" else "normal")
+        n = len(data["signals"])
+        # Sensitive evidence stays visible even when the peer list is filtered.
+        sensitive = any(s.sensitive for s in data["signals"])
+        self.tabs["Evidence"].configure(text=f"Evidence  {n}" + ("  ·  Title risk" if sensitive else ""))
+        query = self.search.get().strip().casefold()
+        # Stable row IDs preserve selection and scrolling during live updates.
+        rows = {}
+        for key, cells, tag, detail in self.entries():
+            if query and query not in " ".join(map(str, cells)).casefold():
+                continue
+            rows[key] = cells, tag, detail
+        for item, (key, _) in list(self.details.items()):
+            if key not in rows:
+                self.table.delete(item)
+                del self.details[item]
+        existing = {pair[0]: item for item, pair in self.details.items()}
+        for key, (cells, tag, detail) in rows.items():
+            item = existing.get(key)
+            if item:
+                self.table.item(item, values=cells, tags=(tag,))
+            else:
+                item = self.table.insert("", "end", values=cells, tags=(tag,))
+            self.details[item] = key, detail
+        first = self.table.get_children()[:1]
+        if first and not self.table.selection():
+            self.table.selection_set(first)
+            self.table.focus(first[0])
+        if first:
+            self.empty.place_forget()
+        else:
+            msg = "No matching rows" if query or (self.view != "Coverage" and self.changes.get()) else {
+                "Connections": "No matching peers observed in this session",
+                "Evidence": "No local signals recorded",
+                "Coverage": "Waiting for the collector"}[self.view]
+            self.empty.configure(text=msg, bg=PAPER)
+            self.empty.place(relx=.5, rely=.55, anchor="center")
+        title = {"Connections": "Destinations", "Evidence": "Local evidence", "Coverage": "Monitor health"}
+        self.title.configure(text=f"{title[self.view]}   ·   {len(rows)}")
+        self.note.configure(text={
+            "Connections": "TCP growth or socket I/O only. First readings appear below.  — means unknown.",
+            "Evidence": "Local records only. A log or cache entry does not identify which connection carried it.",
+            "Coverage": "Session-wide notices and latest reported capabilities. Unavailable features provide no assurance."
+        }[self.view])
+        self.inspect()
+
+    def inspect(self, event=None):
+        selected = self.table.selection()
+        item = selected[0] if selected else None
+        lines = self.details[item][1]() if item in self.details else [
+            "Observation only", "No network rules are active in HarnessWatch. Select a row to inspect its evidence."]
+        current = item, lines
+        if self.visible_detail == current:
+            return
+        pos = self.text.yview()[0] if self.visible_detail and item == self.visible_detail[0] else 0
+        self.visible_detail = current
+        self.text.configure(state="normal")
+        self.text.delete("1.0", "end")
+        self.text.insert("end", lines[0] + "\n", "title")
+        self.text.insert("end", "\n".join(lines[1:]))
+        self.text.configure(state="disabled")
+        self.text.yview_moveto(pos)
+
+    def tick(self):
+        if self.closing and not self.worker.is_alive():
+            self.root.destroy()
+            return
+        status = self.session.status()
+        if self.version != status["revision"]:
+            self.version = status["revision"]
+            self.snapshot = self.session.snapshot()
+            self.refresh()
+        state, age, source = status["state"], status["age"], status["source"]
+        self.badge.configure(text=f"{state}  ·  {source or 'attaching'}",
+                             fg=MINT if state == "Live" else "#ffd593")
+        if status["ended"] is not None and not self.worker.is_alive():
+            self.pause.configure(text="New watch", state="disabled" if self.args.save else "normal")
+            clock = "Ended " + status["ended"]
+        else:
+            clock = "Waiting for heartbeat" if age is None else f"Heartbeat {age:.1f}s ago"
+            if source == "sampled" and status["cadence"] is not None:
+                clock += f"  ·  {status['cadence']:.1f}s interval"
+        self.clock.configure(text=clock)
+        scope = "Report requested" if self.args.save else "In memory only"
+        reference = "Comparing baseline" if self.args.baseline else "No baseline"
+        self.rail_note.configure(text=f"{reference}\n{scope}\nClosing stops capture")
+        unassigned = sum(self.snapshot["unassigned"].values())
+        health = (f"{status['gaps']} gaps    ·    {status['unresolved']} unresolved    ·    "
+                  f"{unassigned} UDP updates without a confirmed destination    ·    {status['omitted']} omitted")
+        if source == "sampled":
+            health += "    ·    Short connections may be missed"
+        self.footer.configure(text=status["error"] or ("Heartbeat overdue    ·    " if status["stale"] else "") + health,
+                              fg=AMBER if state in ("Degraded", "Unavailable") else MUTED)
+        self.root.after(250, self.tick)
+
+
+def window():
+    global tk, ttk
+    import tkinter as tk
+    from tkinter import ttk
+    if tk.TkVersion < 8.6:
+        raise RuntimeError("Tk 8.6 required")
+
+    class Root(tk.Tk):
+        def readprofile(self, *args):
+            # No user startup scripts in this observer.
+            pass
+
+    return Root(className="HarnessWatch")
+
+
+def run(args, collect):
+    try:
+        root = window()
+    except (ImportError, RuntimeError):
+        print("Dashboard requires Python with Tk 8.6 or later.", file=sys.stderr)
+        return 1
+    except tk.TclError:
+        print("Dashboard requires a graphical desktop.", file=sys.stderr)
+        return 1
+    failed = False
+
+    def stop_on_error(kind, error, traceback):
+        nonlocal failed
+        failed = True
+        print("Dashboard stopped (" + kind.__name__ + ").", file=sys.stderr)
+        root.quit()
+
+    root.report_callback_exception = stop_on_error
+    app = Dashboard(root, args, collect)
+    try:
+        root.mainloop()
+    finally:
+        app.session.stop.set()
+        app.worker.join()
+    return 1 if failed else app.session.code or 0

@@ -273,12 +273,13 @@ def watch(monitor, seconds):
                      losses=dict(monitor.losses), targets=attempts(), **({"active": None} if final or failed else {}))
 
     try:
-        with helper() as proc, engine.interrupts(lambda: ready) as stopping, engine.buffered(
+        with helper() as proc, monitor.interrupts(lambda: ready) as stopping, engine.buffered(
                 feed(proc, seconds, stopping, monitor.include_local), timeout=6) as stream:
             for item in stream:
                 kind = item.pop("kind")
                 if kind in ("pulse", "ready"):
                     intervals.heartbeat(item)
+                    monitor.pulse()
                     monitor.portable_tick()
                     sleep_clock = item.get("sleep_clock")
                 if kind == "ready":

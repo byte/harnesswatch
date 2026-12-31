@@ -1,0 +1,140 @@
+import contextlib
+import io
+import sys
+import unittest
+from unittest.mock import patch
+
+import dashboard
+import dashboard_model as model
+import harnesswatch as hw
+
+
+class DesktopTests(unittest.TestCase):
+    def setUp(self):
+        self.session = model.Session()
+
+    def send(self, kind, app="OpenCode", **values):
+        row = dict(app=app, source="events", event=kind, time="2026-12-31T12:34:56Z",
+                   detail="Private canary", **values)
+        self.session.record(row)
+
+    def first(self, flow=1, port=443, proto="tcp4", **values):
+        self.send("FIRST", ip="127.0.0.1", port=port, protocol=proto, flow=flow, **values)
+
+    def peer(self):
+        peer, = self.session.snapshot()["peers"]
+        return peer
+
+    def test_attachment_needs_coverage_and_fresh_heartbeat(self):
+        self.send("STATUS", coverage={"collector": {"status": "verified"}})
+        self.assertEqual(self.session.status()["state"], "Starting")
+        with patch("dashboard_model.time.monotonic", side_effect=[10, 10, 16]):
+            self.session.pulse()
+            self.assertEqual(self.session.status()["state"], "Live")
+            self.assertEqual(self.session.status()["state"], "Degraded")
+        self.session.stop.set()
+        self.session.finish(0)
+        self.assertEqual(self.session.status()["state"], "Paused")
+        self.assertFalse(self.session.status()["stale"])
+        self.assertTrue(self.session.status()["ended"])
+
+    def test_gap_clears_interrupted_flows(self):
+        self.first()
+        self.send("GAP", interrupted=1)
+        self.send("TRANSFER", flow=1, sent_delta=15)
+        self.send("UNKNOWN")
+        self.assertIsNone(self.peer().sent)
+        self.assertEqual(self.session.status()["state"], "Degraded")
+        self.assertEqual(self.session.status()["unresolved"], 1)
+        self.session.finish(1)
+        self.assertEqual(self.session.status()["state"], "Unavailable")
+
+    def test_growth_separate_from_inventory_and_end(self):
+        self.first(first_sent=25, first_received=0, initial_inventory=True, changes=["version changed"])
+        prior = self.peer()
+        self.send("TRANSFER", flow=1, sent_delta=75, received_delta=0)
+        self.send("END", flow=1)
+        self.send("TRANSFER", flow=1, sent_delta=9)
+        self.first(2, first_sent=0)
+        peer = self.peer()
+        self.assertEqual((peer.flows, peer.initial_sent, peer.sent, peer.received), (2, 25, 75, 0))
+        self.assertEqual(peer.changes, ("version changed",))
+        self.assertEqual(prior.events, 1)
+        self.assertEqual(model.size(prior.sent), "—")
+        self.assertIn("25 B", " ".join(dashboard.peer_text(peer)))
+        self.assertEqual(model.size(0), "0 B")
+
+    def test_udp_measurements_never_attached_to_a_peer(self):
+        self.first(proto="udp4", first_sent=200)
+        self.send("TRANSFER", flow=1, protocol="udp4", sent_delta=80)
+        self.send("TRANSFER", next_flow=1, sent_delta=60, destination_known=False)
+        self.send("TARGET", ip="127.0.0.1", port=443, protocol="udp4", udp_attempted_bytes=3)
+        peer = self.peer()
+        self.assertEqual((peer.initial_sent, peer.sent, peer.attempted), (None, None, 3))
+        self.assertEqual(self.session.snapshot()["unassigned"], {"OpenCode": 2})
+
+    def test_portable_targets_keep_distinct_meanings(self):
+        target = dict(ip="::1", port=443, protocol="tcp6")
+        self.send("TARGET", **target, flow=7)
+        self.send("CONNECTED", flow=7, tcp_state="established")
+        self.assertEqual(self.peer().activity, "Connected")
+        self.send("CLOSED", flow=7, tcp_state="closed")
+        self.assertFalse(self.session.flows)
+        self.send("TCP_IO", **target, operation="write", tcp_bytes=40)
+        self.assertEqual(self.peer().sent, 40)
+        self.assertEqual(dashboard.endpoint(self.peer().key), "[::1]:443")
+        self.session = model.Session()
+        self.send("DECISION", **target, outcome="permitted", subject={"role": "shared"})
+        self.assertEqual(self.peer().activity, "OS permitted")
+        self.assertIsNone(self.peer().sent)
+        self.assertIn("initiating client is unknown", " ".join(dashboard.peer_text(self.peer())))
+
+    def test_sensitive_sift_evidence_has_cache_dates_and_no_raw_values(self):
+        record = dict(signal="sift-chrome", entries=2, oldest_file="2026-12-01T01:02:03Z",
+                      newest_file="2026-12-02T01:02:03Z", local_title="Private canary",
+                      field_summary=dict(title_state="sensitive", unmapped=1, empty=0,
+                                         categories=["user ID"], names=["ui"]))
+        self.send("HISTORY", "Claude", **record)
+        self.send("CACHE", "Claude", **record)
+        history, current = self.session.snapshot()["signals"]
+        self.assertTrue(history.sensitive)
+        self.assertNotEqual(history.origin, current.origin)
+        text = " ".join(dashboard.evidence_text(history))
+        for value in ("Chrome Default", "2026-12-01", "2026-12-02", "2026-12-31",
+                      "Cache file modification", "possible chat title", "user ID"):
+            self.assertIn(value, text)
+        self.assertNotIn("canary", repr(history) + text)
+
+    def test_share_evidence_is_not_network_delivery(self):
+        self.send("LOG", signal="share-sync", entries=1)
+        self.send("LOG", signal="share-sync", entries=2)
+        signal, = self.session.snapshot()["signals"]
+        self.assertEqual(signal.count, 3)
+        self.assertIn("delivery unknown", signal.summary)
+        self.assertFalse(self.session.peers)
+        with self.assertRaises(ValueError):
+            self.send("LOG", "Codex", signal="share-sync")
+
+    def test_bounded_groups_and_history(self):
+        with patch.object(model, "MAX_PEERS", 1), patch.object(model, "MAX_FLOWS", 1):
+            self.first()
+            self.first(2, port=80)
+            for _ in range(40):
+                self.send("TRANSFER", flow=2, sent_delta=2)
+            self.assertEqual(len(self.peer().recent), 24)
+            self.assertEqual(self.peer().sent, 80)
+            self.assertEqual(self.session.status()["omitted"], 2)
+            self.assertEqual(self.session.status()["state"], "Degraded")
+
+    def test_dashboard_rejects_offline_and_title_reveal(self):
+        for flags in (["--review", "report"], ["--replay", "file"], ["--scan"], ["--reveal-titles"]):
+            with patch.object(sys, "argv", ["hw", "--dashboard", *flags]), contextlib.redirect_stderr(io.StringIO()):
+                with self.assertRaises(SystemExit) as result:
+                    hw.main()
+                self.assertEqual(result.exception.code, 2)
+        with self.assertRaises(ValueError):
+            self.session.record(dict(source="replay"))
+
+    def test_no_gui_no_collection(self):
+        with patch.object(dashboard, "window", side_effect=ImportError), contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(dashboard.run(None, lambda _: self.fail("collector started")), 1)

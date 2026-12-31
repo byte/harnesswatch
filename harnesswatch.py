@@ -2,6 +2,7 @@
 """Foreground network observer with optional local evidence checks. No outbound requests."""
 import argparse
 import collections
+from contextlib import nullcontext
 import csv
 import datetime as dt
 import json
@@ -113,8 +114,18 @@ class Monitor:
         self.losses = collections.Counter()
         self.decisions = collections.Counter()
         self.linux = {}
+        self.desktop = None
         self.portable_readers = None
         self.log_late = False
+
+    def interrupts(self, ready):
+        if self.desktop:
+            return nullcontext(self.desktop.stop.is_set)
+        return engine.interrupts(ready)
+
+    def pulse(self):
+        if self.desktop:
+            self.desktop.pulse()
 
     def portable_status(self, message, **fields):
         readers = self.portable_readers
@@ -1007,6 +1018,8 @@ def live(monitor, evidence, seconds):
 
     def heartbeat():
         nonlocal stale
+        if monitor.desktop and monitor.desktop.stop.is_set():
+            raise KeyboardInterrupt
         delay = time.monotonic() - last_header
         if delay >= 3 and not stale:
             monitor.send("GAP", "Monitor", "No nettop sample for three seconds",
@@ -1019,6 +1032,7 @@ def live(monitor, evidence, seconds):
 
     def tick():
         nonlocal last_header, last_status, stale, headers, last_wall, cadence_ms
+        monitor.pulse()
         previous_header = last_header
         before = time.clock_gettime_ns(time.CLOCK_MONOTONIC)
         last_header = time.monotonic()
@@ -1148,6 +1162,7 @@ def main():
     mode.add_argument("--replay", nargs="+", type=Path, help="read recorded socket JSONL files")
     mode.add_argument("--seconds", type=int, default=0, help="approximate live duration (default until Ctrl+C)")
     p.add_argument("--network-only", action="store_true", help="skip local evidence checks")
+    p.add_argument("--dashboard", action="store_true", help="open the live desktop monitor (Tk 8.6+)")
     p.add_argument("--baseline", type=Path, help="compare with Destinations.csv or a prior --save output")
     p.add_argument("--save", type=Path, help="create private JSONL event report (never overwrites)")
     p.add_argument("--fields", action="store_true", help="include known Sift parameter names")
@@ -1172,6 +1187,9 @@ def main():
     p.add_argument("--profile", default="unspecified", help="short network profile name")
     p.add_argument("--context", type=Path, help="offline, expiring peer annotations (JSONL)")
     args = p.parse_args()
+    if args.dashboard and (args.review or args.replay or args.scan or args.capabilities
+                           or args.prepare or args.reveal_titles):
+        p.error("--dashboard requires a live watch with titles redacted")
     if args.opencode_log and (args.network_only or args.replay or args.prepare or args.review
                               or args.chrome_default or args.reveal_titles or args.fields or args.capabilities):
         p.error("--opencode-log requires a watch or --scan without other evidence options")
@@ -1226,6 +1244,13 @@ def main():
     if args.seconds < 0 or (args.scan and (args.baseline or args.network_only)):
         p.error("use nonnegative seconds and no network options with --scan")
     os.umask(0o077)
+    if args.dashboard:
+        from dashboard import run
+        return run(args, lambda desktop: execute(args, adapter, audit, desktop))
+    return execute(args, adapter, audit)
+
+
+def execute(args, adapter, audit, desktop=None):
     out = None
     evidence = None
 
@@ -1273,15 +1298,20 @@ def main():
                 pipe = (extra["pipe_read_ns"] - extra["native_callback_ns"]) / 1e6
                 cli = (presented - extra["pipe_read_ns"]) / 1e6
                 visible += f" | ms age {age if age is not None else 'unknown'} pipe {pipe:.3f} CLI {cli:.3f}"
-        if display.show(source, kind, app, extra, received):
+        if desktop is None and display.show(source, kind, app, extra, received):
             print(f"{at}  {kind:<8} {app:<12}  {detail}{visible}", flush=True)
-        if out and not out.failed:
+        if desktop or (out and not out.failed):
             record = dict(schema=1, collector=reports.COLLECTOR, source=source, session=session,
                           event_id=sequence, time=at, observed=now(), received_ns=received,
                           clock_ns=time.monotonic_ns(),
                           capabilities=f"{source}-{snapshot_id}", event=kind, app=app, detail=detail, **extra)
             record.setdefault("journal", "row")
-            out.write(record)
+            if desktop:
+                changed = (ref is not None and "ip" in record and
+                           (app, record["ip"], record.get("port")) not in ref)
+                desktop.record(record, changed)
+            if out and not out.failed:
+                out.write(record)
 
     def finish(status):
         nonlocal closed, out
@@ -1321,6 +1351,7 @@ def main():
             writer = reports.Journal if args.replay or args.scan else reports.LiveJournal
             out = writer(args.save)
         monitor = Monitor(emit, ref, args.include_local)
+        monitor.desktop = desktop
         select_mode(source)
         if args.replay:
             emit("STATUS", "Monitor", "OFFLINE replay, name-only candidates")

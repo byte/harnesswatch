@@ -1,0 +1,244 @@
+"""Bounded per-watch desktop state. Receives only live, redacted collector records."""
+from collections import Counter, OrderedDict, deque
+from copy import deepcopy
+from dataclasses import dataclass, field, replace
+from datetime import datetime
+import threading
+import time
+
+import reports
+
+
+MAX_PEERS = 2048
+MAX_FLOWS = 16384
+MAX_SIGNALS = 256
+START = ("FIRST", "TARGET", "TCP_IO", "DECISION")
+STATES = ("ATTEMPT", "CONNECTED", "CLOSED", "END", "TRANSFER")
+
+
+def stamp(value):
+    return datetime.fromisoformat(value.replace("Z", "+00:00")).astimezone().strftime("%H:%M:%S")
+
+
+def size(value):
+    if value is None:
+        return "—"
+    for unit in ("B", "KiB", "MiB", "GiB"):
+        if value < 1024 or unit == "GiB":
+            return f"{value:,} B" if unit == "B" else f"{value:,.1f} {unit}"
+        value /= 1024
+
+
+@dataclass
+class Peer:
+    key: tuple
+    first: str
+    last: str
+    owner: dict = field(default_factory=dict)
+    destination: dict = field(default_factory=dict)
+    changes: tuple = ()
+    events: int = 0
+    flows: int = 0
+    activity: str = ""
+    sent: int = None
+    received: int = None
+    initial_sent: int = None
+    initial_received: int = None
+    attempted: int = None
+    incomplete: bool = False
+    recent: tuple = ()
+
+    def add(self, field, value):
+        if value is not None:
+            setattr(self, field, (getattr(self, field) or 0) + value)
+
+    def update(self, row, changed):
+        kind = row["event"]
+        self.events += 1
+        self.last = row["time"]
+        if kind in START:
+            self.owner = row.get("subject", {})
+            self.destination = row.get("destination", {})
+        changes = list(row.get("changes", ()))
+        if changed:
+            changes.append("New destination")
+        if changes:
+            self.changes = tuple(dict.fromkeys((*self.changes, *changes)))[:16]
+        if kind == "FIRST":
+            self.flows += 1
+            self.activity = "Inventory" if row.get("initial_inventory") else "Observed"
+            if self.key[3].startswith("udp"):
+                self.activity = "Socket peer"
+            elif not row.get("counter_continuation"):
+                self.add("initial_sent", row.get("first_sent"))
+                self.add("initial_received", row.get("first_received"))
+        elif kind == "TRANSFER":
+            self.activity = "Transfer"
+            self.add("sent", row.get("sent_delta"))
+            self.add("received", row.get("received_delta"))
+        elif kind == "TCP_IO":
+            self.activity = "TCP write" if row["operation"] == "write" else "TCP read"
+            self.add("sent" if row["operation"] == "write" else "received", row["tcp_bytes"])
+        elif kind == "TARGET":
+            self.activity = "Attempt"
+            self.add("attempted", row.get("udp_attempted_bytes"))
+        elif kind == "DECISION":
+            self.activity = "OS " + row["outcome"]
+        else:
+            self.activity = {"END": "Last seen" if row.get("estimated") else "Ended",
+                             "ATTEMPT": "Attempt", "CONNECTED": "Connected", "CLOSED": "Closed"}[kind]
+        self.incomplete |= bool(row.get("discontinuity"))
+        event = self.activity
+        if kind == "TRANSFER":
+            event += f"   ↑ {size(row.get('sent_delta'))}    ↓ {size(row.get('received_delta'))}"
+        if kind == "TCP_IO":
+            event += "   " + size(row["tcp_bytes"])
+        if row.get("flow"):
+            event += f"   ·   #{row['flow']}"
+        self.recent = ((stamp(self.last), event), *self.recent[:23])
+
+
+@dataclass
+class Signal:
+    app: str
+    origin: str
+    summary: str
+    times: reports.EvidenceTimes
+    sensitive: bool
+    count: int
+    changed: bool
+
+
+class Session:
+    """Collector callbacks never call Tk. The window takes a short snapshot lock."""
+    def __init__(self):
+        self.stop = threading.Event()
+        self.lock = threading.Lock()
+        self.peers = OrderedDict()
+        self.flows = OrderedDict()
+        self.signals = OrderedDict()
+        self.notices = deque(maxlen=100)
+        self.gaps = self.unresolved = self.omitted = 0
+        self.unassigned = Counter()
+        self.checks = {}
+        self.coverage = {}
+        self.source = None
+        self.last_pulse = None
+        self.ended = None
+        self.cadence = None
+        self.ready = False
+        self.revision = 0
+        self.code = None
+        self.error = None
+
+    def pulse(self):
+        with self.lock:
+            now = time.monotonic()
+            if self.last_pulse is not None:
+                self.cadence = now - self.last_pulse
+            self.last_pulse = now
+
+    def finish(self, code, error=None):
+        with self.lock:
+            self.ended = datetime.now().strftime("%H:%M:%S")
+            self.code = code
+            self.error = error
+            self.revision += 1
+
+    def record(self, row, changed=False):
+        if row["source"] not in ("events", "sampled"):
+            raise ValueError("live observations only")
+        with self.lock:
+            self.revision += 1
+            self._apply(row, changed)
+
+    def _apply(self, row, changed):
+        app, kind = row["app"], row["event"]
+        if kind == "STATUS":
+            if "coverage" in row:
+                self.coverage = row["coverage"]
+                self.source = row["source"]
+                self.ready = self.coverage["collector"]["status"] in ("verified", "sampled")
+            if "diagnostic_reads" in row:
+                self.checks = row["diagnostic_reads"]
+            if row.get("changes"):
+                self.notices.appendleft((stamp(row["time"]), "Changed", ", ".join(row["changes"])))
+            return
+        if kind in ("GAP", "RECOVER", "UNVERIFIED", "UNKNOWN"):
+            self.gaps += int(kind == "GAP")
+            self.unresolved += int(kind in ("UNVERIFIED", "UNKNOWN"))
+            if "interrupted" in row or (kind == "GAP" and "interval" in row and "missing_flows" in row):
+                self.flows.clear()
+            self.notices.appendleft((stamp(row["time"]), kind.title(), row["detail"][:400]))
+            return
+        if kind in ("HISTORY", "LOG", "CACHE", "MARKER"):
+            reports.valid_signal(app, row["signal"])
+            summary = reports.signal_summary(row)
+            origin = "History" if kind == "HISTORY" else "New record"
+            key = app, origin, summary
+            old = self.signals.pop(key, None)
+            times = deepcopy(old.times) if old else reports.EvidenceTimes()
+            count = row.get("entries", 1)
+            times.record(row, count)
+            sensitive = (row["signal"] in reports.SIFT_KEYS and
+                         row.get("field_summary", {}).get("title_state") == "sensitive")
+            self.signals[key] = Signal(app, origin, summary, times, sensitive,
+                                       count + (old.count if old else 0),
+                                       bool(row.get("changes") or old and old.changed))
+            if len(self.signals) > MAX_SIGNALS:
+                self.signals.popitem(last=False)
+                self.omitted += 1
+            return
+        if kind not in START + STATES:
+            return  # PEER, NEW and KNOWN are followed by the detailed FIRST.
+        if kind == "TRANSFER" and (row.get("counter_scope") == "socket" or
+                                   row.get("destination_known") is False or
+                                   "next_flow" in row or row.get("protocol", "").startswith("udp")):
+            self.unassigned[app] += 1
+            return
+        ref = app, row.get("flow")
+        if kind in START:
+            key = reports.key(row)
+            if ref[1] is not None:
+                self.flows[ref] = key
+                if len(self.flows) > MAX_FLOWS:
+                    self.flows.popitem(last=False)
+                    self.omitted += 1
+        else:
+            key = self.flows.get(ref)
+            if kind == "END" or (kind == "CLOSED" and "tcp_state" in row):
+                self.flows.pop(ref, None)
+            if key is None or key not in self.peers:
+                return
+        peer = self.peers.get(key)
+        if peer is None:
+            peer = self.peers[key] = Peer(key, row["time"], row["time"])
+            if len(self.peers) > MAX_PEERS:
+                self.peers.popitem(last=False)
+                self.omitted += 1
+        self.peers.move_to_end(key)
+        peer.update(row, changed)
+
+    def status(self):
+        with self.lock:
+            age = None if self.last_pulse is None else time.monotonic() - self.last_pulse
+            stale = self.code is None and age is not None and age > (3 if self.source == "sampled" else 5)
+            if self.code is not None:
+                state = "Unavailable" if self.code else "Paused" if self.stop.is_set() else "Stopped"
+            elif self.stop.is_set():
+                state = "Stopping"
+            elif stale or self.omitted or self.gaps or self.unresolved:
+                state = "Degraded"
+            elif self.ready and age is not None:
+                state = "Live"
+            else:
+                state = "Starting"
+            return dict(state=state, age=age, source=self.source, cadence=self.cadence, stale=stale,
+                        revision=self.revision, gaps=self.gaps, unresolved=self.unresolved,
+                        omitted=self.omitted, error=self.error, ended=self.ended)
+
+    def snapshot(self):
+        with self.lock:
+            return dict(peers=[replace(p) for p in self.peers.values()],
+                        signals=list(self.signals.values()), notices=list(self.notices),
+                        coverage=self.coverage, checks=self.checks, unassigned=dict(self.unassigned))

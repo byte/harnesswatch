@@ -1,5 +1,11 @@
 # Platform validation
 
+## Foreground desktop dashboard
+
+On Intel macOS with Python 3.13 and Tk 8.6, `uv run --offline --python 3.13 python -Bu verify_dashboard.py` exercised the real event backend with an isolated test client named opencode. The receiver read 100 one-byte sends. The displayed group contained 100 flows and 100 bytes across first readings and growth. The test checked the visible table and inspector, protocol filtering, tab changes, pause, a clean restart and a missing reference producing Unavailable. The expected FileNotFoundError in this test concerns that missing reference. The test compiles a temporary loopback-only client with clang and saves no report. It exercises process attribution, without running the vendor CLI.
+
+A three-second passive desktop watch separately rendered 12 peer groups, seven local signal groups and eight diagnostic checks. These counts describe one watch. They do not establish which connections carried telemetry. The default non-Tk Python returned a clear error before collector startup. `python3 -B -W error::ResourceWarning -m unittest -q` ran 241 tests with one Windows-only skip. Linux and Windows GUI behavior, accessibility, long-session overhead and native tray integration remain unqualified.
+
 ## Compact terminal
 
 A two-second passive network-only macOS event watch after grouping showed all 12 PEER lines, nine additional FIRST lines and all four app totals. The private report retained 57 FIRST records. No gaps or unverified owners occurred during this comparison. Focused tests separately exercise the grouping deadline, a changed executable image, baseline alerts, different transports, gap recovery and verbose output. The privacy verifier explicitly selects verbose output when reconciling every FIRST against export counts.

@@ -307,12 +307,13 @@ def watch(monitor, seconds):
         monitor.portable_status(message, **fields)
 
     try:
-        with engine.interrupts(lambda: ready) as stopping, engine.buffered(
+        with monitor.interrupts(lambda: ready) as stopping, engine.buffered(
                 feed(seconds, stopping, monitor.include_local), timeout=5) as stream:
             for item in stream:
                 kind = item["kind"]
                 if kind in ("ready", "pulse"):
                     intervals.heartbeat(item)
+                    monitor.pulse()
                     monitor.portable_tick()
                     sleep_clock = item.get("sleep_clock")
                 if kind == "ready":

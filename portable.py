@@ -224,7 +224,7 @@ def watch(monitor, platform, seconds, now):
             fields["active"] = len(flows.active)
         monitor.portable_status(label, **fields)
 
-    with engine.interrupts(lambda: previous is not None) as stopping, \
+    with monitor.interrupts(lambda: previous is not None) as stopping, \
             snapshots(platform, monitor.include_local, seconds, now) as (read, stop):
         while True:
             if stopping():
@@ -290,6 +290,7 @@ def watch(monitor, platform, seconds, now):
                 status("No readable socket table", True)
                 monitor.send("GAP", "Monitor", "All socket tables unavailable")
                 raise engine.Unavailable
+            monitor.pulse()
             flows.begin()
             if stale:
                 stale = False

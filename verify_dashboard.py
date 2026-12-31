@@ -1,0 +1,113 @@
+"""Opt-in macOS desktop smoke test using real loopback sockets and a controlled executable."""
+from pathlib import Path
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+from unittest.mock import patch
+
+import dashboard
+import harnesswatch
+from verify_display import CLIENT
+
+
+def exercise(client, failure=False):
+    original = dashboard.Dashboard.__init__
+    errors = []
+    stages = []
+    start = time.monotonic()
+    ports = set()
+    args = ["harnesswatch", "--dashboard", "--network-only", "--backend", "events", "--include-local"]
+    if failure:
+        args.extend(["--baseline", str(client.parent / "missing.jsonl")])
+
+    def setup(ui, root, *params):
+        original(ui, root, *params)
+        ui.choose("OpenCode")
+        ui.search.set("127.0.0.1")
+
+        def check():
+            state = ui.session.status()["state"]
+            if time.monotonic() - start > 12:
+                raise TimeoutError(state, stages)
+            if failure:
+                if state == "Unavailable" and ui.footer.cget("text").startswith("Check"):
+                    assert str(client.parent) not in ui.footer.cget("text")
+                    stages.append("unavailable")
+                    return ui.close()
+            elif not stages and state in ("Live", "Degraded") and ui.session.ready:
+                with socket.socket() as server:
+                    server.bind(("127.0.0.1", 0))
+                    server.listen()
+                    server.settimeout(1)
+                    port = server.getsockname()[1]
+                    ports.add(port)
+                    for _ in range(100):
+                        proc.stdin.write(f"{port}\n".encode())
+                        proc.stdin.flush()
+                        with server.accept()[0] as connection:
+                            connection.settimeout(1)
+                            assert connection.recv(1) == b"H"
+                        assert proc.stdout.read(1) == b"S"
+                stages.append("sent")
+            elif stages == ["sent"]:
+                for item, (key, detail) in ui.details.items():
+                    if key[2] in ports:
+                        peer = next(p for p in ui.snapshot["peers"] if p.key == key)
+                        total = (peer.initial_sent or 0) + (peer.sent or 0)
+                        if total < 100 or peer.flows < 100:
+                            break
+                        assert ui.table.bbox(item) and ui.text.winfo_ismapped()
+                        assert "Latest owner" in ui.text.get("1.0", "end")
+                        assert peer.flows == total == 100
+                        print(peer.flows, "flows,", total, "bytes, state", state,
+                              "geometry", root.winfo_geometry(), "row", ui.table.bbox(item))
+                        ui.protocol.set("UDP")
+                        assert not ui.details
+                        ui.protocol.set("TCP")
+                        assert ui.details
+                        ui.tabs["Evidence"].invoke()
+                        assert not ui.details
+                        ui.tabs["Coverage"].invoke()
+                        assert ui.details
+                        ui.tabs["Connections"].invoke()
+                        ui.pause.invoke()
+                        stages.append("pause")
+                        break
+            elif stages[-1:] == ["pause"] and state == "Paused" and ui.pause.cget("text") == "New watch":
+                ui.pause.invoke()
+                assert not ui.details
+                stages.append("restart")
+            elif stages[-1:] == ["restart"] and ui.session.ready and state in ("Live", "Degraded"):
+                stages.append("done")
+                return ui.close()
+            root.after(100, check)
+
+        def failed(kind, error, trace):
+            errors.append(error)
+            ui.close()
+            root.after(2000, root.quit)
+
+        root.report_callback_exception = failed
+        root.after(100, check)
+
+    with patch.object(sys, "argv", args), patch.object(dashboard.Dashboard, "__init__", setup):
+        with subprocess.Popen([client], stdin=subprocess.PIPE, stdout=subprocess.PIPE) as proc:
+            try:
+                result = harnesswatch.main()
+            finally:
+                proc.stdin.close()
+    if errors:
+        raise errors[0]
+    assert stages[-1] == ("unavailable" if failure else "done"), stages
+    assert result == int(failure), result
+    print(*stages)
+
+
+if __name__ == "__main__":
+    with tempfile.TemporaryDirectory() as tmp:
+        client = Path(tmp) / "opencode"
+        subprocess.run(["/usr/bin/clang", "-x", "c", "-", "-o", client], input=CLIENT.encode(), check=True)
+        exercise(client)
+        exercise(client, failure=True)

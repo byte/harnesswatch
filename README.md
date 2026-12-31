@@ -2,6 +2,22 @@
 
 HarnessWatch shows public network connections from Claude, Codex and ChatGPT, Amp CLI, Google Antigravity and OpenCode CLI. It also checks local caches and logs for evidence of telemetry. It runs in the foreground, makes no network requests of its own, and leaves app settings unchanged.
 
+## Live desktop dashboard
+
+Run `python3 harnesswatch.py --dashboard` with Python 3.9+ and Tk 8.6+ on a graphical desktop. If your default Python lacks Tk and you already have a Tk-enabled Python 3.13 in uv, use the offline command below.
+
+```sh
+uv run --offline --python 3.13 python harnesswatch.py --dashboard
+```
+
+- **Connections** groups live records by harness, IP, port and protocol. Select a row for attribution, baseline changes and recent activity. Sent and received show TCP growth after the first reading or Linux TCP socket I/O. The first readings may predate this watch. A dash means unknown. UDP socket totals stay off individual destinations. A Windows permit or a Linux attempt alone cannot demonstrate transfer.
+- **Evidence** shows redacted local signals. A title risk flag means a Sift cache record may contain a chat title. The actual title stays hidden. History and newly discovered records are separate. File modification times and diagnostic timestamps can predate discovery. No signal is assigned to a connection by timing. Use `--network-only` to skip these checks or `--opencode-log` to limit them to OpenCode. Browser checks require `--chrome-default` on macOS.
+- **Coverage** shows watch-wide limitations and recent notices. A live heartbeat confirms collector activity. It cannot rule out missed connections. App counts are destination groups in memory before filtering.
+
+Use Command on macOS or Ctrl elsewhere with 1–3 for tabs, F for Find, P for Pause or New watch, and W to stop and close. Pause ends collection and leaves the results on screen. New watch clears the view and starts a new session. `--seconds` also leaves results open. Only `--save` requests a report and disables New watch to protect that file. Use `--baseline` to enable Changes only.
+
+The window retains up to 2,048 peer groups, 16,384 flow references, 256 evidence groups, 24 recent events per peer and 100 recent notices. Evicted groups and flow references increase the omitted count. The window refreshes every quarter second independently of capture. It has no background mode, login item, firewall control or plaintext interception. The desktop runtime has been exercised on macOS only.
+
 ## Experimental Linux and Windows watches
 
 Use Python 3.9+ as the same user as the harness. These development commands need no native helper.
