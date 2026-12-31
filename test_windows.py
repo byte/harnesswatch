@@ -107,6 +107,41 @@ class WindowsTests(unittest.TestCase):
                 if cause == "denied":
                     self.assertEqual(sample.counter_status, "permission denied")
 
+    def conflicting_table(self, v6, module=True, reverse=False):
+        source = self.v6 if v6 else self.v4
+        record = source[4:]
+        other = bytearray(record)
+        struct.pack_into("<I", other, 48 if v6 else 0, 8)
+        struct.pack_into("<I", other, 52 if v6 else 20, 44)
+        trailer = struct.pack("<Q128x", 987654321) if module else b""
+        first, last = (other, record) if reverse else (record, other)
+        return struct.pack("<I4x" if module else "<I", 2) + first + trailer + last + trailer
+
+    def test_conflicting_pids_with_different_states_withhold_peers(self):
+        for module in (True, False):
+            for reverse in (True, False):
+                for foreign in (True, False):
+                    api = self.tables()
+                    def table(v6):
+                        return self.conflicting_table(v6, module, reverse)
+                    api.connections.side_effect = table if module else PermissionError
+                    api.read.side_effect = table
+                    api.owner.side_effect = lambda pid, _: (None if pid == 44 and foreign else
+                                                          ("OpenCode" if pid == 33 else "Amp", 22, False))
+                    sample = win.snapshot(api)
+                    self.assertFalse(sample.rows or sample.socket_ids or sample.counters)
+                    self.assertEqual(sample.unresolved, 2 if foreign else 4)
+                    api.statistics.assert_not_called()
+
+    def test_conflict_during_confirmation_withholds_estats(self):
+        api = self.tables()
+        api.connections.side_effect = [data for v6 in (False, True)
+                                       for data in (self.module(v6), self.conflicting_table(v6))]
+        sample = win.snapshot(api)
+        self.assertEqual(sample.counter_coverage(), (0, 2))
+        self.assertEqual(sample.unresolved, 2)
+        self.assertEqual(api.statistics.call_count, 2)
+
     def test_denied_read_keeps_all_unique_bind_identities(self):
         raw = self.module(False, copies=2)
         other = bytearray(raw)

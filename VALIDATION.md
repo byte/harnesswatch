@@ -1,5 +1,11 @@
 # Platform validation
 
+## Conflicting Windows TCP owners
+
+Offline IPv4 and IPv6 fixtures supplied a second process ID at the same endpoints in a different TCP state. The state is part of the Windows EStats input, so the former exact-key check could miss the conflict. Compared with dbf6e9a on the same fixtures, candidate rows fell from four to zero when both processes matched, and from two to zero when only one matched. Both cases previously accepted two counter readings. The new code reports four and two unresolved candidate rows respectively, makes no EStats calls for those rows and reuses the first buffered table to check for conflicts.
+
+When the conflict first appeared during confirmation, both earlier peer sightings were preserved. The two previously accepted readings were withheld with two unresolved notices. Tests include both row orders, module and PID-only tables, same-PID duplicate rows, state changes and negative owner checks. The host suite `python3 -B -W error::ResourceWarning -m unittest -q` ran 405 tests with one Windows-only skip. These are fixture results on macOS. No Windows API call, native timing or live Windows process change is established by this check.
+
 ## TCP counters across sampled owner changes
 
 On a disconnected Ubuntu 24.04 x86-64 guest (kernel 6.8.0-31, loopback only), `python3 -Bu verify_exec.py --sampled` exercises the production sampler as an ordinary user. This check requires a local C compiler, readable process information and TCP_INFO counters. Disposable Amp-to-Amp and Amp-to-OpenCode clients keep the TCP tuple, socket inode, cookie, PID and process start across exec. Each receiver verified 3 bytes before exec, 10 after exec and 5 more after the next reading.

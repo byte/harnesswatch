@@ -66,7 +66,7 @@ py -3 harnesswatch.py --seconds 30
 py -3 harnesswatch.py --review session.jsonl
 ```
 
-By default Windows samples public IPv4 and IPv6 TCP peers. The adapter compares the process token user with the observer, rejects processes starting after table collection began and checks liveness after reading the executable path. A shared ChatGPT process remains a shared host. UDP remote addresses are unavailable with this adapter.
+By default Windows samples public IPv4 and IPv6 TCP peers. The adapter compares the process token user with the observer, rejects processes starting after table collection began and checks liveness after reading the executable path. A shared ChatGPT process remains a shared host. If one TCP endpoint pair has conflicting process IDs in a table, the sampler reports unresolved ownership and withholds that peer. A conflict seen only during the counter recheck withholds the bytes and keeps the earlier sighting. UDP remote addresses are unavailable with this adapter.
 
 When Windows exposes the TCP bind time, the sampler uses it to distinguish new connections on reused ports. It reads TCP data bytes only when Windows already collects EStats for that connection. Collection is [off by default](https://learn.microsoft.com/en-us/windows/win32/api/tcpestats/ns-tcpestats-tcp_estats_data_rw_v0). HarnessWatch never enables it. Check the EStats reading count for coverage. Zero readings means bytes are unknown. Readings include retransmissions. This path still needs native Windows testing.
 

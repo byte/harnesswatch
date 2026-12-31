@@ -192,12 +192,32 @@ def parse_tcp(data, v6, include_local, module, prefix, starts):
 
 
 def connections(api, v6, include_local):
+    # Both iterators use the same immutable OS table, even on fallback.
+    def passes(data, module):
+        return (tcp_rows(data, v6, include_local, module),
+                tcp_rows(data, v6, include_local, module))
+
     if hasattr(api, "connections"):
         try:
-            return tcp_rows(api.connections(v6), v6, include_local, module=True)
+            return passes(api.connections(v6), True)
         except (ValueError, OSError):
             pass  # Retain peer visibility via the smaller OWNER_PID table.
-    return tcp_rows(api.read(v6), v6, include_local)
+    return passes(api.read(v6), False)
+
+
+def exclude_conflicts(candidates, entries, result):
+    # Revisit the same buffered table. Keep only candidate endpoint pairs.
+    # A conflicting PID may have been unreadable or outside harness scope.
+    # TCP state is not part of the endpoint, and can change during a read.
+    owners = {(row[3], row[4]): row[1][0] for row in candidates}
+    for pid, local, peer, _, _ in entries:
+        pair = local, peer
+        if pair in owners and owners[pair] != pid:
+            owners[pair] = None
+    for row in tuple(candidates):
+        if owners[row[3], row[4]] is None:
+            result.unresolved += 1
+            del candidates[row]
 
 
 def measure(api, v6, before, owners, candidates, result):
@@ -228,7 +248,7 @@ def measure(api, v6, before, owners, candidates, result):
         except OSError:
             break
         if reading is not None:
-            pending[key] = row, born, reading
+            pending[row[3], row[4]] = row, born, key, reading
     if not pending:
         return
 
@@ -236,15 +256,18 @@ def measure(api, v6, before, owners, candidates, result):
     # PID and live owner on the far side of the measurement.
     try:
         confirmed = {}
-        for pid, _, _, born, key in tcp_rows(api.connections(v6), v6, True, module=True):
-            if key in pending:
-                confirmed[key] = (pid, born) if key not in confirmed else None
+        for pid, local, peer, born, key in tcp_rows(api.connections(v6), v6, True, module=True):
+            pair = local, peer
+            if pair in pending:
+                confirmed[pair] = (pid, born, key) if pair not in confirmed else None
     except (ValueError, OSError):
         return
     verified = {}
-    for key, (row, born, reading) in pending.items():
+    for pair, (row, born, key, reading) in pending.items():
         pid = row[1][0]
-        if confirmed.get(key) != (pid, born):
+        if pair in confirmed and confirmed[pair] is None:
+            result.unresolved += 1
+        if confirmed.get(pair) != (pid, born, key):
             continue
         if pid not in verified:
             try:
@@ -282,7 +305,7 @@ def snapshot(api=None, *, include_local=False):
                 entries = ((pid, local, peer, 0, None) for pid, local, peer
                            in udp_rows(api.read(v6, udp=True), v6))
             else:
-                entries = connections(api, v6, include_local)
+                entries, recheck = connections(api, v6, include_local)
             after = api.timestamp()
             owners, candidates = {}, {}
             for pid, local, peer, born, key in entries:
@@ -306,9 +329,13 @@ def snapshot(api=None, *, include_local=False):
                         result.unresolved += 1
                         continue
                     row = (app, (pid, created), proto, local, peer, component)
-                    result.rows.add(row)
                     candidates[row] = (born, key) if born and row not in candidates else None
+            if not udp:
+                if candidates:
+                    exclude_conflicts(candidates, recheck, result)
+                del recheck
             if candidates:
+                result.rows.update(candidates)
                 measure(api, v6, before, owners, candidates, result)
             status = "sampled"
         except PermissionError:
