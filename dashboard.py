@@ -204,6 +204,26 @@ def evidence_text(s):
     return lines
 
 
+def binding_rows(data):
+    coverage = data["coverage"]
+    for (app, proto), (count, peak) in sorted(data["bindings"].items()):
+        state = coverage.get(proto + "-bindings", {}).get("status", "untested")
+        if coverage.get("collector", {}).get("status") == "unavailable":
+            state = "unavailable"
+        title = f"{app} {proto.upper()}"
+        latest = f"Last matched {count:,}" if count else "No match reported"
+        if state != "sampled":
+            latest = "Count unavailable"
+        note = f"{latest}   ·   Peak {peak:,}   ·   Sends unknown"
+        cells = (title, "Bound only" if state == "sampled" else state, note)
+        lines = [title + "   /   UDP bindings without a visible peer", note,
+                 "Sampled socket counts can miss short bindings or owners.",
+                 "A binding reveals no destination, bytes or evidence of a send."]
+        if app == "shared ChatGPT host":
+            lines.append("The initiating client is unknown.")
+        yield ("bindings", app, proto), cells, "" if state == "sampled" else "issue", lambda lines=lines: lines
+
+
 def udp_text(app, missing, totals):
     label = "Peer unavailable" if missing else "Socket address may be cached"
     return [f"{app}   /   UDP sockets   ·   {label}",
@@ -784,6 +804,7 @@ class Dashboard:
                 cells = (alert.app, alert.reason, alert.count, stamp(alert.last))
                 yield alert.number, cells, "issue" if alert.important else "", lambda a=alert: alert_text(a, peers, data["udp"])
         else:
+            yield from binding_rows(data)
             for (app, missing), totals in sorted(data["udp"].items()):
                 lines = udp_text(app, missing, totals)
                 state = "No peer" if missing else "Socket only"

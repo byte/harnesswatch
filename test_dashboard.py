@@ -139,6 +139,45 @@ class DesktopTests(unittest.TestCase):
         self.assertEqual((peer.initial_sent, peer.sent, peer.attempted), (None, None, 3))
         self.assertEqual(self.session.snapshot()["unassigned"], {"OpenCode": 2})
 
+    def test_binding_counts_are_separate_from_flows_and_preserve_access_gaps(self):
+        def sample(rows, state="sampled", collector="sampled"):
+            self.session.record(dict(source="sampled", event="STATUS", app="Monitor", udp_bindings=rows,
+                                     coverage={"collector": {"status": collector},
+                                               "udp4-bindings": {"status": state},
+                                               "udp6-bindings": {"status": "sampled"}}))
+            return list(dashboard.binding_rows(self.session.snapshot()))
+
+        self.assertFalse(sample([]))
+        original = sample([["OpenCode", "udp4", 12]])
+        recorded = self.session.snapshot()
+        self.assertIn("Last matched 12", original[0][1][2])
+        denied = sample([], "permission denied")
+        self.assertEqual(denied[0][1][1], "permission denied")
+        self.assertIn("Count unavailable", denied[0][1][2])
+        self.assertIn("Peak 12", denied[0][1][2])
+        self.assertIn("No match reported", sample([])[0][1][2])
+        self.assertIn("Count unavailable", sample([["OpenCode", "udp4", 2]],
+                                                  collector="unavailable")[0][1][2])
+        resumed = sample([["OpenCode", "udp4", 3], ["shared ChatGPT host", "udp6", 5]])
+        self.assertIn("Last matched 3", resumed[0][1][2])
+        self.assertIn("Peak 12", resumed[0][1][2])
+        self.assertIn("initiating client is unknown", " ".join(resumed[1][3]()))
+        self.assertEqual(recorded["bindings"], {("OpenCode", "udp4"): (12, 12)})
+        with self.assertRaises(ValueError):
+            sample([["OpenCode", "udp4", 9], ["CANARY", "udp6", 1]])
+        snap = self.session.snapshot()
+        self.assertEqual(snap["bindings"]["OpenCode", "udp4"], (3, 12))
+        self.assertFalse(snap["peers"] or snap["alerts"] or snap["udp"])
+        self.assertNotIn("CANARY", repr(snap))
+
+    def test_no_udp_counter_display_without_a_measurement(self):
+        self.first(proto="udp4", first_sent=None, first_received=None)
+        self.assertFalse(self.session.snapshot()["udp"])
+        self.send("TRANSFER", protocol="udp4", flow=1, sent_delta=0, received_delta=2)
+        totals = self.session.snapshot()["udp"]["OpenCode", False]
+        self.assertEqual(totals["sent_growth"], 0)
+        self.assertEqual(totals["incomplete_counter_observations"], 1)
+
     def test_udp_coverage_and_inbox_keep_addressless_bytes_separate(self):
         self.first(proto="udp4", first_sent=400, first_received=0)
         self.send("TRANSFER", protocol="udp4", next_flow=2, sent_delta=333, received_delta=0)

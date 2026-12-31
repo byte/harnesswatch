@@ -211,6 +211,7 @@ class Session:
         self.partial_logs = set()
         self.unassigned = Counter()
         self.udp = {}
+        self.bindings = {}
         self.checks = {}
         self.coverage = {}
         self.source = None
@@ -314,6 +315,11 @@ class Session:
     def _apply(self, row, changed, notes, quiet):
         app, kind = row["app"], row["event"]
         if kind == "STATUS":
+            if "udp_bindings" in row:
+                counts = reports.binding_counts(row)
+                for key in self.bindings.keys() | counts.keys():
+                    count = counts.get(key, 0)
+                    self.bindings[key] = count, max(count, self.bindings.get(key, (0, 0))[1])
             if "coverage" in row:
                 self.coverage = row["coverage"]
                 self.source = row["source"]
@@ -332,8 +338,7 @@ class Session:
         # Group by harness and socket visibility, never by observed address.
         # Windows decisions and Linux send attempts have no socket counters.
         missing = kind == "UNKNOWN" or row.get("socket_peer_missing") is True
-        if (kind in ("UNKNOWN", "FIRST", "TRANSFER") and row.get("protocol") in ("udp", "udp4", "udp6")
-                and any(field in row for field in ("first_sent", "first_received", "sent_delta", "received_delta"))):
+        if kind in ("UNKNOWN", "FIRST", "TRANSFER") and row.get("protocol") in ("udp", "udp4", "udp6"):
             bucket = app, missing
             if bucket not in self.udp:
                 self.udp[bucket] = reports.PeerBytes()
@@ -492,4 +497,5 @@ class Session:
                         **self.inbox.snapshot(), peers=[replace(p) for p in self.peers.values()],
                         signals=list(self.signals.values()), notices=list(self.notices),
                         coverage=coverage, checks=self.checks, partial_logs=frozenset(self.partial_logs),
-                        unassigned=dict(self.unassigned), udp={k: v.snapshot() for k, v in self.udp.items()})
+                        unassigned=dict(self.unassigned), bindings=dict(self.bindings),
+                        udp={k: v.snapshot() for k, v in self.udp.items() if k[1] or v.values})

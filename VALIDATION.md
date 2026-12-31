@@ -1,5 +1,11 @@
 # Platform validation
 
+## Sampled UDP bindings in Coverage
+
+On a disconnected Ubuntu 24.04 x86-64 guest (6.8.0-31, loopback only), a disposable OpenCode-named Python process held 128 IPv4 and 128 IPv6 UDP sockets with no remote peer in procfs. Half of each group sent one byte to a loopback receiver. The two receivers confirmed all 128 sends. The other 128 sockets were idle. Default sampling returned no bindings. With local scope enabled the sampled collector, dashboard model and private review peak calculation agreed on 128 per family. After closing only the senders the latest counts fell to 64 each and both peaks remained 128. No peers, byte readings or network alerts were inferred.
+
+`python3 -B -m unittest -q test_dashboard test_portable` passed 50 tests in the guest. On Intel macOS 14.7.8 the same suites plus `test_reports` passed 94 tests. Aqua Tk at 900 × 585 rendered fixture counts of 128 then 64 and a permission denial with the peak preserved. Windows table behavior and the shared-host case have fixture coverage only. Neither Linux desktop rendering nor a native Windows run is established here.
+
 ## UDP measurements without a recipient
 
 On Intel macOS 14.7.8, `python3 -Bu verify_sendto.py` confirmed 138 bytes at two loopback destinations across six IPv4 and IPv6 sockets. Each receiver pair saw A → B → B in sends of 5, 7 and 11 bytes. The two connected sockets showed A → B → B. Unbound IPv4 reported A → A → A. Bound unconnected IPv4 and both unconnected IPv6 cases had no usable address. The two groups of sockets accounted for 69 bytes each. All 12 changes withheld the peer. The comparison adds first readings and growth only because the verifier created the sockets from zero.

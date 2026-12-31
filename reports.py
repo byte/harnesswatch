@@ -569,6 +569,23 @@ def coverage_changes(before, after, early=False):
     return changes
 
 
+def binding_counts(row):
+    """The sampled binding inventory contains no ports, PID or traffic evidence."""
+    entries = row["udp_bindings"]
+    if (row.get("source") != "sampled" or not isinstance(entries, list)
+            or len(entries) > 2 * (len(APPS) + 1)):
+        raise ValueError("invalid report UDP bindings")
+    counts = {}
+    for entry in entries:
+        if (not isinstance(entry, list) or len(entry) != 3
+                or entry[0] not in (*APPS, "shared ChatGPT host") or entry[1] not in ("udp4", "udp6")
+                or type(entry[2]) is not int or not 0 < entry[2] < 2**64
+                or tuple(entry[:2]) in counts):
+            raise ValueError("invalid report UDP binding")
+        counts[entry[0], entry[1]] = entry[2]
+    return counts
+
+
 class CaptureHealth:
     """Bounded summary of coverage evidence, separate from app signals."""
     def __init__(self):
@@ -609,19 +626,7 @@ class CaptureHealth:
                     raise ValueError("invalid report Windows audit coverage")
                 self.block_audit = row["windows_block_audit"]
             if "udp_bindings" in row:
-                entries = row["udp_bindings"]
-                if (row.get("source") != "sampled" or not isinstance(entries, list)
-                        or len(entries) > 2 * (len(APPS) + 1)):
-                    raise ValueError("invalid report UDP bindings")
-                seen = set()
-                for entry in entries:
-                    if (not isinstance(entry, list) or len(entry) != 3
-                            or entry[0] not in (*APPS, "shared ChatGPT host")
-                            or entry[1] not in ("udp4", "udp6") or not measured(entry[2])
-                            or tuple(entry[:2]) in seen):
-                        raise ValueError("invalid report UDP binding")
-                    app, proto, count = entry
-                    seen.add((app, proto))
+                for (app, proto), count in binding_counts(row).items():
                     label = f"{app} {proto} bindings without peer, sends unknown"
                     self.peak[label] = max(count, self.peak.get(label, 0))
             if "tcp_readings" in row or "tcp_observations" in row:
