@@ -353,6 +353,12 @@ Run `python3 -B verify_recovery.py` after preparing the helper. On the test Mac 
 
 A healthy 32-second session recorded 83 flows across all four apps and matched all 14 public TCP peers independently sampled with lsof. Private report, read-only pin and counts export had modes 0600, 0400 and 0600. The next watch reported both workload and evidence coverage changes.
 
+## Source dates and discovery dates
+
+An opted-in live-installation history scan with `--scan --chrome-default --save` completed in 61.9 seconds with one coverage notice. Private review displayed four groups with cache file modification dates, two with Statsig diagnostic timestamps and six discovery groups. Only aggregate counts and date bounds were reported. The temporary report was removed. No browser history or cookies were read. A file modification time does not date a network send.
+
+Regressions cover reversed cache batches, unrelated files, older reports with only a newest timestamp, transcript exclusion, missing and malformed diagnostic timestamps, and rejecting inverted intervals. Neither the source timestamps nor raw field values enter a pin or counts-only export.
+
 ## Private destination review
 
 `python3 -Bu verify_stop.py` compares the actual CLI review against the raw numeric readings of a controlled loopback peer. The receiver confirmed 2 bytes on a held socket (initial 0, growth 2), 1,000 bytes on 1,000 short sockets (initial 999, growth 1) and 2 bytes on a deadline stop (initial 1, growth 1). Every review matched both fields and all burst removals were observed. Callback timing can change this split. The controlled sockets were new, with independent receiver counts. General reports cannot establish an upload size by summing those columns.
@@ -377,7 +383,7 @@ With the new helper, `python3 -Bu verify_display.py --attempts 1000 --with-evide
 - A separate network-only run tracked 354 flows over 604.8 seconds while other loopback tests were active. The command used 84.38 user and 26.20 system CPU seconds and peaked at about 68 MiB RSS as reported by macOS time. This includes startup and compilation. It overlapped the deliberately short process test, and the older helper flagged 49 identity gaps. It was a busy workload, so the proposed idle CPU budget remains unverified.
 - A sampled fallback run recorded 847 socket rows over 16 headers. Across 12 first peers, p50/p95/p99 time from header receipt to notification dispatch was 168/173/173 ms. Header cadence was 996/1179/1179 ms. This omits connections entirely between samples. No sampled completeness claim follows.
 - Pausing a dedicated helper for 6.25 seconds produced a delayed-heartbeat notice and a recovery. The reader continues draining during the grace period and fails if an active source has no heartbeat for 30 seconds.
-- The local regression suite includes 127 tests for the CLI, source failure, process identity, flow state, counters, report permissions, baseline comparisons, cache and WAL evidence, privacy and replay.
+- The local regression suite includes 131 tests for the CLI, source failure, process identity, flow state, counters, report permissions, baseline comparisons, cache and WAL evidence, privacy and replay.
 
 ## Boundaries
 

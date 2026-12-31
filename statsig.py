@@ -28,7 +28,8 @@ def aggregate(path, previous):
         # or print query parameters from the diagnostic database.
         rows = db.execute("""
             WITH signals AS (
-              SELECT ts, CASE
+              SELECT CASE WHEN typeof(ts) IN ('integer','real') AND ts BETWEEN 0 AND 253402300799
+                          THEN ts END AS stamp, CASE
                 WHEN target = :adapter AND feedback_log_body LIKE
                   'sending Statsig event logging request method=POST scheme="https" host="ab.chatgpt.com" path="/v1/rgstr"%'
                   THEN 'Statsig POST ab.chatgpt.com/v1/rgstr'
@@ -43,7 +44,10 @@ def aggregate(path, previous):
               END AS label
               FROM logs WHERE id>:lo AND id<=:hi AND target GLOB 'statsig_client::*'
             )
-            SELECT label, count(*), datetime(max(ts),'unixepoch','localtime')
+            SELECT label, count(*),
+                   strftime('%Y-%m-%dT%H:%M:%SZ',min(stamp),'unixepoch'),
+                   strftime('%Y-%m-%dT%H:%M:%SZ',max(stamp),'unixepoch'),
+                   count(*) - count(stamp)
             FROM signals WHERE label IS NOT NULL GROUP BY label
             """, dict(lo=start, hi=top, adapter=
                      "statsig_client::adapters::event_logging::http_event_logging_adapter"))

@@ -559,7 +559,7 @@ class PixelCache:
             work.append((retry, old, -sig[0], name))
         work.sort()
         found = collections.Counter()
-        latest = {}
+        ranges = {}
         failed = deferred = 0
         deadline = time.monotonic() + 3
         for i, (_, old, _, name) in enumerate(work):
@@ -578,10 +578,11 @@ class PixelCache:
             if result:
                 key = old, result
                 found[key] += 1
-                latest[key] = max(sig[0], latest.get(key, sig[0]))
+                low, high = ranges.get(key, (sig[0], sig[0]))
+                ranges[key] = min(low, sig[0]), max(high, sig[0])
         self.pending = waiting
         self.checked = checked
-        return found, latest, failed, deferred
+        return found, ranges, failed, deferred
 
 
 class Evidence:
@@ -681,7 +682,7 @@ class Evidence:
                 history = source not in self.ready or source in self.gaps
                 def read(directory, name, sig):
                     return self.read_pixel(directory, name, sig, browser)
-                found, latest, failed, deferred = state.scan(
+                found, ranges, failed, deferred = state.scan(
                     directory, history, read, self.live_stop)
             finally:
                 os.close(directory)
@@ -695,13 +696,14 @@ class Evidence:
             self.recover(entries)
         for (historical, result), count in found.items():
             status, n, groups, display, summary = result
-            when = dt.datetime.fromtimestamp(latest[historical, result] / 1e9).astimezone()
+            oldest, newest = (dt.datetime.fromtimestamp(t / 1e9).astimezone().isoformat(timespec="seconds")
+                              for t in ranges[historical, result])
             self.send("HISTORY" if historical else "CACHE", "Claude",
                       f"{label} | s-cdn.anthropic.com | {status} | {count} "
                       f"{'entry' if count == 1 else 'entries'} | {n} fields | {groups}"
-                      f" | newest file {when.isoformat(timespec='seconds')}",
+                      f" | cache file modification times {oldest} through {newest}",
                       evidence="sift", signal=signal, entries=count, fields=n, status=status,
-                      field_summary=summary._asdict(), newest_file=when.isoformat(timespec="seconds"),
+                      field_summary=summary._asdict(), oldest_file=oldest, newest_file=newest,
                       local_title=display)
         if deferred:
             now = time.monotonic()
@@ -783,10 +785,14 @@ class Evidence:
             self.gap(source + " unavailable, busy or unsafe to read. Freshness unknown", source, exc)
             return
         historical = self.recover(source) or prior is None or top < prior
-        for label, count, latest in rows:
+        for label, count, earliest, latest, undated in rows:
+            dates = f"{earliest} through {latest}" if earliest and latest else "unknown"
+            if undated:
+                dates += f" | {undated} undated"
             self.send("HISTORY" if historical else "LOG", "Codex",
-                      f"{label} | {count} records | latest {latest}",
-                      signal=reports.STATSIG[label], entries=count)
+                      f"{label} | {count} records | diagnostic timestamps {dates}",
+                      signal=reports.STATSIG[label], entries=count, undated=undated,
+                      earliest_record=earliest, latest_record=latest)
         self.db_id, self.db_identity = top, identity
 
 

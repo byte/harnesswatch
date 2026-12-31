@@ -161,6 +161,23 @@ class EvidenceTests(unittest.TestCase):
                    ("statsig_client::adapters::event_logging::http_event_logging_adapter",
                     "received Statsig event logging response status=202 SECRET"))
 
+    def test_statsig_bounds_use_only_timestamped_matching_records(self):
+        path, db = self.database()
+        for stamp in (15, 3, "CANARY", None, 2**62):
+            self.insert(db)
+            db.execute("UPDATE logs SET ts=? WHERE id=last_insert_rowid()", (stamp,))
+        db.execute("INSERT INTO logs(ts,target,level,feedback_log_body) VALUES(900,'transcript','DEBUG','SECRET')")
+        db.commit()
+        captured = []
+        self.reader.send = lambda *a, **kw: captured.append((a, kw))
+        self.reader.statsig()
+        self.reader.statsig()
+        (args, event), = captured
+        self.assertEqual((event["entries"], event["undated"]), (5, 3))
+        self.assertEqual(event["earliest_record"], "1970-01-01T00:00:03Z")
+        self.assertEqual(event["latest_record"], "1970-01-01T00:00:15Z")
+        self.assertNotRegex(str(captured), "SECRET|CANARY")
+
     def test_database_schema_and_path_drift_are_not_evidence(self):
         path, db = self.database()
         self.insert(db)

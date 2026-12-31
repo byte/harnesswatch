@@ -78,6 +78,20 @@ class Tests(unittest.TestCase):
         self.assertIsNone(hw.sift(io.BytesIO(pixel()[:-10])))
         self.assertEqual(hw.sift(io.BytesIO(pixel(status=b"403")))[0], "pixel key only")
 
+    def test_cache_reports_modification_range_for_matching_files_only(self):
+        import datetime
+        folder = self.evidence.claude / "Cache/Cache_Data"
+        folder.mkdir(parents=True)
+        for stamp in (5, 25, 40):
+            entry = folder / f"entry{stamp}_0"
+            entry.write_bytes(pixel() if stamp < 40 else b"unrelated")
+            os.utime(entry, (stamp, stamp))
+        self.evidence.pixels()
+        event, = [f for a, f in self.events if a[0] == "HISTORY"]
+        self.assertEqual(event["entries"], 2)
+        self.assertEqual([datetime.datetime.fromisoformat(event[k]).timestamp()
+                          for k in ("oldest_file", "newest_file")], [5, 25])
+
     def test_history_then_new_pixel_is_redacted(self):
         folder = self.evidence.claude / "Cache/Cache_Data"
         folder.mkdir(parents=True)

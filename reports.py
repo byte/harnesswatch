@@ -355,10 +355,51 @@ class Comparison:
         return []
 
 
-def evidence_time(raw):
-    if not isinstance(raw, str):
-        raise ValueError("invalid report evidence time")
-    return dt.datetime.fromisoformat(raw.replace("Z", "+00:00")).isoformat(timespec="seconds")
+class EvidenceTimes:
+    """Keep discovery and retained source timestamps on distinct timelines."""
+    def __init__(self):
+        self.discovery = {}
+        self.retained = {}
+        self.basis = None
+        self.incomplete = False
+
+    def record(self, row, count):
+        seen = row.get("observed", row["time"])
+        if not self.discovery:
+            self.discovery = dict(first=report_time(seen), last=report_time(seen))
+        extend_range(self.discovery, seen)
+        if row["signal"] in SIFT_KEYS:
+            self.basis = "Cache file modification times"
+            low, high = row.get("oldest_file"), row.get("newest_file")
+        elif row["signal"] in STATSIG.values():
+            self.basis = "Diagnostic timestamps"
+            low, high = row.get("earliest_record"), row.get("latest_record")
+            missing = row.get("undated", 0)
+            if type(missing) is not int or not 0 <= missing <= count:
+                raise ValueError("invalid report undated count")
+            self.incomplete |= bool(missing)
+        else:
+            return
+        if low is None or high is None:
+            self.incomplete = True
+        for stamp in (low, high):
+            if stamp is not None:
+                if not self.retained:
+                    self.retained = dict(first=report_time(stamp), last=report_time(stamp))
+                extend_range(self.retained, stamp)
+        if low is not None and high is not None and report_time(low) > report_time(high):
+            raise ValueError("invalid report evidence interval")
+
+    def show(self):
+        def span(times):
+            if not times:
+                return "unavailable"
+            first, last = (times[k].isoformat(timespec="seconds") for k in ("first", "last"))
+            return first if first == last else f"{first} through {last}"
+        print("   Discovered", span(self.discovery))
+        if self.basis:
+            suffix = " | partial dates" if self.incomplete and self.retained else ""
+            print(f"   {self.basis} {span(self.retained)}{suffix}")
 
 
 def signal_summary(row):
@@ -465,7 +506,7 @@ def review(path, pin=None, share=None):
     sift = {signal: set() for signal in SIFT_KEYS}
     incomplete_sift = set()
     summaries = Counter()
-    latest = {}
+    times = {}
     omitted = 0
     enabled = set()
     checks = ()
@@ -509,9 +550,7 @@ def review(path, pin=None, share=None):
                 raise ValueError("invalid report evidence count")
             if len(summaries) < 256 or summary in summaries:
                 summaries[summary] += n
-                stamp = evidence_time(row["time"])
-                file_time = row.get("newest_file") if signal in SIFT_KEYS else None
-                latest[summary] = (stamp, evidence_time(file_time) if file_time is not None else None)
+                times.setdefault(summary, EvidenceTimes()).record(row, n)
             else:
                 omitted += 1
         session, flow = row.get("session"), row.get("flow")
@@ -602,10 +641,8 @@ def review(path, pin=None, share=None):
     if summaries:
         print("Local evidence | no peer attribution | counts are records, not requests")
     for (kind, app, summary), number in sorted(summaries.items()):
-        stamp, newest = latest[kind, app, summary]
         print(" ", kind, app, "|", number, "|", summary)
-        suffix = f" | newest file in that record {newest}" if newest else ""
-        print(f"   Last recorded {stamp}{suffix}")
+        times[kind, app, summary].show()
     if omitted:
         print("GAP | evidence summary limit reached | omitted rows", omitted)
     if peers or unassigned:

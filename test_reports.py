@@ -325,6 +325,33 @@ class ReportTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 reports.signal_summary(dict(row, sift_added=bad))
 
+    def test_discovery_and_file_ranges_survive_reverse_batches_and_legacy(self):
+        a = dict(self.row, event="HISTORY", signal="sift-cache",
+                 oldest_file="2025-06-10T00:00:00Z", newest_file="2025-06-15T00:00:00Z",
+                 observed="2026-01-01T00:00:08Z")
+        b = dict(a, oldest_file="2025-03-01T00:00:00Z", newest_file="2025-04-01T00:00:00Z",
+                 observed="2026-01-01T00:00:04Z")
+        legacy = dict(a, newest_file="2025-05-01T00:00:00Z")
+        del legacy["oldest_file"]
+        self.file.write_text("".join(json.dumps(r) + "\n" for r in [self.row, a, b, legacy]))
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            reports.review(self.file, pin=self.pin)
+        result = out.getvalue()
+        self.assertIn("Discovered 2026-01-01T00:00:04+00:00 through 2026-01-01T00:00:08+00:00", result)
+        self.assertIn("Cache file modification times 2025-03-01T00:00:00+00:00 through "
+                      "2025-06-15T00:00:00+00:00 | partial dates", result)
+        self.assertNotIn("2025-", self.pin.read_text())
+
+    def test_invalid_retained_times_cannot_reach_display_or_pin(self):
+        event = dict(self.row, event="LOG", signal="statsig-accepted", app="Codex",
+                     earliest_record="2026-01-01T00:00:00Z")
+        for bad in ("CANARY", 123, "2025-12-20T00:00:00Z", "2026-01-02T00:00:00"):
+            self.file.write_text(json.dumps(self.row) + "\n" + json.dumps(dict(event, latest_record=bad)))
+            with contextlib.redirect_stdout(io.StringIO()) as out, self.assertRaises(ValueError):
+                reports.review(self.file, pin=self.pin)
+            self.assertNotIn("CANARY", out.getvalue())
+            self.assertFalse(self.pin.exists())
+
     def test_review_distinguishes_signal_time_outcome_and_title_without_values(self):
         summary = dict(categories=["user ID", "GPU"], names=["ui", "fvch"],
                        title_state="sensitive", unmapped=2, empty=1)
