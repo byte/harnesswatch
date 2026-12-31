@@ -12,6 +12,7 @@ import re
 import sqlite3
 import subprocess
 import sys
+import threading
 import time
 from urllib.parse import urlsplit
 
@@ -54,26 +55,18 @@ def classify(exe, replay=False):
         return "Claude"
     if name == "language_server" and "/.gemini/antigravity" in exe:
         return "Antigravity"
-    if replay:
-        # The three pre-existing recordings have names and PIDs only.
-        for prefix, app in (("Claude", "Claude"), ("Codex (Aperitif", "Codex"),
-                            ("ChatGPT", "Codex"), ("Antigravity", "Antigravity"),
-                            ("language_server", "Antigravity")):
-            if name.startswith(prefix):
-                return app
+    if replay and name in REPLAY_NAMES:
+        return REPLAY_NAMES[name]
 
 
-def processes():
-    data = subprocess.check_output(["/bin/ps", "-axo", "pid,ppid,comm"],
-                                   text=True, errors="replace", timeout=5)
-    pids = {}
-    for row in data.splitlines():
-        cols = row.split(None, 2)
-        if len(cols) == 3 and cols[0].isdigit():
-            app = classify(cols[2])
-            if app:
-                pids[int(cols[0])] = app
-    return pids
+# Exact names include truncations observed in legacy nettop recordings.
+REPLAY_NAMES = {
+    "Claude": "Claude", "Claude Helper": "Claude", "Codex": "Codex",
+    "Codex (Aperitif": "Codex", "Codex (Aperitif)": "Codex", "ChatGPT": "Codex",
+    "Antigravity": "Antigravity", "Antigravity Hel": "Antigravity",
+    "Antigravity IDE": "Antigravity", "Antigravity Helper": "Antigravity",
+    "codex-code-mode-host": "Codex", "SkyComputerUseS": "Codex",
+}
 
 
 def remote(addr):
@@ -104,21 +97,33 @@ class Monitor:
         self.sockets = {}
         self.recent = set()
         self.observations = 0
+        self.received = collections.Counter()
+        self.losses = collections.Counter()
 
-    def observe(self, stamp, app, pid, proto, local, peer, rx, tx):
+    def loss(self, reason):
+        self.losses[reason] += 1
+        if self.losses[reason] == 1:
+            self.send("GAP", "Monitor", f"{reason} rows detected, coverage incomplete")
+
+    def result(self):
+        return int(bool(self.losses["malformed"] and not self.observations))
+
+    def observe(self, stamp, app, pid, proto, local, peer, rx, tx, component=None):
         ip, port = peer
         key = app, ip, port
         sock = key, pid, proto, local
         self.observations += 1
         old = self.sockets.get(sock)
-        self.sockets[sock] = tx
+        self.sockets[sock] = rx, tx
         self.recent.add(sock)
         # The first counter includes bytes sent before observation. Preserve
         # it separately, including sockets whose values never change.
-        if old is None or tx < old:
+        if old is None or tx < old[1]:
             self.initial[app] += tx
         else:
-            self.traffic[app] += tx - old
+            self.traffic[app] += tx - old[1]
+        if old and rx >= old[0]:
+            self.received[app] += rx - old[0]
         if key in self.seen:
             return
         self.seen.add(key)
@@ -126,46 +131,84 @@ class Monitor:
             "KNOWN" if key in self.baseline else "NEW")
         hint = HINTS.get((app, ip)) if port == 443 else None
         msg = f"{ip} port {port} {proto} | first sent counter {tx:,} B"
+        if component:
+            msg += f" | {component} (inferred)"
         if hint:
             msg += f" | historical match only: {hint}"
         self.send(status, app, msg, at=stamp, ip=ip, port=port,
-                  protocol=proto, first_sent=tx, first_received=rx)
+                  protocol=proto, component=component, first_sent=tx, first_received=rx)
 
     def summary(self):
+        for reason, n in self.losses.items():
+            self.send("GAP", "Monitor", f"{n:,} {reason} rows, incomplete coverage")
         for app in APPS:
             count = sum(k[0] == app for k in self.seen)
             if count:
                 self.send("TOTAL", app, f"{count} peers | {self.traffic[app]:,} B sent growth"
-                          f" | {self.initial[app]:,} B at first sight or reset")
+                          f" | {self.received[app]:,} B received growth"
+                          f" | {self.initial[app]:,} B sent at first sight or reset")
             else:
                 self.send("GAP", app, "No matched public sockets in sample")
+
+
+def source_time(raw):
+    current = dt.datetime.now()
+    clock = dt.time.fromisoformat(raw)
+    stamp = dt.datetime.combine(current.date(), clock)
+    if stamp - current > dt.timedelta(hours=12):
+        stamp -= dt.timedelta(days=1)
+    return stamp.astimezone()
 
 
 def parse_nettop(stream, monitor, tick):
     columns = {}
     owner = None
-    failures = headers = process_rows = 0
+    headers = process_rows = 0
+    candidate = False
+    label_col = 0
     for row in csv.reader(stream):
         if not row:
             continue
-        label = row[0].strip()
-        if not label and "bytes_out" in row:
+        if "bytes_out" in row and row[0] in ("time", ""):
             columns = {k: i for i, k in enumerate(row)}
-            if "bytes_in" not in columns:
-                raise ValueError("nettop missing byte counters")
+            if "bytes_in" not in columns or "" not in columns:
+                raise ValueError("nettop missing byte counters or process column")
+            label_col = row.index("")
             headers += 1
             stamp = now()
             pids = tick()
             owner = None
+            candidate = False
             continue
+        if not columns or len(row) <= label_col:
+            monitor.loss("malformed")
+            continue
+        label = row[label_col].strip()
         if "<->" not in label:
             owner = None
-            pid = label.rpartition(".")[2]
-            if columns and pid.isdigit():
-                process_rows += 1
+            candidate = False
+            name, _, pid = label.rpartition(".")
+            if not pid.isascii() or not pid.isdigit():
+                monitor.loss("malformed")
+                continue
+            process_rows += 1
+            if isinstance(pids, dict):
                 owner = pids.get(int(pid))
+            else:
+                try:
+                    sample = source_time(row[0])
+                except ValueError:
+                    monitor.loss("malformed")
+                    continue
+                stamp = sample.isoformat()
+                owner = pids.lookup(int(pid), sample.timestamp())
+            candidate = classify(name, replay=True) or name == "language_server"
             continue
-        if not owner or "*" in label:
+        if "*" in label:
+            continue
+        if not owner:
+            if candidate:
+                monitor.loss("unresolved")
             continue
         try:
             proto, conn = label.split(None, 1)
@@ -174,14 +217,17 @@ def parse_nettop(stream, monitor, tick):
                 continue
             peer = remote(dest)
             if peer:
-                rx, tx = (int(row[columns[k]] or 0) for k in ("bytes_in", "bytes_out"))
-                monitor.observe(stamp, owner, pid, proto, local, peer, rx, tx)
+                rx, tx = (int(row[columns[k]]) for k in ("bytes_in", "bytes_out"))
+                if min(rx, tx) < 0:
+                    raise ValueError
+                app = getattr(owner, "app", owner)
+                token = (pid, getattr(owner, "start", None))
+                monitor.observe(stamp, app, token, proto, local, peer, rx, tx,
+                                getattr(owner, "component", None))
         except (ValueError, IndexError):
-            failures += 1
+            monitor.loss("malformed")
     if not headers or not process_rows:
-        raise ValueError("no nettop process rows; check permissions or output format")
-    if failures:
-        monitor.send("GAP", "Monitor", f"{failures} socket rows could not be parsed")
+        raise ValueError("no nettop process rows, check permissions or format")
 
 
 def replay(paths, monitor):
@@ -191,9 +237,15 @@ def replay(paths, monitor):
             for n, line in enumerate(src, 1):
                 try:
                     stamp, proc, proto, local, ip, port, rx, tx = json.loads(line)
+                    if stamp.endswith("Z"):
+                        stamp = stamp[:-1] + "+00:00"
                     stamp = dt.datetime.fromisoformat(stamp).isoformat()
                     name, _, pid = proc.rpartition(".")
+                    if not pid.isdigit():
+                        raise ValueError
                     app = classify(name, replay=True)
+                    if not app and name == "language_server":
+                        monitor.loss("unresolved")
                     if not app or proto not in ("tcp4", "tcp6", "udp4", "udp6"):
                         continue
                     peer = remote(f"[{ip}]:{port}")
@@ -504,53 +556,79 @@ class Evidence:
 
 
 def live(monitor, evidence, seconds):
-    cmd = ["/usr/bin/nettop", "-n", "-L", str(seconds), "-s", "1",
-           "-J", "bytes_in,bytes_out,state"]
-    last_poll = time.monotonic()
-    active = None
-    last_status = last_poll
-    start = last_poll
+    from macos import Lifetimes, feed
+    start = last_header = last_status = time.monotonic()
+    stop = threading.Event()
+    stale = False
+    headers = 0
+    index = Lifetimes(classify, monitor.send)
+    worker = threading.Thread(target=index.run, args=(stop,), daemon=True)
+    scanner = None
+
+    def scan():
+        monitor.send("STATUS", "Monitor", "Reading local history alongside live traffic")
+        while not stop.is_set():
+            try:
+                evidence.poll()
+            except Exception as exc:
+                monitor.send("GAP", "Monitor", f"Evidence scan failed ({type(exc).__name__})")
+            if stop.wait(10):
+                return
+
+    def heartbeat():
+        nonlocal stale
+        delay = time.monotonic() - last_header
+        if delay >= 3 and not stale:
+            monitor.send("GAP", "Monitor", "No nettop sample for three seconds")
+            stale = True
+        if delay >= 10:
+            raise ValueError("nettop stalled")
+        if not worker.is_alive():
+            raise ValueError("process collector stopped")
 
     def tick():
-        nonlocal active, last_poll, last_status
-        pids = processes()
-        apps = sorted(set(pids.values()))
-        # Bound per-socket bookkeeping in long sessions. A socket that leaves
-        # the table for a full minute returns with a new initial counter.
-        if time.monotonic() - last_status >= 60:
+        nonlocal last_header, last_status, stale, headers, scanner
+        last_header = time.monotonic()
+        headers += 1
+        if stale:
+            monitor.send("RECOVER", "Monitor", "Socket sampling resumed")
+            stale = False
+        if headers == 1:
+            monitor.send("STATUS", "Monitor", "LIVE sampled public sockets (~1s). "
+                         "Short flows may be missed. TLS fields hidden. Ctrl+C stops.")
+            if evidence:
+                scanner = threading.Thread(target=scan, daemon=True)
+                scanner.start()
+        if last_header - last_status >= 60:
             for sock in monitor.sockets.keys() - monitor.recent:
                 del monitor.sockets[sock]
             monitor.recent.clear()
             monitor.send("STATUS", "Monitor", f"{monitor.observations:,} observations"
                          f" | {len(monitor.seen)} distinct app/IP/port combinations")
-            last_status = time.monotonic()
-        if apps != active:
-            monitor.send("STATUS", "Monitor", "Matched processes: " + (", ".join(apps) or "none"))
-            active = apps
-        if evidence and time.monotonic() - last_poll >= 10:
-            evidence.poll()
-            last_poll = time.monotonic()
-        return pids
+            last_status = last_header
+        index.settle()
+        return index
 
-    with subprocess.Popen(cmd, stdout=subprocess.PIPE, text=True, errors="replace") as proc:
-        try:
-            parse_nettop(proc.stdout, monitor, tick)
-            if proc.wait() or not seconds:
-                raise ValueError("nettop stopped unexpectedly")
-        except KeyboardInterrupt:
-            pass
-        finally:
-            if proc.poll() is None:
-                proc.terminate()
-                try:
-                    proc.wait(timeout=2)
-                except subprocess.TimeoutExpired:
-                    proc.kill()
-                    proc.wait()
-    if evidence:
-        evidence.poll()
-    monitor.send("STATUS", "Monitor", f"{monitor.observations:,} socket observations in "
-                 f"{time.monotonic()-start:.1f}s")
+    worker.start()
+    stream = feed(seconds, heartbeat)
+    try:
+        parse_nettop(stream, monitor, tick)
+        if headers < seconds:
+            raise ValueError("nettop exited before all samples arrived")
+    except KeyboardInterrupt:
+        pass
+    finally:
+        stop.set()
+        stream.close()
+        worker.join(timeout=1)
+        if scanner:
+            scanner.join(timeout=1)
+            if scanner.is_alive():
+                monitor.send("GAP", "Monitor", "Evidence scan incomplete at stop")
+        monitor.send("STATUS", "Monitor", f"{monitor.observations:,} socket observations in "
+                     f"{time.monotonic()-start:.1f}s")
+    if not headers or not index.frames or index.failed:
+        raise ValueError("incomplete live coverage, check process and nettop access")
 
 
 def baseline(path):
@@ -585,7 +663,13 @@ def main():
     os.umask(0o077)
     out = None
 
+    output_lock = threading.RLock()
+
     def emit(kind, app, detail, at=None, **extra):
+        with output_lock:
+            write(kind, app, detail, at, **extra)
+
+    def write(kind, app, detail, at, **extra):
         at = at or now()
         print(f"{at}  {kind:<8} {app:<12}  {detail}", flush=True)
         if out:
@@ -598,25 +682,35 @@ def main():
             out = args.save.open("x")
         monitor = Monitor(emit, ref)
         if args.replay:
+            emit("STATUS", "Monitor", "OFFLINE replay, name-only candidates")
             replay(args.replay, monitor)
             emit("STATUS", "Monitor", f"Replayed {monitor.observations:,} observations")
         else:
             evidence = None if args.network_only else Evidence(Path.home(), emit)
-            if evidence:
+            if args.scan:
                 emit("STATUS", "Monitor", "Reading historical evidence locally")
                 evidence.poll()
-            if args.scan:
                 emit("STATUS", "Monitor", "Scan complete. Missing evidence cannot exclude activity.")
                 return 0
-            emit("STATUS", "Monitor", "Watching public sockets. Ctrl+C stops. TLS bodies are hidden.")
-            live(monitor, evidence, args.seconds)
+            emit("STATUS", "Monitor", "Starting live collector")
+            try:
+                live(monitor, evidence, args.seconds)
+            finally:
+                monitor.summary()
+            return monitor.result()
         monitor.summary()
-        return 0
+        return monitor.result()
     except KeyboardInterrupt:
         return 130
     except (OSError, subprocess.SubprocessError, ValueError, TypeError, KeyError, csv.Error) as exc:
-        print(f"Monitor stopped ({type(exc).__name__}). Check access, input format and output path."
-              " Live mode needs macOS ps and nettop. Use a new filename for --save.", file=sys.stderr)
+        reason = type(exc).__name__
+        if type(exc) is ValueError and str(exc).startswith((
+                "invalid recording row ", "empty baseline", "nettop ", "no nettop ",
+                "process collector", "incomplete live", "oversized nettop")):
+            reason = str(exc)
+        elif isinstance(exc, FileExistsError):
+            reason = "report already exists, choose a new --save filename"
+        print(f"Monitor stopped ({reason}). Check access and input format.", file=sys.stderr)
         return 1
     finally:
         if out:

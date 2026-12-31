@@ -4,7 +4,7 @@ HarnessWatch shows public network connections from Claude, Codex and ChatGPT, Am
 
 ## Quick start
 
-Use macOS with Python 3.9+ and the built-in `nettop` and `ps` tools. Run as the same Mac user as the apps. No third-party Python packages, proxy, certificates or administrator privileges are required.
+Use macOS with Python 3.9+, `nettop` and the system `libproc` library. Run as the same Mac user as the apps. No third-party Python packages, proxy, certificates or administrator privileges are required.
 
 ```sh
 git clone https://github.com/byte/harnesswatch.git
@@ -12,7 +12,7 @@ cd harnesswatch
 ./harnesswatch.py
 ```
 
-Wait for “Watching public sockets” before launching the app you want to observe. The initial local evidence scan can take several seconds. Press **Control-C** to stop and see totals. A sandbox that restricts process visibility can prevent live monitoring.
+Wait for “LIVE sampled” before launching the app you want to observe. The initial local evidence scan runs separately. Press **Control-C** to stop and see totals. A sandbox that restricts process visibility can prevent live monitoring.
 
 On the first run, destinations appear as **PEER**. To spot changes, save a sample while your apps are active, then use that file as the baseline for the next run.
 
@@ -48,7 +48,7 @@ The IP hints are historical DNS matches and may be stale. The script does no act
 ./harnesswatch.py --network-only --seconds 60
 
 # Run the offline test suite.
-python3 -B -m unittest -v test_harnesswatch
+python3 -B -m unittest -v
 ```
 
 Saved event reports contain times, app labels, remote addresses, ports, counters and evidence summaries. They omit raw URLs, query values, account identifiers, prompts, full process arguments and raw log lines. Treat them as private. They are created with owner-only access and cannot overwrite a previous report. The baseline never updates itself.
@@ -61,6 +61,8 @@ For offline replay, use `./harnesswatch.py --replay recording.jsonl` with an exi
 - **Codex** checks the local logs_2.sqlite Statsig adapter for event POSTs, response statuses and network errors. The database is opened read-only without creating SQLite sidecars. Records still in the write-ahead log may be delayed or missed. HTTP status counts describe log records and may include duplicates.
 - **Amp** checks the current CLI log for telemetry send failures. It cannot read live encrypted fingerprint headers. A connection to Amp proves neither fingerprinting nor its absence.
 - **Antigravity** checks the desktop language server log for Clearcut response statuses. It cannot infer the contents or account settings from network traffic.
-- **All four** use numeric nettop samples about once per second, cross-referenced with process IDs and executable paths. Public remote sockets only. App bundle helpers and named CLI executables are included. Generic interpreters, proxies, subprocesses, other browsers, private network services and short connections can escape attribution. A process with the same executable name could be misidentified. Process metadata for unrelated programs is filtered in memory. TCP/UDP counters alone do not prove who initiated a connection.
+- **All four** use numeric nettop samples about once per second. The monitor associates timestamped process rows with recent kernel executable paths and process start times. Bundle and CLI matches remain inferences. A CLI basename can collide and the ChatGPT host can serve multiple features. No code-signing identity is verified. Hostnames, ownership and payloads are unknown from sockets alone.
+- **Coverage** includes public sockets. Polling can miss short connections, generic helpers, proxies and other processes. Visible candidate rows with ambiguous timing or missing paths are counted as unresolved. Sampling cannot establish who initiated a connection. GAP messages report malformed rows, missed samples and unavailable sources. Fatal errors preserve partial totals. A fully malformed socket stream exits unsuccessfully.
+- **Replay** marks exact name-only matches as candidates. Legacy bare language_server rows are unresolved without supporting path evidence. Replay is offline and never starts the live collector.
 - **Totals** separate increases observed after a socket appeared from the initial sent counters. Initial values may predate observation or repeat across replay windows. Do not add these categories to estimate an exact upload. Ports, IPs and byte counts cannot reveal TLS payloads.
 - **Limits** include log rotation, format changes, incomplete cache retention, process churn and polling gaps. Only current logs are monitored, with an 8 MiB per-read cap. The watcher issues terminal messages only. It does not block connections, start at login or run when closed.

@@ -1,0 +1,93 @@
+import contextlib
+import io
+import json
+from pathlib import Path
+import sys
+import tempfile
+import threading
+import unittest
+from unittest.mock import patch
+
+import harnesswatch as hw
+import macos
+
+
+class CollectorTests(unittest.TestCase):
+    def setUp(self):
+        self.events = []
+        self.m = hw.Monitor(lambda *args, **kw: self.events.append(args))
+        self.header = ",bytes_in,bytes_out,"
+        self.good = "tcp4 10.0.0.1:12<->1.1.1.1:443,25,42,"
+
+    def test_interrupt_after_broken_stream(self):
+        def broken():
+            yield self.header
+            yield "Claude.99"
+            for _ in range(50):
+                yield self.good.replace("25", "bad")
+            self.assertIn("malformed", str(self.events))
+            raise KeyboardInterrupt
+        with self.assertRaises(KeyboardInterrupt):
+            hw.parse_nettop(broken(), self.m, lambda: {99: "Claude"})
+        self.assertEqual(self.m.losses["malformed"], 50)
+        self.assertEqual(self.m.result(), 1)
+
+    def test_replay_and_csv(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "baseline.csv"
+            path.write_text("app,remote_ip,port\nCodex,1.1.1.1,443\n")
+            self.m.baseline = hw.baseline(path)
+            rows = ["language_server.8", "ClaudeNotes.9", "Codex.42"]
+            path.write_text("".join(json.dumps(["2026-01-01T01:00:00Z", x,
+                            "tcp4", 9, "1.1.1.1", 443, 1, 2]) + "\n" for x in rows))
+            hw.replay([path], self.m)
+            self.assertEqual(self.m.observations, 1)
+            self.assertEqual(self.m.losses["unresolved"], 1)
+            self.assertEqual(self.events[-1][:2], ("KNOWN", "Codex"))
+
+    def test_delayed_owner_and_pid_reuse(self):
+        index = macos.Lifetimes(hw.classify, self.m.send)
+        old = macos.Owner("Claude", 1, "bundle component")
+        new = macos.Owner("Amp", 7, "CLI candidate")
+        index.frames.extend([(4, {99: old}), (6, {}), (8, {99: new})])
+        self.assertEqual(index.lookup(99, 3), old)
+        self.assertIsNone(index.lookup(99, 5))
+        self.assertIsNone(index.lookup(99, 6.5))
+        self.assertEqual(index.lookup(99, 7.5), new)
+        self.assertIsNone(index.lookup(99, 9))
+
+    def test_snapshot_retry(self):
+        index = macos.Lifetimes(hw.classify, self.m.send)
+        stop = threading.Event()
+        with patch("macos.processes", side_effect=[OSError(), {}]), patch.object(
+                stop, "wait", side_effect=[False, True]) as wait:
+            stop.is_set = lambda: wait.call_count >= 2
+            index.run(stop)
+        self.assertEqual([e[0] for e in self.events][:2], ["GAP", "RECOVER"])
+
+    def test_kernel_path_over_label(self):
+        # The kernel identifies Amp, despite a conflicting process display name.
+        index = macos.Lifetimes(hw.classify, self.m.send)
+        index.frames.append((float("inf"), {99: macos.Owner("Amp", 1, "CLI candidate")}))
+        rows = ["time,,bytes_in,bytes_out,", "12:00:01,Claude.99,0,0,",
+                "12:00:01," + self.good, "12:00:01,Claude.42,0,0,",
+                "12:00:01," + self.good]
+        hw.parse_nettop(rows, self.m, lambda: index)
+        self.assertEqual(self.events[0][:2], ("PEER", "Amp"))
+        self.assertEqual(self.m.losses["unresolved"], 1)
+
+    def test_failed_collector_preserves_totals(self):
+        def failed(*args):
+            yield "time,,bytes_in,bytes_out,"
+            yield "12:34:00,Claude.99,0,0,"
+            yield "12:34:00," + self.good
+            raise ValueError("nettop stopped unexpectedly")
+        output = io.StringIO()
+        with patch.object(sys, "argv", ["hw", "--network-only"]), \
+                patch("macos.feed", failed), patch("macos.processes", return_value={}), \
+                patch.object(macos.Lifetimes, "settle"), \
+                patch.object(macos.Lifetimes, "lookup", return_value="Claude"), \
+                contextlib.redirect_stdout(output), contextlib.redirect_stderr(output):
+            self.assertEqual(hw.main(), 1)
+        self.assertIn("TOTAL", output.getvalue())
+        self.assertIn("nettop stopped unexpectedly", output.getvalue())
