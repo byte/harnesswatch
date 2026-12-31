@@ -46,6 +46,38 @@ class EventTests(unittest.TestCase):
         self.assertNotIn("ATTEMPT", self.kinds())
         self.assertEqual(self.kinds().count("FIRST"), 1)
 
+    def test_udp_counts_one_socket_across_peer_and_idle_changes(self):
+        for port, tx in [(443, 5), (444, 12), (443, 23)]:
+            self.f.accept(row(proto="UDP", port=port, tx=tx))
+        self.assertEqual(self.m.initial["Amp"], 5)
+        self.assertEqual(self.m.traffic["Amp"], 18)
+        self.assertNotIn("ATTEMPT", self.kinds())
+        growth = [r for k, r in self.events if k == "TRANSFER"]
+        self.assertEqual([r["sent_delta"] for r in growth], [7, 11])
+        self.assertTrue(all("ip" not in r and "flow" not in r for r in growth))
+        self.assertEqual(growth[1]["prior_flow"], growth[0]["next_flow"])
+        self.f.accept(dict(kind="pulse", at=71, dropped=0))
+        self.f.accept(row(proto="UDP", at=72, tx=26))
+        self.assertEqual(self.m.initial["Amp"], 5)
+        self.assertEqual(self.m.traffic["Amp"], 21)
+        self.f.accept(dict(kind="end", at=73, id=1))
+        self.assertFalse(self.f.udp_previous)
+
+    def test_udp_does_not_bridge_filtered_or_missing_destinations(self):
+        self.f.accept(row(proto="UDP", tx=2))
+        for hidden in (dict(ip="127.0.0.1"), dict(port=0)):
+            self.f.accept(dict(row(proto="UDP", tx=100), **hidden))
+            self.f.accept(row(proto="UDP", tx=200))
+            k, event = self.events[-1]
+            self.assertEqual(k, "TRANSFER")
+            self.assertTrue(event["discontinuity"])
+            self.assertIsNone(event["sent_delta"])
+            self.assertNotIn("ip", event)
+        self.assertEqual(self.m.initial["Amp"], 2)
+        self.assertEqual(self.m.traffic["Amp"], 0)
+        self.f.reset("test")
+        self.assertFalse(self.f.udp_previous)
+
     def test_unresolved_udp_loss_and_idle_expiration(self):
         self.f.accept(row(port=0, proto="UDP", state=""))
         self.assertIn("UNKNOWN", self.kinds())

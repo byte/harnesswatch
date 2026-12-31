@@ -114,17 +114,18 @@ class Monitor:
     def result(self):
         return int(bool(self.losses["malformed"] and not self.observations))
 
-    def observe(self, stamp, app, pid, proto, local, peer, rx, tx, component=None):
+    def observe(self, stamp, app, pid, proto, local, peer, rx, tx, component=None,
+                prior_socket=None):
         ip, port = peer
         key = app, ip, port
         sock = key, pid, proto, local
         self.observations += 1
-        old = self.sockets.get(sock)
+        old = self.sockets.get(sock, prior_socket)
         self.sockets[sock] = rx, tx
         self.recent.add(sock)
         # The first counter includes bytes sent before observation. Preserve
         # it separately, including sockets whose values never change.
-        if tx is not None:
+        if tx is not None and not (prior_socket and prior_socket[1] is None):
             if old is None or old[1] is None or tx < old[1]:
                 self.initial[app] += tx
             else:
@@ -138,13 +139,15 @@ class Monitor:
             "KNOWN" if key in self.baseline else "NEW")
         hint = HINTS.get((app, ip)) if port == 443 else None
         value = "unknown" if tx is None else f"{tx:,} B"
-        msg = f"{ip} port {port} {proto} | first sent counter {value}"
+        counter = "continued socket sent counter" if prior_socket else "first sent counter"
+        msg = f"{ip} port {port} {proto} | {counter} {value}"
         if component:
             msg += f" | {component} (inferred)"
         if hint:
             msg += f" | historical match only: {hint}"
         self.send(status, app, msg, at=stamp, ip=ip, port=port,
-                  protocol=proto, component=component, first_sent=tx, first_received=rx)
+                  protocol=proto, component=component, first_sent=tx, first_received=rx,
+                  counter_continuation=prior_socket is not None)
 
     def summary(self):
         for reason, n in self.losses.items():

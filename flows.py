@@ -15,6 +15,9 @@ class Flows:
         self.monitor = monitor
         self.include_local = include_local
         self.active = {}
+        # A UDP source can outlive a peer or idle timeout. Remember only the
+        # last socket counters and flow token, never a filtered destination.
+        self.udp_previous = {}
         self.inventory = {}
         self.processes = OrderedDict()
         self.serial = 0
@@ -35,6 +38,7 @@ class Flows:
         self.monitor.send("GAP", "Monitor", reason + ", starting a new coverage interval",
                           interval=self.interval, interrupted=len(self.active))
         self.active.clear()
+        self.udp_previous.clear()
         self.inventory.clear()
         self.processes.clear()
         self.tokens.clear()
@@ -178,6 +182,8 @@ class Flows:
                     self.close(source, at, "UDP idle 60s (estimated)")
             return
         source = e["id"]
+        if kind in ("end", "owner_changed"):
+            self.udp_previous.pop(source, None)
         if kind == "owner_changed":
             name = e["process"]
             previous = self.processes.get(name)
@@ -210,6 +216,7 @@ class Flows:
         owner = e["owner"]
         app = owner["app"]
         if not e["port"] or not e["ip"]:
+            self.udp_previous[source] = (None, None, None)
             if source in self.active and self.active[source]["peer"] is not None:
                 self.close(source, at, "peer no longer visible")
             proto = "udp"
@@ -250,6 +257,8 @@ class Flows:
             self.close(source, at, "peer changed")
             current = None
         if addr.is_multicast or addr.is_unspecified or (not self.include_local and not addr.is_global):
+            if e["proto"] == "UDP":
+                self.udp_previous[source] = (None, None, None)
             return
         if current is None:
             self.serial += 1
@@ -264,8 +273,13 @@ class Flows:
         current["last"] = e["at"]
         old = self.monitor.sockets.get(current["counter"])
         rx, tx = e["rx"], e["tx"]
+        prior = None
+        if current["udp"]:
+            if old is None:
+                prior = self.udp_previous.get(source)
+            self.udp_previous[source] = token, rx, tx
         self.monitor.observe(at, app, owner["process"], proto, token, peer, rx, tx,
-                             owner["component"])
+                             owner["component"], prior[1:] if prior else None)
         fields = dict(at=at, flow=token, protocol=proto, ip=peer[0], port=peer[1],
                       time_basis="native callback", transport_state=e["state"] or None,
                       source_sequence=e["seq"], interval=self.interval, initial_inventory=bool(e["initial"]),
@@ -281,13 +295,33 @@ class Flows:
                     self.monitor.send("GAP", "Monitor",
                                       "Peer first seen over 500 ms after socket creation. "
                                       "Delayed callbacks or socket reuse possible.")
+            if prior:
+                fields.update(counter_continuation=True, counter_scope="socket")
+                label += " | continued UDP socket, counters span peer intervals"
             self.monitor.send("FIRST", app, label + " | " + subject["component"] +
                               (" | startup inventory" if e["initial"] else ""),
                               **fields, subject=subject, first_received=rx, first_sent=tx)
-        for event, supported in (
+        if prior:
+            previous, before_rx, before_tx = prior
+            dr, ds = delta(rx, before_rx), delta(tx, before_tx)
+            if (rx, tx) != (before_rx, before_tx) or previous is None:
+                # A callback may cover multiple datagrams on either side of
+                # the transition. Keep this delta off both peer records.
+                self.monitor.send("TRANSFER", app, f"{proto} socket across peer intervals | "
+                                  f"sent {ds} received {dr} B growth | peer unavailable",
+                                  at=at, protocol=proto, interval=self.interval,
+                                  prior_flow=previous, next_flow=token, source_sequence=e["seq"],
+                                  counter_scope="socket", destination_known=False,
+                                  sent_delta=ds, received_delta=dr,
+                                  discontinuity=dr is None or ds is None)
+        if current["udp"]:
+            states = ()
+        else:
+            states = (
                 ("ATTEMPT", e["state"] == "SynSent" or e["attempts"]),
                 ("CONNECTED", e["state"] == "Established" or e["established"]),
-                ("CLOSED", e["state"] == "Closed")):
+                ("CLOSED", e["state"] == "Closed"))
+        for event, supported in states:
             if supported and event not in current["states"]:
                 current["states"].add(event)
                 if e["initial"]:
