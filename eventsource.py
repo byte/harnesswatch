@@ -1,6 +1,8 @@
 """Build and supervise a one-session, unprivileged macOS socket event source."""
 from contextlib import contextmanager
+import hashlib
 import json
+import stat
 import os
 from pathlib import Path
 import select
@@ -14,22 +16,71 @@ class Unavailable(RuntimeError):
     pass
 
 
+def artifact():
+    source = Path(__file__).resolve().with_name("native.m")
+    identity = hashlib.sha256(source.read_bytes() + os.uname().machine.encode()).hexdigest()[:24]
+    return source.parent / ".build" / ("events-" + identity)
+
+
+def usable(binary):
+    try:
+        folder = binary.parent.lstat()
+        info = binary.lstat()
+    except FileNotFoundError:
+        return False
+    return (stat.S_ISDIR(folder.st_mode) and stat.S_ISREG(info.st_mode)
+            and folder.st_uid == info.st_uid == os.getuid()
+            and not (folder.st_mode & 0o077 or info.st_mode & 0o077)
+            and bool(info.st_mode & stat.S_IXUSR))
+
+
+def build(binary):
+    try:
+        subprocess.run(["/usr/bin/xcode-select", "-p"], capture_output=True,
+                       check=True, timeout=5)
+        subprocess.run(["/usr/bin/clang", "-fobjc-arc", "-framework", "Foundation",
+                        str(Path(__file__).resolve().with_name("native.m")), "-o", str(binary)],
+                       capture_output=True, check=True, timeout=60)
+        binary.chmod(0o500)
+    except subprocess.TimeoutExpired as exc:
+        raise Unavailable("native build timed out, retry --prepare when load falls") from exc
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise Unavailable("native build failed, check Apple command line tools") from exc
+
+
+def prepare():
+    if sys.platform != "darwin":
+        raise Unavailable("macOS event provider unavailable")
+    binary = artifact()
+    if usable(binary):
+        return
+    binary.parent.mkdir(mode=0o700, exist_ok=True)
+    info = binary.parent.lstat()
+    if (not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid()
+            or info.st_mode & 0o077):
+        raise Unavailable("use a private, owner-only .build directory")
+    with tempfile.TemporaryDirectory(dir=binary.parent) as tmp:
+        built = Path(tmp) / "events"
+        build(built)
+        os.link(built, binary)
+    if not usable(binary):
+        raise Unavailable("prepared helper failed permission checks")
+
+
 @contextmanager
 def helper(test=False):
     if sys.platform != "darwin":
         raise Unavailable("macOS event provider unavailable")
     with tempfile.TemporaryDirectory(prefix="harnesswatch-") as tmp:
-        binary = str(Path(tmp) / "events")
+        binary = artifact()
+        if not usable(binary):
+            binary = Path(tmp) / "events"
+            build(binary)
         try:
-            subprocess.run(["/usr/bin/xcode-select", "-p"], capture_output=True,
-                           check=True, timeout=3)
-            subprocess.run(["/usr/bin/clang", "-fobjc-arc", "-framework", "Foundation",
-                            str(Path(__file__).with_name("native.m")), "-o", binary],
-                           capture_output=True, check=True, timeout=25)
             args = [binary] + (["--loopback-test"] if test else [])
             proc = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
-        except (OSError, subprocess.SubprocessError) as exc:
-            raise Unavailable("native build failed, check Apple command line tools") from exc
+        except OSError as exc:
+            raise Unavailable("could not execute the native helper") from exc
         try:
             yield proc
         finally:

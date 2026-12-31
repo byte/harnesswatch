@@ -16,6 +16,19 @@ class Flows:
         self.tokens = {}
         self.next_process = 0
         self.dropped = 0
+        self.interval = 1
+
+    def reset(self, reason):
+        # Do not bridge counters or parent associations across missing data.
+        self.interval += 1
+        self.monitor.send("GAP", "Monitor", reason + ", starting a new coverage interval",
+                          interval=self.interval, interrupted=len(self.active))
+        self.active.clear()
+        self.inventory.clear()
+        self.processes.clear()
+        self.tokens.clear()
+        self.monitor.sockets.clear()
+        self.monitor.recent.clear()
 
     def close(self, source, at, reason):
         item = self.active.pop(source, None)
@@ -31,7 +44,7 @@ class Flows:
         # Kernel unique IDs are transient join keys, never stored in a report.
         name = owner["process"]
         prior = self.processes.get(name)
-        if prior and prior[2] != owner["image"]:
+        if prior and prior[2:] != (owner["image"], owner.get("birth")):
             # exec can preserve a process identifier but replace the image.
             del self.processes[name]
         if name not in self.processes:
@@ -40,15 +53,17 @@ class Flows:
                 self.tokens.pop(stale, None)
             self.next_process += 1
             self.tokens[name] = self.next_process
-            self.processes[name] = (owner["app"], owner["parent"], owner["image"])
+            self.processes[name] = (owner["app"], owner["parent"], owner["image"],
+                                    owner.get("birth"))
         self.processes.move_to_end(name)
         chain = []
         parent = owner["parent"]
         while parent in self.processes and len(chain) < 12:
-            app, parent, _ = self.processes[parent]
+            app, parent, _, _ = self.processes[parent]
             chain.append(app)
         return dict(component=owner["component"], version=owner["version"],
                     process=self.tokens[name], parent=self.tokens.get(owner["parent"]),
+                    user_scope="current user", lifetime="kernel unique ID and executable image",
                     role="shared" if owner["component"] == "shared-host" else "socket-owner",
                     image=owner["image"], confidence="inferred", method="kernel-path",
                     parents=chain, root=chain[-1] if chain else None)
@@ -71,6 +86,8 @@ class Flows:
         kind = e["kind"]
         if kind == "gap":
             self.monitor.loss(e["reason"], e.get("count", 1))
+            if e["reason"] == "sequence":
+                self.reset("missing native events")
             return
         at = datetime.fromtimestamp(e["at"]).astimezone().isoformat(timespec="milliseconds")
         if kind == "pulse":
@@ -137,7 +154,8 @@ class Flows:
         self.monitor.observe(at, app, owner["process"], proto, token, peer, rx, tx,
                              owner["component"])
         fields = dict(at=at, flow=token, protocol=proto, ip=peer[0], port=peer[1],
-                      source_sequence=e["seq"], initial_inventory=bool(e["initial"]),
+                      time_basis="native callback", transport_state=e["state"] or None,
+                      source_sequence=e["seq"], interval=self.interval, initial_inventory=bool(e["initial"]),
                       direction="outbound" if e["state"] == "SynSent" or e["attempts"] else None)
         label = f"flow {token} | {proto} {peer[0]} port {peer[1]}"
         if old is None:

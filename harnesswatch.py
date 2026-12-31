@@ -771,7 +771,9 @@ def main():
                    help="prefer native events, require events, or explicitly sample")
     p.add_argument("--include-local", action="store_true", help="include local and LAN flows (events only)")
     p.add_argument("--verbose", action="store_true", help="print transfer updates and closures")
-    p.add_argument("--capabilities", action="store_true", help="probe event support and print coverage")
+    mode.add_argument("--prepare", action="store_true",
+                      help="build the native event helper once in a private .build directory")
+    mode.add_argument("--capabilities", action="store_true", help="probe event support and print coverage")
     mode.add_argument("--review", type=Path, help="inspect a saved report offline")
     export = p.add_mutually_exclusive_group()
     export.add_argument("--pin", type=Path, help="pin a reviewed live report as a read-only baseline")
@@ -787,6 +789,16 @@ def main():
         p.error("review is offline and accepts only --pin or --share")
     if args.include_local and (args.scan or args.replay or args.backend == "sampled"):
         p.error("--include-local requires live events")
+    if args.prepare:
+        from eventsource import prepare
+        try:
+            prepare()
+        except (engine.Unavailable, OSError) as exc:
+            reason = str(exc) if isinstance(exc, engine.Unavailable) else type(exc).__name__
+            print(f"Preparation failed ({reason})", file=sys.stderr)
+            return 1
+        print("Private event helper prepared for the current source and architecture.")
+        return 0
     if args.capabilities:
         return engine.probe(args.backend)
     if (args.fields or args.reveal_titles) and (args.network_only or args.replay):
@@ -813,6 +825,7 @@ def main():
     def write(kind, app, detail, at, **extra):
         nonlocal sequence
         sequence += 1
+        received = time.monotonic_ns()
         at = at or now()
         local_title = extra.pop("local_title", None)
         diff = comparison.annotate(source, kind, app, extra)
@@ -820,18 +833,26 @@ def main():
             extra["changes"] = diff
             detail += " | " + ", ".join(diff)
         visible = f" | page title = {local_title}" if local_title else ""
+        destination = extra.get("destination")
+        if destination and destination["method"] == "local annotation":
+            labels = [f"{k}={destination[k]}" for k in reports.CONTEXT if destination.get(k)]
+            visible += " | unverified annotation " + ", ".join(labels)
         if args.verbose or kind not in ("TRANSFER", "END", "CLOSED"):
             print(f"{at}  {kind:<8} {app:<12}  {detail}{visible}", flush=True)
         if out:
             record = dict(schema=1, collector="M1", source=source, session=session,
-                          event_id=sequence, time=at, observed=now(), clock_ns=time.monotonic_ns(),
+                          event_id=sequence, time=at, observed=now(), received_ns=received,
+                          clock_ns=time.monotonic_ns(),
                           capabilities=source + "-1", event=kind, app=app, detail=detail, **extra)
             print(json.dumps(record), file=out, flush=True)
 
     def select_mode(mode):
         nonlocal source
         source = mode
-        emit("STATUS", "Monitor", f"Source: {source}", coverage=engine.capabilities(source))
+        coverage = engine.capabilities(source)
+        if args.network_only or args.replay:
+            coverage["diagnostics"] = "disabled"
+        emit("STATUS", "Monitor", f"Source {source}", coverage=coverage)
 
     try:
         if args.review:
@@ -867,7 +888,8 @@ def main():
         return 130
     except engine.Unavailable:
         return 1
-    except (OSError, subprocess.SubprocessError, ValueError, TypeError, KeyError, csv.Error) as exc:
+    except (OSError, subprocess.SubprocessError, ValueError, TypeError, KeyError,
+            RecursionError, OverflowError, csv.Error) as exc:
         reason = type(exc).__name__
         if type(exc) is ValueError and str(exc).startswith((
                 "invalid report", "invalid label", "pin requires", "invalid recording row ", "empty baseline", "nettop ", "no nettop ",

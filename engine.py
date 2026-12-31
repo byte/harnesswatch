@@ -30,8 +30,11 @@ class Readers:
         self.threads = []
         self.send = send
         self.evidence = evidence
+        self.completed = {}
+        self.started = None
 
     def start(self):
+        self.started = time.monotonic()
         if self.evidence:
             self.send("STATUS", "Monitor", "Reading local history alongside live traffic")
             for reader in self.evidence.readers():
@@ -46,6 +49,7 @@ class Readers:
             before = time.monotonic()
             try:
                 reader()
+                self.completed[reader.__name__] = time.monotonic()
             except Exception as exc:
                 if not failed:
                     self.send("GAP", "Monitor", f"{reader.__name__} failed ({type(exc).__name__})")
@@ -56,6 +60,11 @@ class Readers:
                 failed = False
             if self.stop.wait(max(1, 10 - (time.monotonic() - before))):
                 return
+
+    def health(self):
+        now = time.monotonic()
+        return {t.name: (None if t.name not in self.completed else
+                         round(now - self.completed[t.name], 2)) for t in self.threads}
 
     def close(self):
         self.stop.set()
@@ -73,10 +82,33 @@ def watch(monitor, evidence, args, sampled, select_mode):
     readers = Readers(evidence, monitor.send)
     flows = Flows(monitor, args.include_local)
     ready = False
-    start = time.monotonic()
+    start = last_health = time.monotonic()
+    last_pulse = None
+    last_offset = time.time() - start
+    slow = set()
     try:
         with helper() as process:
             for row in stream(process, args.seconds):
+                if row["kind"] == "pulse":
+                    current = time.monotonic()
+                    offset = time.time() - current
+                    if abs(offset - last_offset) > 3:
+                        flows.reset("clock jump or resume")
+                    last_offset = offset
+                    last_pulse = row["at"]
+                    ages = readers.health()
+                    late = {k for k, age in ages.items()
+                            if (age if age is not None else current - readers.started) > 15}
+                    for name in late - slow:
+                        monitor.send("GAP", "Monitor", f"{name} scan overdue, evidence may be stale")
+                    for name in slow - late:
+                        monitor.send("RECOVER", "Monitor", f"{name} scan completed")
+                    slow = late
+                    if current - last_health >= 30:
+                        monitor.send("STATUS", "Monitor", f"Events active | {len(flows.active)} tracked",
+                                     evidence_scan_age_s=ages, last_heartbeat=last_pulse,
+                                     losses=dict(monitor.losses), interval=flows.interval)
+                        last_health = current
                 if row["kind"] == "pulse" and not ready:
                     ready = True
                     monitor.send("STATUS", "Monitor", "LIVE events | TCP + UDP IPv4/IPv6 | "
@@ -85,7 +117,7 @@ def watch(monitor, evidence, args, sampled, select_mode):
                     readers.start()
                 flows.accept(row)
     except Unavailable as exc:
-        monitor.send("GAP", "Monitor", str(exc))
+        monitor.send("GAP", "Monitor", str(exc), last_heartbeat=last_pulse)
         if ready or args.backend == "events" or args.include_local or flows.active:
             raise
         monitor.send("GAP", "Monitor", "Falling back to 1s sampling, short connections can be missed")
@@ -100,7 +132,9 @@ def watch(monitor, evidence, args, sampled, select_mode):
             monitor.send("STATUS", "Monitor",
                          f"{flows.counts['first']:,} observed flows | {len(flows.active):,} "
                          f"still tracked | {time.monotonic() - start:.1f}s elapsed",
-                         counts=dict(flows.counts), active=len(flows.active))
+                         counts=dict(flows.counts), active=len(flows.active),
+                         last_heartbeat=last_pulse, interval=flows.interval,
+                         losses=dict(monitor.losses), evidence_scan_age_s=readers.health())
 
 
 def probe(requested):

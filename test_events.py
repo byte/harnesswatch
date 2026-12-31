@@ -79,6 +79,76 @@ class EventTests(unittest.TestCase):
         self.assertEqual(self.m.traffic["Amp"], 0)
         self.assertEqual(self.m.initial["Amp"], 11)
 
+    def test_loss_starts_new_interval_and_never_bridges_counters(self):
+        self.f.accept(row(tx=10))
+        self.f.accept(dict(kind="gap", reason="sequence", count=3))
+        self.f.accept(row(tx=33))
+        self.assertEqual(self.f.interval, 2)
+        self.assertEqual(self.m.losses["sequence"], 3)
+        self.assertEqual(self.m.initial["Amp"], 43)
+        self.assertEqual(self.m.traffic["Amp"], 0)
+        self.assertEqual(self.kinds().count("FIRST"), 2)
+
+    def test_unknown_peer_cannot_inherit_the_prior_destination(self):
+        self.f.accept(row(port=443, proto="UDP", state=""))
+        self.f.accept(row(port=0, proto="UDP", state=""))
+        self.assertIn("UNKNOWN", self.kinds())
+        self.assertEqual(self.kinds().count("END"), 1)
+        self.assertNotIn("ip", self.events[-1][1])
+
+    def test_cached_helper_permissions_and_symlinks(self):
+        from eventsource import usable
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        with TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            binary = directory / "helper"
+            binary.touch(mode=0o500)
+            self.assertTrue(usable(binary))
+            shortcut = directory / "link"
+            shortcut.symlink_to(binary)
+            self.assertFalse(usable(shortcut))
+            binary.chmod(0o755)
+            self.assertFalse(usable(binary))
+            binary.chmod(0o500)
+            directory.chmod(0o755)
+            self.assertFalse(usable(binary))
+
+    def test_stream_supervision(self):
+        from types import SimpleNamespace
+        from eventsource import stream
+        import os
+        reader, writer = os.pipe()
+        with os.fdopen(reader, "rb") as pipe:
+            with os.fdopen(writer, "wb") as sender:
+                sender.write(b'{"seq":1,"kind":"pulse","sources":1}\n')
+                sender.write(b'{"seq":4,"kind":"end","id":55}\n')
+            events = stream(SimpleNamespace(stdout=pipe))
+            self.assertEqual(next(events)["kind"], "pulse")
+            self.assertEqual(next(events), dict(kind="gap", reason="sequence", count=2))
+            self.assertEqual(next(events)["kind"], "end")
+            with self.assertRaisesRegex(engine.Unavailable, "exited"):
+                next(events)
+
+    def test_no_fallback_after_ready(self):
+        from contextlib import nullcontext
+        def broken(*args):
+            yield dict(kind="pulse", at=1234, dropped=0)
+            raise engine.Unavailable("interrupted")
+        with patch("engine.helper", return_value=nullcontext()), patch("engine.stream", broken), \
+                patch("sys.argv", ["hw", "--network-only"]), patch("harnesswatch.live") as sampled, \
+                redirect_stdout(io.StringIO()):
+            self.assertEqual(hw.main(), 1)
+            sampled.assert_not_called()
+
+    def test_replay_never_launches_an_event_probe(self):
+        from contextlib import redirect_stderr
+        with patch("engine.helper") as helper, redirect_stderr(io.StringIO()), \
+                patch("sys.argv", ["hw", "--replay", "sample", "--capabilities"]):
+            with self.assertRaises(SystemExit):
+                hw.main()
+            helper.assert_not_called()
+
     def test_native_required_does_not_silently_sample(self):
         with patch("engine.helper", side_effect=engine.Unavailable("test unavailable")), \
                 patch("sys.argv", ["hw", "--network-only", "--backend", "events"]), \
