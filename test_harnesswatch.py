@@ -91,6 +91,42 @@ class Tests(unittest.TestCase):
         self.assertIn("referrer", events[1][2])
         self.assertNotRegex(str(self.events), "SECRET|CANARY|PRIVATE|HIDDEN|https://")
 
+    def test_title_states_and_allowlisted_fields(self):
+        for extra, expected in [(b"", "absent"), (b"&t=", "empty"),
+                                (b"&t=Claude", "generic"), (b"&t=PRIVATE", "SENSITIVE"),
+                                (b"&t=Claude&t=PRIVATE", "SENSITIVE")]:
+            result = hw.sift(io.BytesIO(pixel(extra=extra + b"&PRIVATE=token&fad=&fvch=abc")),
+                             detailed=True)
+            self.assertIn("title (t) " + expected, result[2])
+            self.assertIn("GPU (fvch)", result[2])
+            self.assertNotIn("audio", result[2])
+            self.assertNotRegex(str(result), "PRIVATE|SECRET|CANARY|token|abc")
+        with self.assertRaises(ValueError):
+            hw.sift(io.BytesIO(pixel(extra=b"&x=1" * 513)))
+
+    def test_private_title_reveal_and_report_separation(self):
+        from contextlib import redirect_stdout, redirect_stderr
+        from unittest.mock import patch
+        folder = self.evidence.claude / "Cache/Cache_Data"
+        folder.mkdir(parents=True)
+        (folder / "a_0").write_bytes(pixel(extra=b"&t=PRIVATE%0A%1B%5B2J"))
+        (folder / "b_0").write_bytes(pixel(extra=b"&t=New+session+-+Claude"))
+        target = self.home / "local.jsonl"
+        args = ["hw", "--scan", "--fields", "--reveal-titles", "--save", str(target)]
+        with patch.object(sys, "argv", args), patch.object(Path, "home", return_value=self.home):
+            output = io.StringIO()
+            with redirect_stdout(output), redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                hw.main()
+            self.assertFalse(target.exists())
+            with patch.object(output, "isatty", return_value=True), redirect_stdout(output):
+                self.assertEqual(hw.main(), 0)
+            self.assertIn(r"PRIVATE\n\u001b", output.getvalue())
+            self.assertNotIn("\x1b", output.getvalue())
+            self.assertIn("New session - Claude", output.getvalue())
+            saved = target.read_text()
+            self.assertIn("SENSITIVE", saved)
+            self.assertNotRegex(saved, "PRIVATE|New session|CANARY|SECRET|local_title")
+
     def test_incremental_logs_and_rotation(self):
         log = self.home / "Library/Logs/Antigravity/language_server.log"
         log.parent.mkdir(parents=True)

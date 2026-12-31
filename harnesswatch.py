@@ -14,7 +14,7 @@ import subprocess
 import sys
 import threading
 import time
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 APPS = ("Claude", "Codex", "Amp", "Antigravity")
 # Historical DNS correlations only. Do not use these as identities or an allowlist.
@@ -259,8 +259,64 @@ def replay(paths, monitor):
 CACHE_MAGIC = bytes.fromhex("305c72a71b6dfbfc")
 
 
-def sift(f):
-    """Only inspect the Chromium key and HTTP metadata. Never emit a URL or value."""
+# Only these parameter names are safe to display. Unknown names can themselves
+# carry private values. The groups describe the parameter, never its validity.
+SIGNALS = (
+    ("beacon key", "bk"), ("random number", "r"), ("script version", "v sri"),
+    ("user ID", "ui"), ("browser ID", "uu"), ("session hash", "S"),
+    ("page", "u"), ("referrer", "rf"), ("hostname", "h"), ("charset", "cs"),
+    ("user agent", "ua"), ("browser", "bn pr ps vd fvf"),
+    ("language", "l fl"), ("time zone", "to d ft"), ("platform", "p fp fa"),
+    ("canvas", "cf"), ("audio", "fad"), ("GPU", "fvch"), ("math", "fmf"),
+    ("screen", "sh sw cd fsh fsw fcd"), ("window", "ow oh"),
+    ("CPU count", "hc fhc"), ("memory", "fdm"), ("touch", "tp ftp fte fts"),
+    ("plugins and MIME types", "nm mh np ph fph"), ("cookies", "ce fce"),
+    ("storage", "ss ls in db fss fls fin"), ("online status", "ol"),
+    ("preferences", "fcg ffc fm fc frm fhdr npe"), ("browser capabilities", "je fpdf"),
+    ("environment checks", "tl tr ts tb ab inc wd"), ("timings", "pf pfe"),
+    ("end marker", "z"),
+)
+GENERIC_TITLES = frozenset(("Claude", "New session - Claude", "Your library - Claude",
+                            "Design - Claude", "Sign in or create an account | Claude.ai"))
+
+
+def describe_fields(query, reveal=False, detailed=False):
+    values = parse_qs(query, keep_blank_values=True, max_num_fields=512)
+    if not all(any(values.get(k, [])) for k in ("bk", "v", "u")):
+        return None
+    groups = []
+    known = {"t"}
+    for label, keys in SIGNALS:
+        keys = keys.split()
+        known.update(keys)
+        present = [k for k in keys if any(values.get(k, []))]
+        if present:
+            groups.append(f"{label} ({', '.join(present)})" if detailed else label)
+    other = len(set(values) - known)
+    if other:
+        groups.append(f"{other} unmapped fields")
+    empty = sum(not any(v) for k, v in values.items() if k != "t")
+    if empty:
+        groups.append(f"{empty} empty fields")
+    titles = values.get("t", [])
+    display = None
+    if not titles:
+        title = "absent"
+    elif not any(titles):
+        title = "empty"
+    elif len(titles) == 1 and titles[0] in GENERIC_TITLES:
+        title, display = "generic", titles[0]
+    else:
+        title = "SENSITIVE possible chat title, redacted"
+        if reveal:
+            # Escape terminal controls, newlines, bidi overrides and non-ASCII.
+            display = json.dumps([t[:200] for t in titles[:4]], ensure_ascii=True)
+    groups.append("title (t) " + title)
+    return len(values), ", ".join(groups), display
+
+
+def sift(f, reveal=False, detailed=False):
+    """Inspect only a validated cache key and response metadata."""
     head = f.read(24)
     if head[:8] != CACHE_MAGIC:
         return
@@ -272,9 +328,9 @@ def sift(f):
     match = re.fullmatch(rb"(?:[0-9]+/[0-9]+/)?(https://s-cdn\.anthropic\.com/images/[0-9]+\.gif\?.+)", key)
     if not match:
         return
-    url = urlsplit(match[1].decode("ascii", "ignore"))
-    names = {item.split("=", 1)[0] for item in url.query.split("&") if "=" in item}
-    if not {"bk", "v", "u"}.issubset(names):
+    url = urlsplit(match[1].decode("ascii"))
+    fields = describe_fields(url.query, reveal, detailed)
+    if fields is None:
         return
     gif = f.read(10) in (b"GIF89a\x01\x00\x01\x00", b"GIF87a\x01\x00\x01\x00")
     f.seek(-24, 2)
@@ -286,11 +342,7 @@ def sift(f):
     f.seek(-length - 56, 2)
     meta = f.read(length)
     ok = gif and b"HTTP/1.1 200\x00" in meta and b"Sift Science, Inc." in meta
-    groups = [desc for k, desc in (("ui", "user ID"), ("uu", "browser ID"),
-              ("S", "session"), ("u", "page"), ("t", "title"), ("rf", "referrer"),
-              ("cf", "canvas"), ("fad", "audio"), ("fvch", "GPU")) if k in names]
-    return ("HTTP 200 + pixel + Sift certificate" if ok else "pixel key only",
-            len(names), ", ".join(groups))
+    return ("HTTP 200 + pixel + Sift certificate" if ok else "pixel key only", *fields)
 
 
 def varint(data, pos):
@@ -384,7 +436,9 @@ def table_keys(data):
 
 class Evidence:
     """Track changes only while running. Historical records never count as live packets."""
-    def __init__(self, home, send):
+    def __init__(self, home, send, reveal=False, detailed=False):
+        self.reveal = reveal
+        self.detailed = detailed
         self.home = home
         self.send = send
         self.claude = home / "Library/Application Support/Claude"
@@ -435,7 +489,7 @@ class Evidence:
                         sig = stat.st_mtime_ns, stat.st_size
                         if self.cache.get(entry.name) != sig:
                             with open(entry.path, "rb", buffering=0) as f:
-                                result = sift(f)
+                                result = sift(f, self.reveal, self.detailed)
                             if result:
                                 found[result] += 1
                                 latest[result] = max(stat.st_mtime, latest.get(result, 0))
@@ -453,12 +507,13 @@ class Evidence:
             self.gap("Claude cache entry unreadable", "Claude cache entries")
         else:
             self.recover("Claude cache entries")
-        for (status, n, groups), count in found.items():
-            when = dt.datetime.fromtimestamp(latest[status, n, groups]).astimezone()
+        for (status, n, groups, display), count in found.items():
+            when = dt.datetime.fromtimestamp(latest[status, n, groups, display]).astimezone()
             self.send("HISTORY" if historical else "CACHE", "Claude",
-                      f"Sift | {status} | {count} entries | {n} fields | {groups}"
+                      f"Sift | s-cdn.anthropic.com | {status} | {count} entries | {n} fields | {groups}"
                       f" | newest file {when.isoformat(timespec='seconds')}",
-                      evidence="sift", entries=count, fields=n, status=status)
+                      evidence="sift", entries=count, fields=n, status=status,
+                      local_title=display)
 
     def logs(self):
         roots = self.home / "Library/Logs"
@@ -709,7 +764,14 @@ def main():
     p.add_argument("--network-only", action="store_true", help="skip local evidence checks")
     p.add_argument("--baseline", type=Path, help="compare with Destinations.csv or a prior --save output")
     p.add_argument("--save", type=Path, help="create private JSONL event report (never overwrites)")
+    p.add_argument("--fields", action="store_true", help="include known Sift parameter names")
+    p.add_argument("--reveal-titles", action="store_true",
+                   help="show private page titles on an interactive terminal (may enter scrollback)")
     args = p.parse_args()
+    if (args.fields or args.reveal_titles) and (args.network_only or args.replay):
+        p.error("field inspection requires local evidence")
+    if args.reveal_titles and not sys.stdout.isatty():
+        p.error("--reveal-titles requires an interactive terminal")
     if args.seconds < 0 or (args.scan and (args.baseline or args.network_only)):
         p.error("use nonnegative seconds and no network options with --scan")
     os.umask(0o077)
@@ -723,7 +785,9 @@ def main():
 
     def write(kind, app, detail, at, **extra):
         at = at or now()
-        print(f"{at}  {kind:<8} {app:<12}  {detail}", flush=True)
+        local_title = extra.pop("local_title", None)
+        visible = f" | page title = {local_title}" if local_title else ""
+        print(f"{at}  {kind:<8} {app:<12}  {detail}{visible}", flush=True)
         if out:
             print(json.dumps(dict(time=at, event=kind, app=app, detail=detail, **extra)),
                   file=out, flush=True)
@@ -738,7 +802,7 @@ def main():
             replay(args.replay, monitor)
             emit("STATUS", "Monitor", f"Replayed {monitor.observations:,} observations")
         else:
-            evidence = None if args.network_only else Evidence(Path.home(), emit)
+            evidence = None if args.network_only else Evidence(Path.home(), emit, args.reveal_titles, args.fields)
             if args.scan:
                 emit("STATUS", "Monitor", "Reading historical evidence locally")
                 evidence.poll()

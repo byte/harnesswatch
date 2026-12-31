@@ -38,6 +38,14 @@ To compare with a CSV, use `./harnesswatch.py --baseline Destinations.csv` with 
 
 The IP hints are historical DNS matches and may be stale. The script does no active DNS lookups. A new IP does not mean a new recipient. A new request to an old IP can carry different data. The watcher prints each app/IP/port once per run. Local evidence is checked independently, including for known destinations.
 
+## What data was visible?
+
+The Claude cache view shows the host, HTTP/pixel/certificate evidence and categories found in the retained Sift query. Use `./harnesswatch.py --fields` for parameter names or `./harnesswatch.py --scan --fields` for history alone. Missing and empty titles are distinguished. Familiar generic page titles appear on screen. An unfamiliar title triggers a **SENSITIVE** warning because it could contain a conversation name. The warning alone cannot establish that it did.
+
+To view those titles deliberately, use `./harnesswatch.py --scan --reveal-titles` in a private interactive terminal. Values can remain in terminal scrollback. The preview escapes control characters and limits repeated values to four titles of 200 characters each. JSONL reports omit every title value, including generic titles.
+
+A cache key documents request parameters. A matching successful response adds evidence of an exchange. Neither establishes how the service used or retained those fields. Cache file times indicate local changes. The watcher does not attach cached requests to concurrent sockets. Codex, Amp and Antigravity diagnostics show only the specific logged requests, responses or errors listed below. Unknown encrypted data stays unknown.
+
 ## Other ways to run
 
 ```sh
