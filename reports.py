@@ -1340,7 +1340,7 @@ def review(path, pin=None, share=None, simulation=None, uploads=None, *, baselin
 
         if plan_only:
             from pin_review import prepare
-            return prepare(baseline, reference, list(pinned()))
+            return prepare(baseline, reference, list(pinned()), EventCounts.capture(counts))
     aggregate = EventCounts.capture(counts)
     if share is PREVIEW_SHARE:
         print(aggregate.payload())
@@ -1412,7 +1412,7 @@ def review(path, pin=None, share=None, simulation=None, uploads=None, *, baselin
     if pin or baseline:
         if baseline:
             from pin_review import revise
-            return revise(baseline, reference, list(pinned()), choices, pin)
+            return revise(baseline, reference, list(pinned()), choices, pin, aggregate)
         with private_file(pin, frozen=True) as f:
             if reference:
                 print(json.dumps(reference), file=f)

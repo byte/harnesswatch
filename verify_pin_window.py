@@ -1,5 +1,7 @@
 """Exercise the real dashboard against two completed macOS watches from verify_baselines."""
+from collections import Counter
 from datetime import date
+import json
 import sys
 import time
 from unittest.mock import patch
@@ -10,6 +12,8 @@ import reports
 
 
 def exercise(folder, changed, baseline, revised, port):
+    counts = folder / "counts.json"
+    expected = Counter(row["event"] for row in reports.read(changed))
     first = folder / "first-desktop"
     saved = folder / "updated-desktop"
     quiet = folder / "quiet"
@@ -30,6 +34,16 @@ def exercise(folder, changed, baseline, revised, port):
                     patch("tkinter.messagebox.askokcancel", return_value=accept):
                 panel.save.invoke()
 
+        def export(panel, path, accept=True):
+            with patch("tkinter.filedialog.asksaveasfilename", return_value=str(path)) as picker, \
+                    patch("tkinter.messagebox.askokcancel", return_value=accept) as prompt:
+                panel.export_counts.invoke()
+            assert prompt.call_args.kwargs["default"] == "cancel"
+            preview = prompt.call_args.args[1].split("\n\n")[-1]
+            assert json.loads(preview) == {"schema": 1, "counts": expected}
+            assert preview == panel.plan.counts.payload()
+            assert picker.call_count == int(accept)
+
         def check():
             if time.monotonic() - start > 20:
                 raise TimeoutError(steps)
@@ -40,7 +54,7 @@ def exercise(folder, changed, baseline, revised, port):
                 ui.controls.pins.invoke()
                 panel = ui.pins
                 panel.window.geometry("740x540")
-                assert panel.save.instate(["disabled"])
+                assert panel.save.instate(["disabled"]) and panel.export_counts.instate(["disabled"])
                 choose(panel.open_report, changed)
                 steps.append("open")
             elif panel and not panel.worker:
@@ -55,10 +69,13 @@ def exercise(folder, changed, baseline, revised, port):
                     panel.table.event_generate("<space>")
                     assert len(panel.selected) == 1
                     if phase == "open":
-                        save(panel, first, False)
-                        assert not first.exists()
-                        save(panel, first)
-                        steps.append("first")
+                        button = panel.export_counts
+                        assert button.winfo_ismapped() and button.winfo_width() >= button.winfo_reqwidth()
+                        export(panel, counts, False)
+                        assert not counts.exists() and not panel.worker
+                        export(panel, counts)
+                        assert button.instate(["disabled"])
+                        steps.append("counts")
                     else:
                         detail = panel.detail.get("1.0", "end")
                         assert "version=1" in detail and "version=2" in detail
@@ -66,6 +83,23 @@ def exercise(folder, changed, baseline, revised, port):
                         assert not panel.matches and len(panel.selected) == 1
                         save(panel, baseline)
                         steps.append("collision")
+                elif phase == "counts":
+                    assert len(panel.selected) == 1 and "saved locally" in panel.notice.cget("text")
+                    assert counts.stat().st_mode & 0o777 == 0o600
+                    assert counts.read_bytes() == (panel.plan.counts.payload() + "\n").encode("ascii")
+                    export(panel, baseline)
+                    steps.append("counts-exists")
+                elif phase == "counts-exists":
+                    assert "already exists" in panel.notice.cget("text") and baseline.read_bytes() == prior
+                    export(panel, folder / "missing-canary" / "counts.json")
+                    steps.append("counts-failed")
+                elif phase == "counts-failed":
+                    assert len(panel.selected) == 1 and "Could not save counts" in panel.notice.cget("text")
+                    assert "canary" not in panel.notice.cget("text")
+                    save(panel, first, False)
+                    assert not first.exists()
+                    save(panel, first)
+                    steps.append("first")
                 elif phase == "first":
                     header, peer = reports.read(first)
                     assert header["pin_count"] == 1 and peer["version"] == "2" and peer["port"] == port
@@ -112,6 +146,7 @@ def exercise(folder, changed, baseline, revised, port):
                     steps.append("invalid")
                 elif phase == "invalid":
                     assert panel.plan is None and panel.save.instate(["disabled"])
+                    assert panel.export_counts.instate(["disabled"])
                     assert "canary" not in panel.notice.cget("text") + panel.detail.get("1.0", "end")
                     panel.close()
                     assert ui.pins is None

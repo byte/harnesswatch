@@ -51,6 +51,18 @@ class PinReviewTests(unittest.TestCase):
             reports.review(self.path, **options)
         return log.getvalue()
 
+    def test_counts_snapshot_includes_all_events_and_survives_report_replacement(self):
+        prior = self.before.read_bytes()
+        plan = reports.review(self.path, baseline=self.before, plan_only=True)
+        preview = self.review(share=reports.PREVIEW_SHARE)
+        self.assertEqual(json.loads(preview), {"schema": 1, "counts": {"FIRST": 2, "STATUS": 2}})
+        self.path.write_bytes(b"private replacement")
+        plan.counts.save(self.after)
+        self.assertEqual(self.after.read_bytes(), preview.encode("ascii"))
+        with self.assertRaises(FileExistsError):
+            plan.counts.save(self.before)
+        self.assertEqual(self.before.read_bytes(), prior)
+
     def ids(self, pin=None):
         preview = self.review(baseline=pin or self.before)
         self.assertNotIn("canary", preview)

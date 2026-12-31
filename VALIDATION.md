@@ -2,6 +2,10 @@
 
 ## Counts-only export preview
 
+On Intel macOS 14.7.8, `uv run --offline --python 3.13 python -Bu verify_baselines.py --selective --desktop` opened the Aqua review window at 740 × 540. Three live network-only watches used a disposable Amp-named client and a TCP loopback receiver. With a row selected and a filter active, the preview matched an independent tally of every event in the second watch. The 0600 file matched the preview plus a newline. Cancellation skipped the file picker, a collision preserved the pin, and a failed write kept the selection and hid the path. The verifier drove real controls and workers with scripted dialog answers and file choices. Native dialog rendering and other operating systems remain unverified.
+
+`python3 -B -m unittest -q test_pin_review test_reports` passed 58 tests including replacement of the original report between preview and save. Pin changes still require rechecking the inputs.
+
 On Intel macOS 14.7.8, `uv run --offline --python 3.13 python -Bu verify_privacy.py --desktop` denied outbound IP traffic to the observer and its children. Sandbox controls rejected IPv4 and IPv6 TCP connects, UDP connects and UDP sends. The six-second passive dashboard watch recorded 55 first sightings across 13 peer groups. The counts-only preview matched the new 0600 export byte for byte. The private pin, overwrite refusal and malformed replay controls passed. This covers the tested processes and operations only.
 
 `python3 -B -W error::ResourceWarning -m unittest -q` ran 361 tests with one Windows-only skip. Cases covered no output file for preview, title and diagnostic canaries, incomplete journals, duplicate object keys, boolean and floating-point schemas, nonfinite numbers, escaped brackets, wide objects and the depth limit. Python 3.14.4 accepted 2,000 nested arrays before adding the explicit pre-decode check.

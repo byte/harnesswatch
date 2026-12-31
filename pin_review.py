@@ -122,6 +122,7 @@ class Plan:
     scope: str
     notices: list
     changes: list
+    counts: reports.EventCounts
 
     def note(self, change):
         return self.header.get("change_notes", {}).get(change.note_key)
@@ -170,7 +171,7 @@ class Plan:
                 print(json.dumps(row), file=f)
 
 
-def prepare(baseline, header, rows):
+def prepare(baseline, header, rows, counts):
     platform, source = check_header(header)
     if baseline:
         original = reports.read(baseline)
@@ -234,11 +235,11 @@ def prepare(baseline, header, rows):
     gaps = rows[0]["gaps"]
     profile = (f"{platform}   ·   {source}   ·   {scope[1]} / {scope[2]}   ·   {scope[3]}   ·   "
                f"{gaps} coverage gap{'s' if gaps != 1 else ''}")
-    return Plan(previous, old, profile, notices, changes)
+    return Plan(previous, old, profile, notices, changes, counts)
 
 
-def revise(baseline, header, rows, choices, output):
-    plan = prepare(baseline, header, rows)
+def revise(baseline, header, rows, choices, output, counts):
+    plan = prepare(baseline, header, rows, counts)
     print("Private comparison", plan.scope, "| No network permissions change.")
     for note in plan.notices:
         print(note)

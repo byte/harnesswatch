@@ -56,9 +56,12 @@ class EditNote(simpledialog.Dialog):
         return True
 
 
-def process(results, report, baseline, output, choices, edits):
+def process(results, report, baseline, output, choices, edits, counts=None):
     try:
-        if output is None:
+        if counts is not None:
+            counts.save(output)
+            results.put(("counts-saved", None))
+        elif output is None:
             results.put(("ready", reports.review(report, baseline=baseline, plan_only=True)))
         else:
             pin_review.save_reviewed(report, baseline, output, choices, edits)
@@ -67,7 +70,7 @@ def process(results, report, baseline, output, choices, edits):
         results.put(("exists", None))
     except Exception:
         # Imported text, file paths and operating system errors stay out of the UI.
-        results.put(("failed", None))
+        results.put(("counts-failed" if counts is not None else "failed", None))
 
 
 class PinWindow:
@@ -97,6 +100,8 @@ class PinWindow:
         self.reset = ttk.Button(actions, text="Remove comparison", command=self.new_pin)
         for button in (self.open_report, self.compare, self.reset):
             button.pack(side="left", padx=(0, 6))
+        self.export_counts = ttk.Button(actions, text="Export counts…", command=self.write_counts)
+        self.export_counts.pack(side="right")
         self.scope = parent.label(win, "", "#526579", justify="left", anchor="w", wraplength=700, size=12)
         self.scope.pack(fill="x", pady=(0, 6))
         bar = tk.Frame(win, bg="white")
@@ -183,7 +188,21 @@ class PinWindow:
         self.baseline = None
         self.run()
 
-    def run(self, output=None):
+    def write_counts(self):
+        plan = self.plan
+        if self.worker or not plan:
+            return
+        prompt = ("Save counts for the whole report as opened? Filters and pin choices do not apply. "
+                  "Nothing is uploaded.\n\n" + plan.counts.payload())
+        if not messagebox.askokcancel("Export event counts?", prompt, parent=self.window, default="cancel"):
+            return
+        if self.window.winfo_exists() and plan is self.plan and not self.worker:
+            name = filedialog.asksaveasfilename(parent=self.window, title="Save event counts only",
+                                                defaultextension=".json")
+            if name and self.window.winfo_exists() and plan is self.plan:
+                self.run(Path(name), counts=plan.counts)
+
+    def run(self, output=None, counts=None):
         if self.worker:
             return
         if output is None:
@@ -191,11 +210,13 @@ class PinWindow:
             self.selected.clear()
             self.edits.clear()
             self.find.set("")
-        self.message("Checking both inputs and saving…" if output else "Checking observations and coverage…")
-        if output is None:
+            self.message("Checking observations and coverage…")
             self.scope.configure(text="Checking the selected watch and comparison scope…")
+        else:
+            self.message("Saving event counts…" if counts is not None else "Checking both inputs and saving…")
         self.worker = threading.Thread(target=process, name="pin-review", daemon=output is None,
-                                       args=(self.results, self.report, self.baseline, output, tuple(self.selected), dict(self.edits)))
+                                       args=(self.results, self.report, self.baseline, output,
+                                             tuple(self.selected), dict(self.edits), counts))
         self.controls()
         self.worker.start()
         self.window.after(50, self.poll)
@@ -215,6 +236,10 @@ class PinWindow:
             self.message("Choose changes to keep. Selections stay included across filters." if plan.changes
                          else "No selectable differences. Review coverage below.")
             self.filter()
+        elif status == "counts-saved":
+            self.message("Event counts saved locally. Nothing sent.")
+        elif status == "counts-failed":
+            self.message("Could not save counts. Check access and storage.", True)
         elif status == "saved":
             self.message("New read-only pin saved. Select it on a future watch to use it.")
             self.deselect()
@@ -287,7 +312,7 @@ class PinWindow:
         self.total.configure(text=f"{len(self.selected)} included · {len(self.edits)} edits")
         self.toggle.configure(text="Remove" if change and change.token in self.selected else "Include")
         for button, enabled in ((self.open_report, True), (self.compare, self.report), (self.reset, self.baseline),
-                                (self.clear, pending), (self.save, pending),
+                                (self.export_counts, self.plan), (self.clear, pending), (self.save, pending),
                                 (self.edit, change and change.note_key and change.token not in self.selected),
                                 (self.toggle, change and change.token not in self.edits)):
             button.configure(state="normal" if enabled and not self.worker else "disabled")
