@@ -84,6 +84,13 @@ class Flows:
 
     def apply(self, e):
         kind = e["kind"]
+        if kind == "resumed":
+            self.monitor.send("RECOVER", "Monitor", "Event heartbeat resumed")
+            return
+        if kind == "gap" and e["reason"] == "late native heartbeat":
+            self.monitor.losses[e["reason"]] += 1
+            self.monitor.send("GAP", "Monitor", "Event heartbeat delayed over 5s, coverage degraded")
+            return
         if kind == "gap":
             self.monitor.loss(e["reason"], e.get("count", 1))
             if e["reason"] == "sequence":

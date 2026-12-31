@@ -114,6 +114,23 @@ class EventTests(unittest.TestCase):
             directory.chmod(0o755)
             self.assertFalse(usable(binary))
 
+    def test_late_heartbeat_keeps_draining_and_recovers(self):
+        from types import SimpleNamespace
+        from eventsource import stream
+        import os
+        reader, writer = os.pipe()
+        with os.fdopen(reader, "rb") as pipe:
+            with os.fdopen(writer, "wb") as sender:
+                sender.write(b'{"seq":1,"kind":"pulse","sources":1,"at":1}\n')
+                sender.write(b'{"seq":2,"kind":"pulse","sources":1,"at":7}\n')
+            with patch("eventsource.time.monotonic", side_effect=[0, 0, 0, 7, 7]), \
+                    patch("eventsource.os.read", side_effect=[
+                        b'{"seq":1,"kind":"pulse","sources":1,"at":1}\n',
+                        b'{"seq":2,"kind":"pulse","sources":1,"at":7}\n']):
+                events = stream(SimpleNamespace(stdout=pipe))
+                self.assertEqual([next(events)["kind"] for _ in range(4)],
+                                 ["pulse", "gap", "resumed", "pulse"])
+
     def test_stream_supervision(self):
         from types import SimpleNamespace
         from eventsource import stream

@@ -99,12 +99,19 @@ def stream(proc, seconds=0):
     sequence = 0
     last = time.monotonic()
     stop = None
+    delayed = False
+    armed = False
     while True:
         current = time.monotonic()
         if stop and current >= stop:
             return
-        if current - last > 5:
-            raise Unavailable("event heartbeat lost for five seconds")
+        if current - last > 5 and not delayed:
+            # Continue draining callbacks if an update completion is late.
+            # A blocked display or busy kernel must not turn lag into lost rows.
+            delayed = True
+            yield dict(kind="gap", reason="late native heartbeat", count=1)
+        if current - last > (30 if armed else 15):
+            raise Unavailable("event heartbeat did not recover")
         if not select.select([proc.stdout], [], [], 0.25)[0]:
             continue
         chunk = os.read(proc.stdout.fileno(), 65536)
@@ -125,6 +132,10 @@ def stream(proc, seconds=0):
                     if not item["sources"]:
                         raise Unavailable("no observable kernel socket sources")
                     last = time.monotonic()
+                    armed = True
+                    if delayed:
+                        yield dict(kind="resumed", at=item["at"])
+                        delayed = False
                     if seconds and not stop:
                         stop = last + seconds
                 yield item

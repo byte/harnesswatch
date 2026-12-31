@@ -16,6 +16,8 @@ def run(n, rate):
     closed = set()
     gaps = collections.Counter()
     ports = {}
+    stopping = threading.Event()
+    first_seen = set()
     unknown = collections.Counter()
     active = None
     received = collections.defaultdict(list)
@@ -31,16 +33,20 @@ def run(n, rate):
                         gaps[e["reason"]] += e.get("count", 1)
                     elif e["kind"] == "end":
                         closed.add(e["id"])
-                    elif e["kind"] == "flow" and (e["port"] in ports or not e["port"]):
-                        # In this isolated test the receiver independently proves
-                        # delivery. Never insert the receiver address into the feed.
-                        key = (ports.get(e["port"], active), e["local"])
-                        if not observed[key] or observed[key][-1][0] != e["id"]:
-                            observed[key].append((e["id"], time.monotonic()))
-                            if not e["port"]:
-                                unknown[key[0]] += 1
+                    elif e["kind"] == "flow":
+                        # Match both transport and address: ephemeral client
+                        # ports can overlap a listener from a previous case.
+                        label = ports.get((e["proto"], e["ip"], e["port"]))
+                        if not e["port"] and e["proto"] == "UDP":
+                            label = active
+                        if label is None or e["id"] in first_seen:
+                            continue
+                        first_seen.add(e["id"])
+                        observed[label, e["local"]].append((e["id"], time.monotonic()))
+                        if not e["port"]:
+                            unknown[label] += 1
             except Exception as exc:
-                if proc.poll() is None:
+                if not stopping.is_set():
                     errors.append(str(exc))
 
         thread = threading.Thread(target=read, daemon=True)
@@ -58,10 +64,13 @@ def run(n, rate):
                     if mode == "tcp":
                         srv.listen()
                     addr = srv.getsockname()
-                    ports[addr[1]] = label
+                    transport = "TCP" if mode == "tcp" else "UDP"
+                    ports[transport, host, addr[1]] = label
                     active = label
                     deadline = time.monotonic()
                     for i in range(n):
+                        if not thread.is_alive():
+                            raise RuntimeError(f"collector stopped during {label} at {i}: {errors}")
                         with socket.socket(family, kind) as client:
                             client.settimeout(2)
                             before = time.monotonic()
@@ -80,13 +89,18 @@ def run(n, rate):
                                 if data != b"H":
                                     raise RuntimeError("receiver mismatch")
                         received[label].append((remote[1], before, time.monotonic() - before))
-                        deadline += 1 / rate
+                        deadline = max(deadline + 1 / rate, time.monotonic() - 0.05)
                         time.sleep(max(0, deadline - time.monotonic()))
                     print(label, "delivered", n, flush=True)
         time.sleep(2)
+        if proc.poll() is not None:
+            errors.append("unexpected helper exit")
+        stopping.set()
         proc.terminate()
         proc.wait(timeout=3)
         thread.join(2)
+        if thread.is_alive():
+            errors.append("reader did not stop")
 
     def pct(values, p):
         if values:
@@ -99,7 +113,7 @@ def run(n, rate):
         for port, when, duration in items:
             life.append(duration)
             matches = observed[label, port]
-            if matches:
+            if matches and matches[0][1] >= when:
                 flow, seen = matches.pop(0)
                 latency.append(seen - when)
                 missing_close += flow not in closed
@@ -109,7 +123,10 @@ def run(n, rate):
               [pct(latency, x) for x in (.50, .95, .99)], "socket lifetime p99 ms", pct(life, .99))
         failed |= len(latency) != n or bool(extra or missing_close)
     print("gaps", dict(gaps), "errors", errors)
-    return int(failed or bool(unknown))
+    if failed:
+        return 1
+    # Separate signal loss from missing destination metadata.
+    return 2 if unknown else 0
 
 
 if __name__ == "__main__":
