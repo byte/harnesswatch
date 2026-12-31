@@ -4,6 +4,8 @@ struct losses { __u64 dropped, unresolved; };
 struct target {
     __u64 time, start, inode;
     __u32 pid, app;
+    __s32 amount;
+    __u8 operation;
     __u16 local, remote;
     __u8 version, protocol, address[16];
 };

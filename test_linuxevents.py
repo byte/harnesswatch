@@ -28,6 +28,76 @@ class LinuxEventsTests(unittest.TestCase):
                 patch.object(events.os, "read", side_effect=[*chunks, b""]):
             return list(events.feed(proc, 0, lambda: True, False))
 
+    def test_helper_capabilities_and_byte_framing(self):
+        def record(operation, amount, tcp=True):
+            item = frame().replace("E ", operation + " ")
+            if tcp:
+                item = item.replace(" 4 17 ", " 4 6 ")
+            return f"{item} {amount}\n".encode()
+
+        data = (record("E", -1) + record("W", 103) + record("D", 55)
+                + record("U", 0, False) + record("U", -1, False))
+        rows = self.read(b"R2T\n", data + b"P 0 0\nEND\n")
+        self.assertEqual(rows[0]["version"], b"R2T")
+        self.assertNotIn("tcp_bytes", rows[1])
+        self.assertEqual((rows[2]["operation"], rows[2]["tcp_bytes"]), ("write", 103))
+        self.assertEqual((rows[3]["operation"], rows[3]["tcp_bytes"]), ("read", 55))
+        self.assertEqual(rows[4]["udp_attempted_bytes"], 0)
+        self.assertNotIn("udp_attempted_bytes", rows[5])
+        for bad in (record("W", 0), record("D", -1), record("W", 1, False), record("U", 3),
+                    record("E", 0), record("U", 2**31, False), record("E", -1, False)):
+            with self.assertRaises(engine.Unavailable):
+                self.read(b"R2T\n", bad + b"END\n")
+        for prefix in (b"R\n", b"R2\n"):
+            with self.assertRaises(engine.Unavailable):
+                self.read(prefix, record("W", 5) + b"END\n")
+        caps = events.coverage({"udp4", "measured", "udp-bytes"}, True, b"R2")
+        self.assertEqual(caps["tcp-bytes"]["status"], "unavailable")
+        self.assertEqual(caps["udp-bytes"]["status"], "verified")
+        self.assertEqual(events.coverage(version=b"R2T")["tcp-bytes"]["status"], "untested")
+
+    @unittest.skipIf(os.name == "nt", "POSIX report path")
+    def test_existing_peer_read_write_udp_and_no_fake_connect(self):
+        with tempfile.TemporaryDirectory() as root:
+            saved = Path(root).resolve() / "report"
+            share = saved.with_name("share")
+            pin = saved.with_name("pin")
+            udp = events.target(frame().split(), False)
+            tcp = dict(udp, protocol="tcp4")
+            items = [dict(kind="ready", version=b"R2T"),
+                     dict(tcp, operation="read", tcp_bytes=3),
+                     dict(tcp, operation="write", tcp_bytes=7),
+                     dict(tcp, operation="write", tcp_bytes=8),
+                     dict(udp, udp_attempted_bytes=0), dict(udp)]
+            with patch.object(sys, "platform", "linux"), \
+                    patch.object(sys, "argv", ["hw", "--backend", "events", "--save", str(saved)]), \
+                    patch.object(events, "helper", return_value=contextlib.nullcontext()), \
+                    patch.object(events, "feed", return_value=iter(items)), \
+                    contextlib.redirect_stdout(io.StringIO()) as out:
+                self.assertEqual(hw.main(), 0)
+            self.assertEqual(out.getvalue().count("TCP_IO"), 2)
+            self.assertIn("2 outbound attempts", out.getvalue())
+            rows = list(reports.read(saved))
+            read, write, again = [r for r in rows if r["event"] == "TCP_IO"]
+            self.assertEqual((read["direction"], write["direction"]), ("inbound", "outbound"))
+            self.assertEqual(read["subject"], again["subject"])
+            self.assertFalse(any("local_port" in r or "flow" in r for r in rows))
+            with contextlib.redirect_stdout(io.StringIO()) as review:
+                reports.review(saved, pin)
+                reports.review(saved, share=share)
+            for label in ("TCP written 15 B", "TCP read 3 B", "UDP attempted 0 B", "UDP sizes unknown"):
+                self.assertIn(label, review.getvalue())
+                self.assertIn(label, out.getvalue())
+            self.assertIn("0 connect attempts", review.getvalue())
+            self.assertNotIn("tcp_bytes", share.read_text() + pin.read_text())
+            self.assertNotIn("1.1.1.1", share.read_text())
+            for bad in (dict(operation="write"), dict(tcp_bytes=True), dict(tcp_bytes=0),
+                        dict(protocol="udp4"), dict(flow=1), dict(event="TARGET"),
+                        dict(udp_attempted_bytes=1), dict(sent_delta=0)):
+                with patch.object(reports, "read", return_value=[dict(read, **bad)]):
+                    with self.assertRaises(ValueError):
+                        reports.review(saved)
+
     def test_framing_and_overflow_delta(self):
         seq = self.read(b"R\n", b"P 1", b"1 1\nP 11 1\nP 14 1\nEND\n")
         self.assertEqual([(x["reason"], x["count"]) for x in seq if x["kind"] == "gap"],

@@ -10,6 +10,7 @@ import subprocess
 import time
 
 import engine
+import reports
 from flows import scoped_peer
 
 
@@ -18,19 +19,29 @@ APPS = {1: "Claude", 2: "Codex", 3: "Amp", 4: "Antigravity", 5: "OpenCode"}
 METHOD = "Linux kernel executable name"
 
 
-def coverage(observed=(), ready=False):
+def coverage(observed=(), ready=False, version=b"R"):
     caps = engine.capabilities("events", observed, ready, diagnostics=False)
     def cell(status, reason):
         return dict(status=status, reason=reason)
 
     caps["collector"] = cell("verified" if ready else "untested", "Linux TCP and UDP tracing hooks")
     for key, reason in (("owner", "current user and net namespace, executable basename only"),
-                        ("direction", "outbound attempts, delivery unknown")):
+                        ("direction", "attempt or I/O direction, delivery and initiator may be unknown")):
         caps[key] = cell("verified" if observed else "untested", reason)
     for proto in ("tcp4", "tcp6", "udp4", "udp6"):
         caps[proto] = cell("verified" if proto in observed else "untested", "target observed at kernel hook")
     for key in ("open", "close", "bytes"):
-        caps[key] = cell("unavailable", "attempts only, no socket inventory or counters")
+        caps[key] = cell("unavailable", "no socket inventory or lifecycle")
+    if version in (b"R2", b"R2T"):
+        caps["bytes"] = cell("verified" if "measured" in observed else "untested",
+                             ("TCP write/read returns and UDP attempted lengths" if version == b"R2T"
+                              else "UDP attempted lengths only, TCP byte hooks unavailable"))
+    for name, available, reason in (
+        ("tcp-bytes", version == b"R2T", "positive TCP read and write returns"),
+        ("udp-bytes", version != b"R", "outbound attempted UDP data lengths"),
+    ):
+        state = ("verified" if name in observed else "untested") if available else "unavailable"
+        caps[name] = cell(state, reason if available else "byte source not attached")
     caps["udp-sendto"] = cell("unavailable", "UDP targets observed, no per-datagram or API guarantee")
     return caps
 
@@ -65,7 +76,14 @@ def helper():
         proc.stdout.close()
 
 
-def target(parts, include_local):
+def target(parts, include_local, version_tag=b"R"):
+    op = parts[0]
+    amount = -1
+    if version_tag != b"R":
+        amount = int(parts[-1])
+        parts = parts[:-1]
+    elif op != "E":
+        raise ValueError
     app, pid, start, inode, stamp, version, proto, local, port = map(int, parts[1:-1])
     ip = ipaddress.ip_address(parts[-1])
     delay = time.monotonic_ns() - stamp
@@ -74,13 +92,25 @@ def target(parts, include_local):
         raise ValueError
     name = APPS[app]
     transport = {6: "tcp", 17: "udp"}[proto]
+    extra = {}
+    if op in ("W", "D"):
+        if version_tag != b"R2T" or proto != 6 or not 0 < amount < 2**31:
+            raise ValueError
+        extra.update(operation="write" if op == "W" else "read", tcp_bytes=amount)
+    elif op == "U":
+        if proto != 17 or not -1 <= amount < 2**31:
+            raise ValueError
+        if amount >= 0:
+            extra.update(udp_attempted_bytes=amount)
+    elif op != "E" or amount != -1 or (version_tag != b"R" and proto != 6):
+        raise ValueError
     peer = scoped_peer(str(ip), port, include_local)
     if peer:
         when = dt.datetime.now(dt.timezone.utc) - dt.timedelta(microseconds=delay // 1000)
         return dict(kind="target", app=name, lifetime=(pid, start, inode),
                     at=when.isoformat(), kernel_delay_ms=delay // 1_000_000,
                     protocol=transport + str(ipaddress.ip_address(peer[0]).version),
-                    ip=peer[0], port=port, local_port=local if include_local else None)
+                    ip=peer[0], port=port, local_port=local if include_local else None, **extra)
 
 
 def feed(proc, seconds, stopping, include_local):
@@ -114,13 +144,14 @@ def feed(proc, seconds, stopping, include_local):
                     raise ValueError
                 parts = raw.decode("ascii").split()
                 if not ready:
-                    if raw != b"R":
+                    if raw not in (b"R", b"R2", b"R2T"):
                         raise ValueError
                     ready = True
+                    version = raw
                     now = time.monotonic()
                     stop_at = now + seconds if seconds else None
                     deadline = now + 4
-                    yield dict(kind="ready")
+                    yield dict(kind="ready", version=version)
                 elif parts[0] == "P" and len(parts) == 3:
                     if not proc.stdin.closed:
                         deadline = time.monotonic() + 4
@@ -132,8 +163,8 @@ def feed(proc, seconds, stopping, include_local):
                             yield dict(kind="gap", reason=reason, count=total - losses[i])
                             losses[i] = total
                     yield dict(kind="pulse")
-                elif parts[0] == "E":
-                    item = target(parts, include_local)
+                elif parts[0] in ("E", "W", "D", "U"):
+                    item = target(parts, include_local, version)
                     if item:
                         yield item
                 elif raw == b"END" and proc.stdin.closed:
@@ -147,9 +178,10 @@ def feed(proc, seconds, stopping, include_local):
 def probe():
     try:
         with helper() as proc:
-            for _ in feed(proc, 0, lambda: True, False):
-                pass
-        for name, cell in coverage(ready=True).items():
+            for item in feed(proc, 0, lambda: True, False):
+                if item["kind"] == "ready":
+                    version = item["version"]
+        for name, cell in coverage(ready=True, version=version).items():
             print(f"{name:<19} {cell['status']:<14} {cell['reason']}")
         print("Attached and detached only. No traffic generated. Delivery untested.")
         return 0
@@ -160,13 +192,17 @@ def probe():
 
 def watch(monitor, seconds):
     ready = delayed = False
+    version = b"R"
     observed = set()
     processes = {}
     last = time.monotonic()
 
+    def attempts():
+        return sum(t.attempts for t in monitor.linux.values())
+
     def status(message):
-        monitor.send("STATUS", "Monitor", message, coverage=coverage(observed, ready),
-                     losses=dict(monitor.losses), targets=monitor.observations)
+        monitor.send("STATUS", "Monitor", message, coverage=coverage(observed, ready, version),
+                     losses=dict(monitor.losses), targets=attempts())
 
     try:
         with helper() as proc, engine.interrupts(lambda: ready) as stopping, engine.buffered(
@@ -175,12 +211,16 @@ def watch(monitor, seconds):
                 kind = item.pop("kind")
                 if kind == "ready":
                     ready = True
-                    status("LIVE events | Linux outbound attempts | executable name only"
-                           " | current user and network namespace | no bytes, payloads or delivery proof")
+                    version = item.get("version", b"R")
+                    meter = {b"R": "legacy helper, bytes unavailable",
+                             b"R2": "UDP attempted sizes, TCP byte hooks unavailable",
+                             b"R2T": "TCP reads and writes, UDP attempted sizes"}[version]
+                    status(f"LIVE events | Linux | {meter} | executable name only"
+                           " | current user and network namespace | no payloads or delivery proof")
                 elif kind == "pulse":
                     if time.monotonic() - last >= 30:
                         last = time.monotonic()
-                        status(f"Linux tracing active | {monitor.observations} attempts")
+                        status(f"Linux tracing active | {attempts()} attempts")
                 elif kind == "gap":
                     monitor.loss(item["reason"], item["count"])
                 elif kind in ("lag", "caught_up"):
@@ -206,7 +246,10 @@ def watch(monitor, seconds):
                         change = "KNOWN " if peer in monitor.baseline else "NEW "
                     monitor.seen.add(peer)
                     monitor.observations += 1
-                    monitor.targets[app] += 1
+                    if app not in monitor.linux:
+                        monitor.linux[app] = reports.LinuxTotals()
+                    if monitor.linux[app].record(proto, item):
+                        observed.update(("measured", proto[:3] + "-bytes"))
                     if lifetime not in processes:
                         if len(processes) >= 4096:
                             processes.pop(next(iter(processes)))
@@ -214,11 +257,20 @@ def watch(monitor, seconds):
                     owner = dict(component="Linux event candidate", confidence="name-only", method=METHOD,
                                  process=processes[lifetime], lifetime="process start and executable inode",
                                  user_scope="current user", role="candidate")
-                    action = "connect" if proto.startswith("tcp") else "send"
-                    monitor.send("TARGET", app, f"{change}{proto} {action} attempt to {ip} port {port}"
-                                 " | name only | delivery unknown", subject=owner, direction="outbound",
-                                 outcome="unknown", time_basis="Linux monotonic estimate", **item)
-        status(f"Linux tracing stopped | {monitor.observations} attempts")
+                    common = dict(subject=owner, outcome="unknown", time_basis="Linux monotonic estimate")
+                    if "operation" in item:
+                        write = item["operation"] == "write"
+                        verb = "written to" if write else "read from"
+                        monitor.send("TCP_IO", app, f"{change}{proto} {item['tcp_bytes']:,} B {verb}"
+                                     f" {ip} port {port} | name only | socket I/O",
+                                     direction="outbound" if write else "inbound", **common, **item)
+                    else:
+                        action = "connect" if proto.startswith("tcp") else "send"
+                        if "udp_attempted_bytes" in item:
+                            action += f" {item['udp_attempted_bytes']:,} B"
+                        monitor.send("TARGET", app, f"{change}{proto} {action} attempt to {ip} port {port}"
+                                     " | name only | delivery unknown", direction="outbound", **common, **item)
+        status(f"Linux tracing stopped | {attempts()} attempts")
     except engine.Unavailable as exc:
         monitor.send("GAP", "Monitor", f"{exc} | no settings changed", missing_flows=None)
         raise

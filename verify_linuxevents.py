@@ -1,5 +1,6 @@
 """Opt-in Linux loopback test. A private copy of Python plays a named client."""
 import argparse
+from collections import Counter
 from contextlib import ExitStack
 import os
 from pathlib import Path
@@ -18,6 +19,8 @@ from verify_sampling import Trial
 def exercise(attempts, rate):
     trial = Trial(attempts, rate)
     delays = []
+    observed_bytes = Counter()
+    reads = Counter()
     gaps = 0
 
     def receive(kind, app, detail, **fields):
@@ -26,11 +29,23 @@ def exercise(attempts, rate):
             trial.ready.set()
         if kind == "GAP":
             gaps += 1
-        if kind == "TARGET" and app == "OpenCode":
-            proto = fields["protocol"]
-            if (proto, fields["ip"], fields["port"]) in trial.targets:
-                trial.observed[proto, fields["local_port"]] += 1
+        if kind not in ("TARGET", "TCP_IO") or app != "OpenCode":
+            return
+        proto, ip, port = fields["protocol"], fields["ip"], fields["port"]
+        local = fields["local_port"]
+        if (proto, ip, port) in trial.targets:
+            key = proto, local
+            if kind == "TARGET":
+                trial.observed[key] += 1
                 delays.append(fields["kernel_delay_ms"])
+                if proto.startswith("udp"):
+                    observed_bytes[key] += fields.get("udp_attempted_bytes", 0)
+            elif fields["operation"] == "write":
+                observed_bytes[key] += fields["tcp_bytes"]
+        # The controlled receiver runs in this same process. It reads
+        # exactly one byte per TCP connection, in the reverse direction.
+        if fields.get("operation") == "read" and (proto, ip, local) in trial.targets:
+            reads[proto, port] += fields["tcp_bytes"]
 
     with ExitStack() as stack:
         trial.listen(stack)
@@ -54,6 +69,14 @@ def exercise(attempts, rate):
     extras = len(set(trial.observed) - trial.times.keys())
     missed = len(trial.times.keys() - trial.observed.keys())
     print("misses", missed, "duplicates", duplicates, "extras", extras, "gaps", gaps)
+    expected = Counter({k: 1 for k in trial.times})
+    expected_reads = Counter({k: 1 for k in trial.times if k[0].startswith("tcp")})
+    print("TCP written and UDP attempted byte matches", sum(observed_bytes[k] == 1 for k in expected),
+          "/", len(expected), "TCP read matches", sum(reads[k] == 1 for k in expected_reads),
+          "/", len(expected_reads))
+    if observed_bytes != expected or reads != expected_reads:
+        print("Missing or incorrect byte measurements")
+        return 1
     if delays:
         delays.sort()
         print("kernel to reader ms p95", delays[(95 * len(delays) - 1) // 100], "max", delays[-1])

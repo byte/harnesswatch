@@ -112,7 +112,7 @@ class Monitor:
         self.received = collections.Counter()
         self.losses = collections.Counter()
         self.decisions = collections.Counter()
-        self.targets = collections.Counter()
+        self.linux = {}
 
     def loss(self, reason, count=1):
         self.losses[reason] += count
@@ -185,9 +185,12 @@ class Monitor:
             self.send("GAP", "Monitor", f"{n:,} {reason} {unit}, incomplete coverage")
         for app in APPS:
             count = sum(k[0] == app for k in self.seen)
-            if self.targets and count:
-                self.send("TOTAL", app, f"{count} targets | {self.targets[app]} outbound attempts"
-                          " | bytes and delivery unknown", peers=count, attempts=self.targets[app])
+            if app in self.linux and count:
+                totals = self.linux[app]
+                self.send("TOTAL", app, f"{count} peers | {totals.attempts} outbound attempts"
+                          f" | {totals.describe()}", peers=count, attempts=totals.attempts,
+                          tcp_written=totals.sizes.get("write"), tcp_read=totals.sizes.get("read"),
+                          udp_attempted_bytes=totals.sizes.get("udp"), udp_missing_lengths=totals.missing)
             elif self.decisions and count:
                 permitted, blocked = self.decisions[app, "permitted"], self.decisions[app, "blocked"]
                 self.send("TOTAL", app, f"{count} decision targets | Windows permit records {permitted}"
@@ -1057,15 +1060,15 @@ class Display:
             self.peers.clear()
         if kind in ("TRANSFER", "END", "CLOSED", "ATTEMPT", "CONNECTED"):
             return False
-        if kind not in ("FIRST", "NEW", "KNOWN", "PEER", "DECISION", "TARGET"):
+        if kind not in ("FIRST", "NEW", "KNOWN", "PEER", "DECISION", "TARGET", "TCP_IO"):
             return True
         owner = fields.get("subject", {})
         key = (app, fields["ip"], fields["port"], fields["protocol"],
-               owner.get("component") or fields.get("component"), fields.get("outcome"))
+               owner.get("component") or fields.get("component"), fields.get("outcome"), fields.get("operation"))
         identity = (owner.get("version"), owner.get("image"), owner.get("method"),
                     tuple(owner.get("parents", ())), fields.get("interval"))
         prior = self.peers.pop(key, None)
-        if kind not in ("FIRST", "DECISION", "TARGET"):
+        if kind not in ("FIRST", "DECISION", "TARGET", "TCP_IO"):
             # A newly observed peer is immediately followed by FIRST.
             self.peers[key] = (clock_ns, None)
             visible = True
@@ -1194,7 +1197,7 @@ def main():
         if destination and destination["method"] == "local annotation":
             labels = [f"{k}={destination[k]}" for k in reports.CONTEXT if destination.get(k)]
             visible += " | unverified annotation " + ", ".join(labels)
-        if kind in ("FIRST", "TARGET") and args.verbose and args.include_local:
+        if kind in ("FIRST", "TARGET", "TCP_IO") and args.verbose and args.include_local:
             visible += f" | local port {extra.get('local_port') or 'unknown'}"
         if kind == "FIRST" and "pipe_read_ns" in extra:
             presented = time.clock_gettime_ns(time.CLOCK_MONOTONIC)

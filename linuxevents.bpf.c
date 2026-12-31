@@ -30,7 +30,12 @@ struct sock {
         struct { struct net *net; } skc_net;
     } __sk_common;
 };
-struct sk_buff { struct sock *sk; };
+struct sk_buff {
+    struct sock *sk;
+    __u32 len;
+    __u16 transport_header;
+    unsigned char *head, *data;
+};
 union flowi_uli { struct { __u16 sport, dport; } ports; };
 struct flowi4 { union flowi_uli uli; __u32 daddr; };
 struct flowi6 { union flowi_uli uli; struct in6_addr daddr; };
@@ -57,7 +62,8 @@ static __always_inline int family(const char *s)
     return 0;
 }
 
-static __always_inline int observe(struct sock *sk, void *flow, int udp_version)
+static __always_inline int observe(struct sock *sk, void *flow, int udp_version,
+                                   struct sk_buff *skb, char op, int amount)
 {
     __u32 zero = 0;
     struct scope *scope = bpf_map_lookup_elem(&config, &zero);
@@ -86,6 +92,8 @@ static __always_inline int observe(struct sock *sk, void *flow, int udp_version)
     if (!loss) return 0;
     struct target t = {};
     t.app = app;
+    t.operation = op;
+    t.amount = amount;
     t.time = bpf_ktime_get_ns();
     t.pid = bpf_get_current_pid_tgid() >> 32;
     t.start = BPF_CORE_READ(task, group_leader, start_boottime);
@@ -105,6 +113,18 @@ static __always_inline int observe(struct sock *sk, void *flow, int udp_version)
         } else goto unresolved;
     } else {
         t.protocol = 17;
+        /* skb_transport_offset in offset-based x86-64 kernels. Only read
+           pointer values for layout arithmetic, never the pointed-to data. */
+        __u64 head = (__u64)BPF_CORE_READ(skb, head);
+        __u64 data = (__u64)BPF_CORE_READ(skb, data);
+        __u16 off;
+        __u32 len;
+        if (head && data >= head && !BPF_CORE_READ_INTO(&off, skb, transport_header) &&
+            !BPF_CORE_READ_INTO(&len, skb, len) && data - head <= off) {
+            __u32 headers = off - (data - head) + 8;
+            if (len >= headers && len <= 0x7fffffff)
+                t.amount = len - headers;
+        }
         t.version = udp_version;
         if (udp_version == 4) {
             struct flowi4 *v4 = flow;
@@ -131,21 +151,40 @@ unresolved:
 SEC("fentry/tcp_connect")
 int tcp_target(__u64 *ctx)
 {
-    return observe((void *)ctx[0], 0, 0);
+    return observe((void *)ctx[0], 0, 0, 0, 'E', -1);
 }
 
 SEC("fentry/udp_send_skb")
 int udp4_target(__u64 *ctx)
 {
     struct sk_buff *skb = (void *)ctx[0];
-    return observe(BPF_CORE_READ(skb, sk), (void *)ctx[1], 4);
+    return observe(BPF_CORE_READ(skb, sk), (void *)ctx[1], 4, skb, 'U', -1);
 }
 
 SEC("fentry/udp_v6_send_skb")
 int udp6_target(__u64 *ctx)
 {
     struct sk_buff *skb = (void *)ctx[0];
-    return observe(BPF_CORE_READ(skb, sk), (void *)ctx[1], 6);
+    return observe(BPF_CORE_READ(skb, sk), (void *)ctx[1], 6, skb, 'U', -1);
+}
+
+/* Only positive returns count. Neither entry buffer nor message is read.
+   The loader checks function signatures before enabling these programs. */
+SEC("fexit/tcp_sendmsg")
+int tcp_write(__u64 *ctx)
+{
+    int written = ctx[3];
+    if (written <= 0) return 0;
+    return observe((void *)ctx[0], 0, 0, 0, 'W', written);
+}
+
+SEC("fexit/tcp_recvmsg")
+int tcp_read(__u64 *ctx)
+{
+    int flags = ctx[3], received = ctx[5];
+    /* Exclude MSG_PEEK, MSG_TRUNC and MSG_ERRQUEUE. */
+    if (received <= 0 || (flags & (0x2 | 0x20 | 0x2000))) return 0;
+    return observe((void *)ctx[0], 0, 0, 0, 'D', received);
 }
 
 char hw_license[] SEC("license") = "GPL";
