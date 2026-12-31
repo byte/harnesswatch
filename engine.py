@@ -7,7 +7,7 @@ import time
 
 import diagnostics
 from eventsource import buffered, helper, stream, Unavailable
-from flows import Continuity, Flows
+from flows import Continuity, Flows, SampledFlows
 
 
 def capabilities(mode, observed=(), ready=False, diagnostics=True):
@@ -38,8 +38,8 @@ def capabilities(mode, observed=(), ready=False, diagnostics=True):
         "direction": feature("direction", "TCP attempts when reported") if native else
                      cell("unavailable", "no initiator evidence"),
         "open": feature("open", "first socket description, may be inventory"),
-        "close": feature("close", "source removal, may differ from TCP close") if native else
-                 cell("unavailable", "no explicit removal"),
+        "close": cell("sampled", "estimated disappearance between snapshots") if sampled else
+                 feature("close", "source removal, may differ from TCP close"),
         "bytes": feature("bytes", "socket counters, separate initial values"),
         "hostname": cell("unavailable", "numeric peers, offline annotations only"),
         "diagnostics": cell("untested", "local records, live scan warns after 15s") if

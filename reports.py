@@ -434,7 +434,8 @@ class Comparison:
                                      method=context.get("method", "numeric socket only"),
                                      confidence=context.get("confidence", "unknown"),
                                      expires=context.get("expires"), observed=now.isoformat())
-        if not self.pinned.variants or (source == "events" and kind != "FIRST"):
+        if (not self.pinned.variants or (source == "events" and kind != "FIRST")
+                or (source == "sampled" and "sampled_flow" in fields)):
             return []
         identity = fields.get("subject", {})
         row = dict(context, profile=self.profile, workload=self.workload, scope=self.scope,
@@ -673,7 +674,7 @@ def review(path, pin=None, share=None):
                 active.pop(ref)
         if kind not in ("FIRST", "PEER", "KNOWN", "NEW"):
             continue
-        if source == "events" and kind != "FIRST":
+        if kind != "FIRST" and (source == "events" or (source == "sampled" and "sampled_flow" in row)):
             continue
         sources.add(source)
         app, addr, port, proto = key(row)
@@ -682,7 +683,7 @@ def review(path, pin=None, share=None):
         if not isinstance(identity, dict) or not isinstance(dest, dict):
             raise ValueError("invalid report attributes")
         owner_method = identity.get("method")
-        if owner_method not in ("kernel-path", "exit snapshot and recent CLI image",
+        if owner_method not in ("kernel-path", "sampled kernel path", "exit snapshot and recent CLI image",
                                 "recent kernel-path and socket image"):
             owner_method = None
         values = dict(app=app, ip=addr, port=port, protocol=proto, source=source,

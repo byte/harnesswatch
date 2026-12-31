@@ -124,7 +124,7 @@ class Monitor:
         return int(bool(self.losses["malformed"] and not self.observations))
 
     def observe(self, stamp, app, pid, proto, local, peer, rx, tx, component=None,
-                prior_socket=None, recorded=False):
+                prior_socket=None, recorded=False, sampled_flow=None):
         ip, port = peer
         key = app, ip, port
         sock = key, pid, proto, local
@@ -165,6 +165,8 @@ class Monitor:
         if hint:
             msg += f" | historical match only: {hint}"
         extra = {}
+        if sampled_flow is not None:
+            extra["sampled_flow"] = sampled_flow
         if recorded:
             extra["subject"] = dict(component=component, confidence="name-only",
                                     role="shared" if component == "shared-host" else "candidate")
@@ -205,7 +207,7 @@ def source_time(raw):
     return stamp.astimezone()
 
 
-def parse_nettop(stream, monitor, tick):
+def parse_nettop(stream, monitor, tick, samples=None):
     columns = {}
     owner = None
     headers = 0
@@ -222,10 +224,14 @@ def parse_nettop(stream, monitor, tick):
             label_col = row.index("")
             if headers and previous == monitor.process_rows:
                 monitor.loss("empty sample")
+            if samples:
+                samples.complete()
             previous = monitor.process_rows
             headers += 1
             stamp = now()
             pids = tick()
+            if samples:
+                samples.begin()
             owner = None
             candidate = False
             continue
@@ -272,12 +278,16 @@ def parse_nettop(stream, monitor, tick):
                     raise ValueError
                 app = getattr(owner, "app", owner)
                 token = (pid, getattr(owner, "start", None))
-                monitor.observe(stamp, app, token, proto, local, peer, rx, tx,
-                                getattr(owner, "component", None))
+                (samples or monitor).observe(stamp, app, token, proto, local, peer, rx, tx,
+                                             getattr(owner, "component", None))
         except (ValueError, IndexError):
             monitor.loss("malformed")
     if not headers or not monitor.process_rows:
         raise ValueError("no nettop process rows, check permissions or format")
+    if samples:
+        if previous == monitor.process_rows:
+            monitor.loss("empty sample")
+        samples.complete()
 
 
 def replay(paths, monitor):
@@ -883,12 +893,13 @@ class Evidence:
 def live(monitor, evidence, seconds):
     from macos import Lifetimes, feed
     start = last_header = last_status = time.monotonic()
+    last_wall = cadence_ms = None
     stop = threading.Event()
     stale = False
     headers = 0
     index = Lifetimes(classify, monitor.send)
     clock = engine.Continuity()
-    interval = 1
+    samples = engine.SampledFlows(monitor)
     worker = threading.Thread(target=index.run, args=(stop,), daemon=True)
     readers = engine.Readers(evidence, monitor.send)
 
@@ -896,7 +907,8 @@ def live(monitor, evidence, seconds):
         nonlocal stale
         delay = time.monotonic() - last_header
         if delay >= 3 and not stale:
-            monitor.send("GAP", "Monitor", "No nettop sample for three seconds")
+            monitor.send("GAP", "Monitor", "No nettop sample for three seconds",
+                         last_sample=last_wall, sample_age_ms=round(delay * 1000), missing_flows=None)
             stale = True
         if delay >= 10:
             raise ValueError("nettop stalled")
@@ -904,23 +916,29 @@ def live(monitor, evidence, seconds):
             raise ValueError("process collector stopped")
 
     def tick():
-        nonlocal last_header, last_status, stale, headers, interval
+        nonlocal last_header, last_status, stale, headers, last_wall, cadence_ms
+        previous_header = last_header
         before = time.clock_gettime_ns(time.CLOCK_MONOTONIC)
         last_header = time.monotonic()
         wall = time.time()
         after = time.clock_gettime_ns(time.CLOCK_MONOTONIC)
         gap = clock.check(wall, after / 1e6, last_header * 1000, (after - before) / 1e6)
-        if gap:
-            interval += 1
+        if headers:
+            cadence_ms = round((last_header - previous_header) * 1000)
+        if gap or stale:
+            interrupted = len(samples.active)
+            samples.reset()
             index.reset()
-            monitor.sockets.clear()
-            monitor.recent.clear()
-            monitor.send("GAP", "Monitor", gap.pop("reason") + ", starting a new coverage interval",
-                         interval=interval, **gap)
+            reason = gap.pop("reason") if gap else "late socket sample"
+            monitor.send("GAP", "Monitor", reason + ", starting a new coverage interval",
+                         interval=samples.interval, interrupted=interrupted,
+                         **(gap or {"missing_flows": None}))
         headers += 1
         if stale:
-            monitor.send("RECOVER", "Monitor", "Socket sampling resumed")
+            monitor.send("RECOVER", "Monitor", "Socket sampling resumed",
+                         last_sample=last_wall, recovered_at=wall, sample_interval_ms=cadence_ms)
             stale = False
+        last_wall = wall
         if headers == 1:
             coverage = engine.capabilities("sampled", diagnostics=bool(evidence))
             coverage["collector"] = dict(status="sampled", reason="nettop header, awaiting process rows")
@@ -928,11 +946,10 @@ def live(monitor, evidence, seconds):
                          "Short flows may be missed. TLS fields hidden. Ctrl+C stops.", coverage=coverage)
             readers.start()
         if last_header - last_status >= 60:
-            for sock in monitor.sockets.keys() - monitor.recent:
-                del monitor.sockets[sock]
-            monitor.recent.clear()
             monitor.send("STATUS", "Monitor", f"{monitor.observations:,} observations"
-                         f" | {len(monitor.seen)} distinct app/IP/port combinations")
+                         f" | {len(monitor.seen)} distinct app/IP/port combinations"
+                         f" | last sample interval {cadence_ms} ms", last_sample=last_wall,
+                         sample_interval_ms=cadence_ms, sample=headers, interval=samples.interval)
             last_status = last_header
         index.begin_sample()
         return index
@@ -941,7 +958,7 @@ def live(monitor, evidence, seconds):
     stream = feed(seconds, heartbeat)
     completed = False
     try:
-        parse_nettop(stream, monitor, tick)
+        parse_nettop(stream, monitor, tick, samples)
         if headers < seconds:
             raise ValueError("nettop exited before all samples arrived")
         completed = True
@@ -957,7 +974,11 @@ def live(monitor, evidence, seconds):
         if not completed or not usable:
             snapshot["coverage"]["collector"] = dict(status="unavailable", reason="incomplete sample")
         monitor.send("STATUS", "Monitor", f"{monitor.observations:,} socket observations in "
-                     f"{time.monotonic()-start:.1f}s{suffix}", interval=interval, **snapshot)
+                     f"{time.monotonic()-start:.1f}s{suffix}", interval=samples.interval,
+                     active=len(samples.active), sample=headers, last_sample=last_wall,
+                     sample_interval_ms=cadence_ms,
+                     sample_age_ms=round((time.monotonic() - last_header) * 1000) if headers else None,
+                     **snapshot)
     if not headers or not monitor.process_rows or not index.frames or index.failed:
         raise ValueError("incomplete live coverage, check process and nettop access")
 

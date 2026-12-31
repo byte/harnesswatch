@@ -149,6 +149,49 @@ class CollectorTests(unittest.TestCase):
         self.assertEqual(self.events[0][:2], ("PEER", "Amp"))
         self.assertEqual(self.m.losses["unresolved"], 1)
 
+    def test_sampled_disappearance_splits_counters_before_port_reuse(self):
+        captured = []
+        monitor = hw.Monitor(lambda k, a, d, **f: captured.append((k, f)))
+        tracker = hw.engine.SampledFlows(monitor)
+        rows = []
+        for sent in (42, 50, None, 201, 2, 8):
+            rows.extend([self.header, "Claude.99"])
+            if sent is not None:
+                rows.append(self.good.replace("42", str(sent)))
+        hw.parse_nettop(rows, monitor, lambda: {99: macos.Owner("Claude", 3, "CLI candidate")}, tracker)
+        self.assertEqual(monitor.traffic["Claude"], 14)
+        self.assertEqual(monitor.initial["Claude"], 245)
+        self.assertEqual(monitor.discontinuities["Claude"], 1)
+        self.assertEqual([f["flow"] for k, f in captured if k == "FIRST"], [1, 2, 3])
+        self.assertEqual([f["sent_delta"] for k, f in captured if k == "TRANSFER"], [8, 6])
+        ends = [f for k, f in captured if k == "END"]
+        self.assertEqual([e["reason"] for e in ends], ["absent from next sample", "counters decreased"])
+        self.assertTrue(all(e["estimated"] for e in ends))
+        self.assertEqual(len(tracker.active), 1)
+        self.assertEqual(len(monitor.sockets), 1)
+
+    def test_incomplete_sample_does_not_imply_a_confirmed_close(self):
+        tracker = hw.engine.SampledFlows(self.m)
+        rows = [self.header, "Claude.99", self.good, self.header, "Claude.99", self.good.replace("42", "xx")]
+        hw.parse_nettop(rows, self.m, lambda: {99: "Claude"}, tracker)
+        self.assertIn("missing from incomplete sample (estimated)", str(self.events))
+        self.assertFalse(tracker.active)
+        self.assertFalse(self.m.sockets)
+
+    def test_sampled_pid_reuse_and_clock_reset_break_comparisons(self):
+        tracker = hw.engine.SampledFlows(self.m)
+        for start, tx in [(2, 1), (3, 200), (3, 900)]:
+            if tx == 900:
+                tracker.reset()
+            tracker.begin()
+            tracker.observe("time", "Claude", (99, start), "tcp4", "local", ("1.1.1.1", 443),
+                            0, tx, "bundle component")
+            tracker.complete()
+        self.assertFalse(self.m.traffic)
+        self.assertEqual(tracker.serial, 3)
+        self.assertEqual(tracker.process_serial, 3)
+        self.assertEqual(tracker.interval, 2)
+
     def test_slow_cache_does_not_block_logs_or_network(self):
         started, release, other = threading.Event(), threading.Event(), threading.Event()
 

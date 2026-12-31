@@ -28,6 +28,19 @@ class ReportTests(unittest.TestCase):
                         detail="CANARY", destination=dict(host="service.example", operator="old"))
         self.file.write_text(json.dumps(self.row) + "\n")
 
+    def test_sampled_review_counts_new_lifecycles_once_and_preserves_legacy(self):
+        peer = dict(self.row, event="KNOWN", source="sampled", first_sent=5, first_received=7)
+        first = dict(peer, event="FIRST", flow=1)
+        rows = [dict(peer, sampled_flow=1), first,
+                dict(first, event="TRANSFER", sent_delta=3, received_delta=0),
+                dict(first, event="END", estimated=True), dict(peer, port=444)]
+        self.file.write_text("".join(json.dumps(r) + "\n" for r in rows))
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            reports.review(self.file, pin=self.pin)
+        self.assertEqual(out.getvalue().count("first sight | sent 5 B"), 2)
+        self.assertIn("growth | sent 3 B", out.getvalue())
+        self.assertEqual([r["count"] for r in reports.read(self.pin)], [1, 1])
+
     def test_review_matches_overlapping_sockets_and_keeps_initial_separate(self):
         first = dict(self.row, flow=1, first_sent=11, first_received=0)
         earlier = dict(first, flow=2, first_sent=19, time="2026-01-01T01:30:00+02:00")

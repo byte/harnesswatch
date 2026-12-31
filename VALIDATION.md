@@ -371,6 +371,12 @@ Regressions cover reversed cache batches, unrelated files, older reports with on
 
 `python3 -Bu verify_privacy.py` passed six denied outbound controls, 68 real first sightings in the IP-restricted CLI, private pinning, counts export, overwrite refusal and malformed replay. Its separate audited diagnostic scan found eight historical groups with no notices. Regression cases cover simultaneous flows, reversed order and time zones, unknown and zero readings, UDP re-use, interrupted intervals, invalid counters and contradictory peer identity.
 
+## Sampled lifecycles
+
+A six-header `--backend sampled --network-only --seconds 6 --save` watch of the running installations recorded 60 FIRST observations (25 Codex, 27 Amp, 3 Claude, 5 Antigravity), ten unique PEER notices, 22 TRANSFER changes and three estimated END events. The last header interval was 1,009 ms. Each app's sent and received growth reconciled with its changes. Review and pin counted 60 sightings, without adding the ten peer notices again. There were no GAP events. The check establishes internal consistency for observed samples only. It provides no evidence about sockets between samples.
+
+The 93 collector, event and report tests passed, including tuple reuse after absence, counter decreases, missing sample data, PID changes, clock resets, legacy reports and duplicate prevention.
+
 ## Baseline size and live comparison
 
 A controlled 10,000-row JSONL reference used one app, distinct numeric destinations and one version per peer. Over 40 repeated exact matches, process CPU time for `Comparison.annotate` fell from 107,738/119,948 µs to 84.5/322 µs at p50/p95. Parsing and preparing the reference increased from 418 to 1,381 ms. This is a synthetic lookup benchmark. The structural regression checks that comparison does not reparse other peers, and a CLI check verifies a single JSONL read with both legacy and pinned reports.
