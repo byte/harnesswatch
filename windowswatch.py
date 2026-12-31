@@ -83,7 +83,7 @@ class Tables(Api):
             data = c.create_string_buffer(size.value)
         raise OSError("unstable socket table")
 
-    def owner(self, pid, before):
+    def owner(self, pid, before, *, expected_image=None):
         # PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE
         process = self.open(0x101000, False, pid)
         check(process)
@@ -97,7 +97,12 @@ class Tables(Api):
                 raise ProcessLookupError
             image = c.create_unicode_buffer(32768)
             size = DWORD(len(image))
-            check(self.image(process, 0, image, c.byref(size)))
+            # Security audit events supply an NT device path. Query the same
+            # representation and compare the entire image, never just the name.
+            native = expected_image is not None
+            check(self.image(process, int(native), image, c.byref(size)))
+            if native and image.value.lower() != expected_image.lower():
+                raise ProcessLookupError
             if self.wait(process, 0) != 258:  # WAIT_TIMEOUT means still running
                 raise ProcessLookupError
             shared = image.value.lower().endswith("\\chatgpt.exe")

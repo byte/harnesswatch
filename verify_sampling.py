@@ -15,11 +15,11 @@ from verify_portable import selected
 
 
 @contextmanager
-def interpreter():
+def interpreter(windows_events=False):
     # Select the test interpreter in this verifier only. Keep the production
     # same-user checks, lifetime checks, public/local filter and sampler.
     if sys.platform != "darwin":
-        with selected(sys.platform):
+        with selected(sys.platform, windows_events=windows_events):
             yield
         return
     import macos
@@ -47,6 +47,45 @@ def bucket(seconds):
         if seconds < limit:
             return label
     return "1000+"
+
+
+@contextmanager
+def windows_decisions(trial):
+    """Run one future-only subscription on a dedicated thread during sampling."""
+    import windowsaudit
+    ready = threading.Event()
+    trial.native = Counter()
+
+    def consume():
+        try:
+            for row in windowsaudit.feed(0, trial.stop.is_set, True):
+                kind = row["kind"]
+                if kind == "ready":
+                    ready.set()
+                elif kind == "gap":
+                    trial.gaps["audit " + row["reason"]] += 1
+                elif kind == "decision" and row["lifetime"][0] == os.getpid():
+                    target = row["protocol"], row["ip"], row["port"]
+                    if target in trial.targets:
+                        if row["outcome"] == "permitted":
+                            trial.native[target[0], row["local_port"]] += 1
+                        else:
+                            trial.gaps["audit blocked"] += 1
+        except Exception as exc:
+            trial.errors.append("audit " + type(exc).__name__)
+            ready.set()
+
+    reader = threading.Thread(target=consume, daemon=True)
+    reader.start()
+    try:
+        if not ready.wait(6) or trial.errors:
+            raise RuntimeError("Windows events unavailable, check --backend events --capabilities")
+        yield
+    finally:
+        trial.stop.set()
+        reader.join(6)
+        if reader.is_alive():
+            raise RuntimeError("Windows events did not stop")
 
 
 @contextmanager
@@ -100,7 +139,8 @@ def compare_events(trial):
 
 
 class Trial:
-    def __init__(self, attempts, rate):
+    def __init__(self, attempts, rate, windows_events=False):
+        self.windows_events = windows_events
         self.attempts = attempts
         self.rate = rate
         self.ready = threading.Event()
@@ -135,7 +175,7 @@ class Trial:
     def listen(self, stack):
         for family, host in ((socket.AF_INET, "127.0.0.1"), (socket.AF_INET6, "::1")):
             for kind, name in ((socket.SOCK_STREAM, "tcp"), (socket.SOCK_DGRAM, "udp")):
-                if name == "udp" and sys.platform == "win32":
+                if name == "udp" and sys.platform == "win32" and not self.windows_events:
                     continue
                 server = stack.enter_context(socket.socket(family, kind))
                 server.settimeout(2)
@@ -254,6 +294,11 @@ class Trial:
                 count = len(all_keys.intersection(self.native))
                 print(proto, "native matched", count, "of", len(all_keys))
                 failed |= count != len(all_keys)
+            if self.windows_events and proto.startswith("udp"):
+                print("  Windows sampled UDP destinations unavailable")
+                if matched:
+                    failed = True
+                continue
             if not delivered["1000+"] or not matched["1000+"]:
                 inconclusive = True
         return 1 if failed else 2 if inconclusive else 0
@@ -261,9 +306,9 @@ class Trial:
     def run(self):
         monitor = hw.Monitor(self.event, include_local=True)
         seconds = 5 + (self.attempts + self.rate - 1) // self.rate
-        with ExitStack() as stack, interpreter():
+        with ExitStack() as stack, interpreter(self.windows_events):
             self.listen(stack)
-            stack.enter_context(compare_events(self))
+            stack.enter_context(windows_decisions(self) if self.windows_events else compare_events(self))
             worker = threading.Thread(target=self.sender, daemon=True)
             worker.start()
             try:
@@ -284,8 +329,16 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--attempts", type=int, default=1000)
     parser.add_argument("--rate", type=int, default=100)
+    parser.add_argument("--windows-events", action="store_true",
+                        help="also verify future WFP audit decisions against the same receiver")
     args = parser.parse_args()
+    if args.windows_events and sys.platform != "win32":
+        parser.error("--windows-events requires native Windows")
     if not 5 <= args.attempts <= 1000 or not 10 <= args.rate <= 250:
         parser.error("select 5..1000 attempts and 10..250 attempts/s per transport")
     print("Controlled interpreter, loopback only | no vendor classification test", flush=True)
-    raise SystemExit(Trial(args.attempts, args.rate).run())
+    try:
+        raise SystemExit(Trial(args.attempts, args.rate, args.windows_events).run())
+    except (OSError, RuntimeError, hw.engine.Unavailable) as exc:
+        print("INCONCLUSIVE", type(exc).__name__, "| check collector capabilities and loopback support")
+        raise SystemExit(2)

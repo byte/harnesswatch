@@ -2,7 +2,7 @@
 
 HarnessWatch shows public network connections from Claude, Codex and ChatGPT, Amp CLI, Google Antigravity and OpenCode CLI. It also checks local caches and logs for evidence of telemetry. It runs in the foreground, makes no network requests of its own, and leaves app settings unchanged.
 
-## Experimental Linux and Windows samplers
+## Experimental Linux and Windows watches
 
 Use Python 3.9+ as the same user as the harness. These development commands need no native helper.
 
@@ -20,17 +20,30 @@ py -3 harnesswatch.py --seconds 30
 py -3 harnesswatch.py --review session.jsonl
 ```
 
-Windows samples public IPv4 and IPv6 TCP peers. The adapter compares the process token user with the observer, rejects processes starting after table collection began and checks liveness after reading the executable path. A shared ChatGPT process remains a shared host. UDP remote addresses are unavailable with this adapter.
+By default Windows samples public IPv4 and IPv6 TCP peers. The adapter compares the process token user with the observer, rejects processes starting after table collection began and checks liveness after reading the executable path. A shared ChatGPT process remains a shared host. UDP remote addresses are unavailable with this adapter.
 
 Linux samples public TCP and connected UDP peers in the current network namespace. It matches socket inodes against the current user's file descriptors and rechecks process lifetime, executable, credentials and namespace. An executable name is a candidate, even if its owner is established. Generic interpreters and wrappers may be invisible. App identity, vendor sessions and native operation remain unqualified.
 
 Linux also asks the local kernel for TCP data byte counts on those matched sockets. The first reading may include earlier traffic. Only comparable readings contribute to growth, and sent bytes include retransmissions. Check the TCP_INFO reading count for gaps. A blocked, stale or missing reading leaves bytes unknown. UDP and Windows byte counts remain unavailable.
 
-Each experimental sampler polls once per second. Short sockets, permission restrictions, process races and shared descriptors can leave gaps. Neither sampler can establish direction, per-datagram recipients, complete byte totals or request fields. It never scans app files. Live events and diagnostic options are refused. Add `--include-local` for a single watch to include loopback and LAN peers and record source ports when available. This can expose private addresses in terminal scrollback and saved reports. A proxy, VPN, resolver or VM can hide the final destination. Guest, container, WSL and remote workspace ownership are unsupported. Keep reports from different environments separate and avoid counting forwarded traffic twice.
+Each experimental sampler polls once per second. Short sockets, permission restrictions, process races and shared descriptors can leave gaps. Neither sampler can establish direction, per-datagram recipients, complete byte totals or request fields. Neither scans app files. Linux refuses event mode. Both ports refuse app diagnostics. Add `--include-local` for a single watch to include loopback and LAN peers and record source ports when available. This can expose private addresses in terminal scrollback and saved reports. A proxy, VPN, resolver or VM can hide the final destination. Guest, container, WSL and remote workspace ownership are unsupported. Keep reports from different environments separate and avoid counting forwarded traffic twice.
 
 With `--include-local`, a separate status line counts bound UDP sockets without a visible peer by app and address family. Windows counts all matching UDP bindings. Linux counts sockets with no remote endpoint in its table. Counts appear when they change and private review shows peaks. An idle socket and a socket that just sent data can look identical. These counts add no peers, transfers or bytes to the totals.
 
 On Windows and Linux the sampler keeps reading while the terminal is slow. Up to three completed snapshots can wait for display. If a newer snapshot replaces an older one, the monitor reports the number skipped and starts a new coverage interval. A skipped snapshot can contain any number of connections. A three-second wait without a fresh sample warns, and a ten-second stall stops the watch with a failure. The last sample time, age and interval appear in private status records. A recovered reader starts a fresh interval.
+
+### Windows event mode
+
+Use this mode to look for short connections when the machine **already records** filtering platform decisions. First check availability, then start a foreground watch.
+
+```powershell
+py -3 harnesswatch.py --backend events --capabilities
+py -3 harnesswatch.py --backend events --seconds 30
+```
+
+This explicitly selects a local, future-only subscription to Windows Security events 5156 and 5157. The watch requires existing permission to query connection audit policy, enabled success auditing and access to the Security channel. It stops if these checks fail. It never enables auditing, requests elevation or changes firewall rules. The default watch continues to use snapshots.
+
+A DECISION line shows an outbound target that Windows permitted or blocked. The two outcomes are grouped separately. Block visibility depends on failure auditing. Audit records can include TCP and UDP targets, but do not prove an established connection, bytes sent, a particular datagram or server receipt. This mode has no startup socket inventory. Existing traffic, delayed decisions and processes that exit before attribution can be missed. The subscription receives connection records for other processes too. The reader discards them locally, withholds unverified destinations and retains no event XML, path, PID or account identity in reports. Add `--include-local` for loopback and LAN targets. Native Windows validation is pending.
 
 ## macOS quick start
 

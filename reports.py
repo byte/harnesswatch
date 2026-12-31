@@ -18,7 +18,7 @@ import sift_fields
 COLLECTOR = "M1.1"
 APPS = ("Claude", "Codex", "Amp", "Antigravity", "OpenCode")
 PROTOCOLS = ("tcp4", "tcp6", "udp4", "udp6")
-KINDS = ("FIRST", "ATTEMPT", "CONNECTED", "CLOSED", "END", "UNKNOWN",
+KINDS = ("DECISION", "FIRST", "ATTEMPT", "CONNECTED", "CLOSED", "END", "UNKNOWN",
          "TRANSFER", "PEER", "KNOWN", "NEW", "HISTORY", "CACHE", "MARKER",
          "LOG", "GAP", "RECOVER", "STATUS", "TOTAL", "UNVERIFIED")
 CONTEXT = ("host", "operator", "service", "purpose", "recipient")
@@ -399,6 +399,7 @@ class CaptureHealth:
     """Bounded summary of coverage evidence, separate from app signals."""
     def __init__(self):
         self.snapshot = self.reference = None
+        self.block_audit = None
         self.metrics = {}
         self.peak = {}
 
@@ -424,6 +425,10 @@ class CaptureHealth:
                                ("sample", "samples"), ("sample_interval_ms", "last sample interval ms")):
                 if row.get(key) is not None:
                     self.metrics[label] = measured(row[key])
+            if "windows_block_audit" in row:
+                if row.get("source") != "events" or type(row["windows_block_audit"]) is not bool:
+                    raise ValueError("invalid report Windows audit coverage")
+                self.block_audit = row["windows_block_audit"]
             if "udp_bindings" in row:
                 entries = row["udp_bindings"]
                 if (row.get("source") != "sampled" or not isinstance(entries, list)
@@ -461,8 +466,9 @@ class CaptureHealth:
                                ("malformed", "malformed rows")):
                 if key in losses:
                     self.metrics[label] = measured(losses[key])
-        elif row["event"] == "GAP":
+        elif row["event"] in ("GAP", "DECISION"):
             for key, label in (("queue_delay_ms", "output delay ms"),
+                               ("audit_delay_ms", "Windows audit delay ms"),
                                ("heartbeat_age_ms", "heartbeat age ms"),
                                ("interrupted", "interrupted observations")):
                 if key in row:
@@ -480,6 +486,9 @@ class CaptureHealth:
             if self.reference:
                 for change in coverage_changes(self.reference, snap):
                     print("  vs reference |", change)
+        if self.block_audit is not None:
+            scope = "permits and blocks" if self.block_audit else "permits only, block auditing disabled"
+            print(f"Windows audit policy | {scope} | delayed or missing records possible")
         if counts["GAP"] or counts["UNKNOWN"] or counts["UNVERIFIED"]:
             print(f"Coverage | {counts['GAP']} notices | {counts['UNKNOWN']} unknown destinations"
                   f" | {counts['UNVERIFIED']} unverified owners | missing connections unknown")
@@ -580,16 +589,17 @@ class Comparison:
                     return ["historical signal absent from reference" if kind == "HISTORY" else
                             "new local signal vs reference, peer unknown"]
             return []
-        if kind not in ("FIRST", "PEER", "NEW", "KNOWN"):
+        if kind not in ("FIRST", "DECISION", "PEER", "NEW", "KNOWN"):
             return []
         peer = key(dict(fields, app=app))
         now = dt.datetime.now(dt.timezone.utc)
         context = current(self.entries.get(peer), now)
         fields["destination"] = dict({k: context.get(k) for k in CONTEXT},
-                                     method=context.get("method", "numeric socket only"),
+                                     method=context.get("method", "Windows decision target" if kind == "DECISION"
+                                                        else "numeric socket only"),
                                      confidence=context.get("confidence", "unknown"),
                                      expires=context.get("expires"), observed=now.isoformat())
-        if (not self.pinned.variants or (source == "events" and kind != "FIRST")
+        if (not self.pinned.variants or (source == "events" and kind not in ("FIRST", "DECISION"))
                 or (source == "sampled" and "sampled_flow" in fields)):
             return []
         identity = fields.get("subject", {})
@@ -759,6 +769,7 @@ def review(path, pin=None, share=None):
     capture = CaptureHealth()
     peers = {}
     counters = {}
+    decisions = {}
     unassigned = {}
     udp = {}
     unknown = {}
@@ -787,7 +798,7 @@ def review(path, pin=None, share=None):
         if not isinstance(row.get("time"), str) or not isinstance(row.get("session", ""), str):
             raise ValueError("invalid report timestamp or session")
         sessions.add(row.get("session"))
-        if kind in ("STATUS", "GAP"):
+        if kind in ("STATUS", "GAP", "DECISION"):
             capture.record(row)
         if kind == "STATUS" and "diagnostic_reads" in row:
             checks = tuple(diagnostics.describe(row["diagnostic_reads"]))
@@ -860,9 +871,10 @@ def review(path, pin=None, share=None):
                 counters[token].record(row)
             if kind == "END":
                 active.pop(ref)
-        if kind not in ("FIRST", "PEER", "KNOWN", "NEW"):
+        if kind not in ("FIRST", "DECISION", "PEER", "KNOWN", "NEW"):
             continue
-        if kind != "FIRST" and (source == "events" or (source == "sampled" and "sampled_flow" in row)):
+        if kind not in ("FIRST", "DECISION") and (source == "events" or
+                                                    (source == "sampled" and "sampled_flow" in row)):
             continue
         sources.add(source)
         app, addr, port, proto = key(row)
@@ -871,7 +883,13 @@ def review(path, pin=None, share=None):
         if not isinstance(identity, dict) or not isinstance(dest, dict):
             raise ValueError("invalid report attributes")
         owner_method = identity.get("method")
-        if owner_method not in ("kernel-path", "sampled kernel path", "exit snapshot and recent CLI image",
+        if kind == "DECISION":
+            if (source != "events" or row.get("direction") != "outbound" or flow is not None
+                    or row.get("outcome") not in ("permitted", "blocked")
+                    or owner_method != "Windows audit and live image"
+                    or any(k in row for k in ("first_sent", "first_received", "sent_delta", "received_delta"))):
+                raise ValueError("invalid report Windows decision")
+        elif owner_method not in ("kernel-path", "sampled kernel path", "exit snapshot and recent CLI image",
                                 "recent kernel-path and socket image"):
             owner_method = None
         values = dict(app=app, ip=addr, port=port, protocol=proto, source=source,
@@ -891,7 +909,9 @@ def review(path, pin=None, share=None):
         if not isinstance(chain, list) or any(p not in APPS for p in chain):
             raise ValueError("invalid report parent")
         if token not in peers:
-            if proto.startswith("udp"):
+            if kind == "DECISION":
+                decisions[token] = Counter()
+            elif proto.startswith("udp"):
                 counters[token] = udp.setdefault((app, proto, "address observed"), PeerBytes())
             else:
                 counters[token] = PeerBytes()
@@ -904,6 +924,9 @@ def review(path, pin=None, share=None):
             entry["expires"] = dt.datetime.fromisoformat(entry["expires"]).isoformat()
         extend_range(entry, row["time"])
         entry["count"] += 1
+        if kind == "DECISION":
+            decisions[token][row["outcome"]] += 1
+            continue
         counters[token].record(row)
         if kind == "FIRST" and flow is not None:
             if ref in active or ref in unknown:
@@ -932,7 +955,7 @@ def review(path, pin=None, share=None):
         times[kind, app, summary].show()
     if omitted:
         print("GAP | evidence summary limit reached | omitted rows", omitted)
-    if peers or unassigned or udp:
+    if counters or unassigned or udp:
         print("Socket bytes | first readings can predate capture or repeat after gaps. "
               "Growth covers measured changes only. Neither establishes payload or receipt.")
     for (app, proto, visibility), values in sorted(udp.items()):
@@ -945,8 +968,12 @@ def review(path, pin=None, share=None):
         item["first"] = item["first"].isoformat()
         item["last"] = item["last"].isoformat()
         print(item["app"], item["protocol"], item["ip"], item["port"],
-              "| first sightings", item["count"], "|", item["first"], "through", item["last"])
-        if item["protocol"].startswith("udp"):
+              "| decisions" if token in decisions else "| first sightings",
+              item["count"], "|", item["first"], "through", item["last"])
+        if token in decisions:
+            print("  Windows outbound | permitted", decisions[token]["permitted"],
+                  "| blocked", decisions[token]["blocked"], "| bytes and delivery unknown")
+        elif item["protocol"].startswith("udp"):
             print("  UDP address may be cached. Socket bytes are shown separately.")
         else:
             print(counters[token].describe())

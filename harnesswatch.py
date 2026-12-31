@@ -111,6 +111,7 @@ class Monitor:
         self.missing_counters = 0
         self.received = collections.Counter()
         self.losses = collections.Counter()
+        self.decisions = collections.Counter()
 
     def loss(self, reason, count=1):
         self.losses[reason] += count
@@ -183,7 +184,12 @@ class Monitor:
             self.send("GAP", "Monitor", f"{n:,} {reason} {unit}, incomplete coverage")
         for app in APPS:
             count = sum(k[0] == app for k in self.seen)
-            if count:
+            if self.decisions and count:
+                permitted, blocked = self.decisions[app, "permitted"], self.decisions[app, "blocked"]
+                self.send("TOTAL", app, f"{count} decision targets | Windows permit records {permitted}"
+                          f" | block records {blocked} | bytes unknown",
+                          peers=count, permitted_records=permitted, blocked_records=blocked)
+            elif count:
                 def size(counter):
                     return f"{counter[app]:,} B" if app in counter else "unknown"
 
@@ -1041,15 +1047,15 @@ class Display:
             self.peers.clear()
         if kind in ("TRANSFER", "END", "CLOSED", "ATTEMPT", "CONNECTED"):
             return False
-        if kind not in ("FIRST", "NEW", "KNOWN", "PEER"):
+        if kind not in ("FIRST", "NEW", "KNOWN", "PEER", "DECISION"):
             return True
         owner = fields.get("subject", {})
         key = (app, fields["ip"], fields["port"], fields["protocol"],
-               owner.get("component") or fields.get("component"))
+               owner.get("component") or fields.get("component"), fields.get("outcome"))
         identity = (owner.get("version"), owner.get("image"), owner.get("method"),
                     tuple(owner.get("parents", ())), fields.get("interval"))
         prior = self.peers.pop(key, None)
-        if kind != "FIRST":
+        if kind not in ("FIRST", "DECISION"):
             # A newly observed peer is immediately followed by FIRST.
             self.peers[key] = (clock_ns, None)
             visible = True
@@ -1057,7 +1063,8 @@ class Display:
             visible = (not prior or clock_ns - prior[0] >= 30_000_000_000
                        or prior[1] not in (None, identity) or bool(fields.get("changes"))
                        or bool(fields.get("counter_continuation"))
-                       or owner.get("method") not in ("kernel-path", "sampled kernel path"))
+                       or owner.get("method") not in ("kernel-path", "sampled kernel path",
+                                                      "Windows audit and live image"))
             self.peers[key] = (clock_ns if visible else prior[0], identity)
         if len(self.peers) > 4096:
             self.peers.popitem(last=False)
@@ -1104,18 +1111,24 @@ def main():
     if args.include_local and (args.scan or args.replay or args.prepare):
         p.error("--include-local requires live observation")
     adapter = None
+    audit = None
     if sys.platform != "darwin" and not (args.review or args.replay):
         if sys.platform not in ("linux", "win32"):
             p.error("live monitoring unavailable on this platform")
         if args.scan or args.prepare or args.fields or args.reveal_titles or args.chrome_default:
             p.error("app diagnostics and native helper preparation require macOS")
-        if args.backend == "events":
-            p.error("this platform supports only sampled sockets")
-        import portable as adapter
         args.network_only = True
-        args.backend = "sampled"
-        if args.capabilities:
-            return adapter.probe(sys.platform, args.include_local)
+        if args.backend == "events":
+            if sys.platform != "win32":
+                p.error("this platform supports only sampled sockets")
+            import windowsaudit as audit
+            if args.capabilities:
+                return audit.probe()
+        else:
+            import portable as adapter
+            args.backend = "sampled"
+            if args.capabilities:
+                return adapter.probe(sys.platform, args.include_local)
     if args.prepare:
         from eventsource import prepare
         try:
@@ -1206,7 +1219,8 @@ def main():
         if sequence and source == mode:
             return
         source = mode
-        coverage = (adapter.Snapshot().coverage(sys.platform) if adapter else
+        coverage = (audit.coverage() if audit else
+                    adapter.Snapshot().coverage(sys.platform) if adapter else
                     engine.capabilities(source, diagnostics=not args.network_only))
         emit("STATUS", "Monitor", f"Source {source}", coverage=coverage)
 
@@ -1245,7 +1259,9 @@ def main():
                  (" | local peers included, downstream identity unknown" if args.include_local else "") +
                  (" | Chrome Default Claude cache enabled" if args.chrome_default else ""))
             try:
-                if adapter:
+                if audit:
+                    audit.watch(monitor, args.seconds)
+                elif adapter:
                     adapter.watch(monitor, sys.platform, args.seconds, now)
                 else:
                     engine.watch(monitor, evidence, args, live, select_mode)

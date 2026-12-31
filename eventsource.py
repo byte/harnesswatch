@@ -99,7 +99,7 @@ def helper(test=False):
 
 
 @contextmanager
-def buffered(events, capacity=4096):
+def buffered(events, capacity=4096, timeout=None):
     """Drain the native pipe independently of terminal, report and scan I/O."""
     pending = queue.Queue(maxsize=capacity)
     stopping = threading.Event()
@@ -129,7 +129,10 @@ def buffered(events, capacity=4096):
     def consume():
         slow = False
         while True:
-            value = pending.get()
+            try:
+                value = pending.get(timeout=timeout)
+            except queue.Empty:
+                raise Unavailable("Event reader heartbeat stopped") from None
             if value is None:
                 if error:
                     raise error[0]

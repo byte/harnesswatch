@@ -8,7 +8,7 @@ import time
 
 
 @contextmanager
-def selected(platform):
+def selected(platform, *, windows_events=False):
     # In this standalone verifier only, scope the production snapshot to
     # the interpreter. Use the regular local-peer option. Never substitute records
     # nor grant the CLI an option to assign these clients to a vendor.
@@ -23,10 +23,16 @@ def selected(platform):
         key = "candidate"
     elif platform == "win32":
         import windowswatch as adapter
-        image = os.path.normcase(sys.executable)
+        images = {os.path.normcase(sys.executable)}
+        if windows_events:
+            import ctypes as c
+            native = c.create_unicode_buffer(32768)
+            size = adapter.DWORD(len(native))
+            adapter.check(adapter.Tables().image(adapter.PTR(-1), 1, native, c.byref(size)))
+            images.add(os.path.normcase(native.value))
 
         def match(path):
-            if os.path.normcase(path) == image:
+            if os.path.normcase(path) in images:
                 return "verifier"
 
         key = "identify"
