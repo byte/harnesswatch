@@ -99,7 +99,10 @@ class ChromeEvidenceTests(unittest.TestCase):
         ref = {name: item["state"] for name, item in checks.items()}
         old = {name: ref[name] for name in diagnostics.BASE}
         self.assertIn("out of scope", diagnostics.changes(ref, old)[0])
-        self.assertEqual(len(list(diagnostics.describe(checks))), 8)
+        self.assertIn("OpenCode log", old)
+        self.assertEqual(set(checks) - set(old), {"Chrome Default Claude Sift"})
+        displayed = [line.split(" | ", 1)[0] for line in diagnostics.describe(checks)]
+        self.assertCountEqual(displayed, [*old, "Chrome Default Claude Sift"])
 
     def test_incompatible_modes_refuse_browser_access(self):
         for flag in (["--network-only"], ["--replay", "dummy"], ["--prepare"],
