@@ -35,6 +35,8 @@ def peer_text(p):
     if p.flows:
         lines.insert(2, f"{p.flows:,} observed flows   ·   TCP growth   ↑ {size(p.sent)}   ↓ {size(p.received)}"
                      if proto.startswith("tcp") else f"{p.flows:,} observed socket peers")
+    for label in reversed(p.builds):
+        lines.insert(3, label)
     if owner.get("parents"):
         lines.append("Observed chain   " + " → ".join([*reversed(owner["parents"]), app]))
     if owner.get("role") == "shared":

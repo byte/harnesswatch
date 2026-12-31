@@ -26,6 +26,7 @@ import policy
 import reports
 import services
 import sift_fields
+import versions
 
 APPS = reports.APPS
 # Historical DNS correlations only. Do not use these as identities or an allowlist.
@@ -1311,6 +1312,8 @@ def execute(args, adapter, audit, desktop=None):
             extra["changes"] = diff
             detail += " | " + ", ".join(diff)
         visible = f" | page title = {local_title}" if local_title else ""
+        if "version_context" in extra:
+            visible += " | " + versions.describe(extra["version_context"])
         destination = extra.get("destination")
         if destination and destination["method"] == "local annotation":
             labels = [f"{k}={destination[k]}" for k in reports.CONTEXT if destination.get(k)]
@@ -1437,6 +1440,8 @@ def execute(args, adapter, audit, desktop=None):
                 if monitor.portable_readers and not monitor.portable_readers.stop.is_set():
                     monitor.portable_readers.close()
                 monitor.summary()
+            if desktop is None:
+                comparison.builds.summary.show()
             if simulation:
                 simulation.show()
             return finish(monitor.result())

@@ -1,5 +1,9 @@
 # Platform validation
 
+## Version comparisons across destinations
+
+On Intel macOS, `python3 -Bu verify_baselines.py` passed ten real local receiver scenarios with temporary executables matching the Amp family. The check pinned the original watch, confirmed a repeat, then detected version 1 → 2 on the same destination and on a new port. Both saved reviews contained the transition. Host, operator, purpose, port and image changes were separately detected. Rollback to the original metadata produced no change and the reference remained byte-identical and read-only. All test labels and versions were controlled inputs. `python3 -B -m unittest -q test_versions test_reports test_dashboard test_inbox` passed 57 tests. Real vendor upgrades and Linux and Windows version transitions remain unqualified.
+
 ## Policy preview
 
 On Intel macOS, `python3 -Bu verify_display.py --attempts 100 --client opencode --preview` generated real short TCP connections with a controlled executable. A temporary work-profile draft proposed denying that executable’s loopback destination. The first run recorded 77 hypothetical denies and 23 indeterminate outcomes. In a second run with explicit timing diagnostics there were 72 hypothetical denies and 28 indeterminate outcomes. All 28 lacked outbound direction at first sighting and later supplied an ATTEMPT. The second run observed 100 FIRST, ATTEMPT, CONNECTED and END records apiece with no extras or notices at 99.87 attempts/s. FIRST output p95 was 8.014 ms. Both receivers got all 100 test bytes. No firewall was active in HarnessWatch. The two runs exercise timing and observation only, without running the vendor client.

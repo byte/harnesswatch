@@ -81,6 +81,17 @@ def run(folder):
                 raise RuntimeError(f"{name} comparison failed")
             if rows[0]["subject"]["version"] != version or not rows[0]["subject"]["image"]:
                 raise RuntimeError("missing test executable metadata")
+            transition = rows[0].get("version_context")
+            if version == "2":
+                if (not transition or transition.get("previous") != "1" or transition.get("current") != "2"
+                        or (receiver == second and "destination" not in transition["categories"])):
+                    raise RuntimeError("missing version comparison")
+                review = subprocess.run(CLI + ["--review", report], check=True, capture_output=True,
+                                        timeout=10, text=True)
+                if "Amp Version transition 1 → 2" not in review.stdout:
+                    raise RuntimeError("missing version summary")
+            elif transition and transition["state"] == "Version transition":
+                raise RuntimeError("unexpected transition")
             print(name, expected or "no change")
             return report
 
@@ -90,6 +101,7 @@ def run(folder):
         prior = baseline.read_bytes()
         sample("repeat", [])
         sample("version", ["version changed"], version="2")
+        sample("version-port", ["new port"], version="2", receiver=second)
         sample("host", ["host changed"], host="two.example")
         sample("operator", ["operator changed"], operator="Other")
         sample("purpose", ["purpose changed"], purpose="sync")

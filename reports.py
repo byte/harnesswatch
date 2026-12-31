@@ -13,6 +13,7 @@ import threading
 
 import diagnostics
 import sift_fields
+import versions
 
 
 COLLECTOR = "M1.1"
@@ -561,6 +562,7 @@ class Comparison:
         self.scope = "local-and-public" if args.include_local else "public"
         self.entries = read_context(args.context)
         self.pinned = PinIndex()
+        self.builds = versions.Index()
         self.peers = set()
         self.notified = set()
         self.signals = set()
@@ -575,6 +577,7 @@ class Comparison:
                 if item.get("event") == "PIN":
                     item["image"] = image_id(item.get("image"))
                     self.peers.add(self.pinned.add(item)[:3])
+                    self.builds.pin(item)
                 elif item.get("event") == "SIGNALS":
                     if self.reference_evidence is not None or type(item.get("enabled")) is not bool:
                         raise ValueError("invalid report signal reference")
@@ -606,6 +609,7 @@ class Comparison:
             result = []
             if self.reference_collector and "coverage" in fields:
                 snapshot = collector_snapshot(source, fields)
+                self.builds.current = snapshot
                 final = "active" in fields
                 if snapshot and (final or snapshot["collector"] in ("verified", "sampled")):
                     fields["reference_collector"] = self.reference_collector
@@ -670,6 +674,7 @@ class Comparison:
         if token in self.notified:
             return []
         result = self.pinned.compare(*token)
+        self.builds.check(source, app, fields, self.reference_collector, result)
         if result:
             self.notified.add(token)
         return result
@@ -890,6 +895,7 @@ class PeerBytes:
 def review(path, pin=None, share=None, simulation=None):
     counts = Counter()
     capture = CaptureHealth()
+    transitions = versions.Summary()
     peers = {}
     counters = {}
     decisions = {}
@@ -1027,6 +1033,8 @@ def review(path, pin=None, share=None, simulation=None):
             continue
         sources.add(source)
         app, addr, port, proto = key(row)
+        if "version_context" in row:
+            transitions.record(app, row["version_context"])
         identity = row.get("subject", {})
         dest = row.get("destination", {})
         if not isinstance(identity, dict) or not isinstance(dest, dict):
@@ -1118,6 +1126,7 @@ def review(path, pin=None, share=None, simulation=None):
     if simulation:
         simulation.show()
     capture.show(counts)
+    transitions.show()
     if checks:
         print("Last local checks | ages at capture, not signal delivery times")
         for line in checks:

@@ -10,6 +10,7 @@ from activity import History
 from inbox import Inbox
 import policy
 import reports
+import versions
 
 
 MAX_PEERS = 2048
@@ -40,6 +41,7 @@ class Peer:
     owner: dict = field(default_factory=dict)
     destination: dict = field(default_factory=dict)
     changes: tuple = ()
+    builds: tuple = ()
     notes: tuple = ()
     events: int = 0
     flows: int = 0
@@ -275,6 +277,13 @@ class Session:
                 self.omitted += 1
         self.peers.move_to_end(key)
         if kind in START:
+            if "version_context" in row:
+                entry = row["version_context"]
+                label = versions.describe(entry)
+                peer.builds = (label, *(old for old in peer.builds if old != label))[:8]
+                if entry["state"] == versions.CHANGED:
+                    self.inbox.add(row, label, lines=("Compared with the selected pin. Timing alone cannot show cause.",
+                                                      "See Connections for individual changes."))
             peer.notes = notes
             self.inbox.network(row, key, changed, notes)
             self.preview.record(row)
