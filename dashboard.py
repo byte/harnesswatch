@@ -165,6 +165,8 @@ class Dashboard:
         scope = "Public + local" if self.args.include_local else "Public peers"
         checks = ("Network only" if self.args.network_only else "OpenCode log"
                   if self.args.opencode_log else "Local diagnostics")
+        if self.args.upload_alert:
+            checks += "\nAlert at " + size(self.args.upload_alert)
         self.label(rail, "Observe only\n" + scope + "\n" + checks, anchor="w",
                    justify="left", size=13).pack(anchor="w")
         self.rail_note = self.label(rail, "", MUTED, justify="left", wraplength=148, size=12)

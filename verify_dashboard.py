@@ -24,7 +24,7 @@ def exercise(client, failure=False):
     else:
         baseline = client.parent / "reference.jsonl"
         baseline.write_text('{"app":"OpenCode","ip":"127.0.0.1","port":1}\n')
-        args.extend(["--baseline", str(baseline)])
+        args.extend(["--baseline", str(baseline), "--upload-alert", "1"])
 
     def setup(ui, root, *params):
         original(ui, root, *params)
@@ -111,6 +111,10 @@ def exercise(client, failure=False):
                         ui.protocol.set("TCP")
                         assert ui.details
                         ui.tabs["Inbox"].invoke()
+                        alerts = [a for a in ui.snapshot["alerts"]
+                                  if a.app == "OpenCode" and a.reason == "TCP upload threshold"]
+                        assert peer.sent and len(alerts) == 1 and alerts[0].important
+                        print("TCP growth", peer.sent, "bytes, upload alerts", len(alerts))
                         ui.search.set(f"127.0.0.1:{key[2]}")
                         assert len(ui.details) == 1
                         assert "100 records" in ui.text.get("1.0", "end")

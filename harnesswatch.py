@@ -27,6 +27,7 @@ import reports
 import services
 import sift_fields
 import versions
+import volume
 
 APPS = reports.APPS
 # Historical DNS correlations only. Do not use these as identities or an allowlist.
@@ -1189,11 +1190,16 @@ def main():
     p.add_argument("--workload", default="unspecified", help="short workload label without paths")
     p.add_argument("--profile", default="unspecified", help="short network profile name")
     mode.add_argument("--preview-catalog", type=Path, help="validate and preview an offline service catalog")
+    p.add_argument("--upload-alert", type=int, metavar="BYTES",
+                   help="alert once per harness on TCP sent growth or writes during a watch or --review")
     p.add_argument("--preview-rules", type=Path, help="simulate a local rule set against live or --review records")
     p.add_argument("--compare-rules", type=Path, help="reference policy for --preview-rules (default allow)")
     p.add_argument("--catalog", type=Path, help="apply advisory catalog labels for this watch only")
     p.add_argument("--context", type=Path, help="offline, expiring peer annotations (JSONL)")
     args = p.parse_args()
+    if args.upload_alert is not None and (not 1 <= args.upload_alert <= 2**63 - 1 or args.scan
+            or args.replay or args.prepare or args.capabilities or args.pin or args.share or args.preview_catalog):
+        p.error("--upload-alert requires a positive byte threshold on a live watch or private --review")
     if args.compare_rules and not args.preview_rules:
         p.error("--compare-rules requires --preview-rules")
     if args.preview_rules and (args.dashboard or args.preview_catalog or args.replay or args.scan or args.prepare
@@ -1288,6 +1294,7 @@ def execute(args, adapter, audit, desktop=None):
     source = "replay" if args.replay else "history" if args.scan else (
         "sampled" if args.backend == "sampled" else "events")
     display = Display(args.verbose)
+    uploads = volume.UploadWatch(args.upload_alert) if args.upload_alert else None
     output_lock = threading.RLock()
     closed = False
 
@@ -1338,6 +1345,9 @@ def execute(args, adapter, audit, desktop=None):
             verdict = simulation.record(dict(event=kind, app=app, source=source, time=at, **extra))
             if verdict:
                 visible += " | PREVIEW " + verdict.describe()
+        alert = uploads.observe(kind, app, extra) if uploads else None
+        if desktop is None and alert:
+            print(f"{at}  ALERT    {app:<12}  {alert}", flush=True)
         if desktop is None and (verdict or display.show(source, kind, app, extra, received)):
             print(f"{at}  {kind:<8} {app:<12}  {detail}{visible}", flush=True)
         if desktop or (out and not out.failed):
@@ -1349,7 +1359,7 @@ def execute(args, adapter, audit, desktop=None):
             if desktop:
                 changed = (ref is not None and "ip" in record and
                            (app, record["ip"], record.get("port")) not in ref)
-                desktop.record(record, changed, notes)
+                desktop.record(record, changed, notes, alert)
             if out and not out.failed:
                 out.write(record)
 
@@ -1387,7 +1397,7 @@ def execute(args, adapter, audit, desktop=None):
                 print("Preview rules unavailable or invalid. No policy applied.", file=sys.stderr)
                 return 1
         if args.review:
-            reports.review(args.review, args.pin, args.share, simulation)
+            reports.review(args.review, args.pin, args.share, simulation, uploads)
             return 0
         catalog = services.load(args.catalog) if args.catalog else {}
         comparison = reports.Comparison(args)
@@ -1442,6 +1452,8 @@ def execute(args, adapter, audit, desktop=None):
                 monitor.summary()
             if desktop is None:
                 comparison.builds.summary.show()
+                if uploads:
+                    uploads.show()
             if simulation:
                 simulation.show()
             return finish(monitor.result())

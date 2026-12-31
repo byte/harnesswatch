@@ -1,5 +1,9 @@
 # Platform validation
 
+## Per-harness upload alert
+
+On Intel macOS, `uv run --offline --python 3.13 python -Bu verify_dashboard.py` recorded 100 receiver-confirmed one-byte TCP sends and 100 flows. Of the 100 bytes, 74 appeared as subsequent growth and 26 as first readings. The one-byte test threshold produced exactly one priority Inbox group for OpenCode. This is a controlled process with that executable name. `python3 -B -W error::ResourceWarning -m unittest -q` ran 276 tests with one Windows-only skip. Tests cover independent apps, missing and interrupted readings, UDP, unassociated transfers during review, Linux TCP I/O and informational mute. No native Windows or Linux volume alert run was performed.
+
 ## Version comparisons across destinations
 
 On Intel macOS, `python3 -Bu verify_baselines.py` passed ten real local receiver scenarios with temporary executables matching the Amp family. The check pinned the original watch, confirmed a repeat, then detected version 1 → 2 on the same destination and on a new port. Both saved reviews contained the transition. Host, operator, purpose, port and image changes were separately detected. Rollback to the original metadata produced no change and the reference remained byte-identical and read-only. All test labels and versions were controlled inputs. `python3 -B -m unittest -q test_versions test_reports test_dashboard test_inbox` passed 57 tests. Real vendor upgrades and Linux and Windows version transitions remain unqualified.

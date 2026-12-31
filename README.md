@@ -180,6 +180,16 @@ A new pin from a watch with structured Sift evidence also records the set of non
 
 `--share` prints and writes only counts by allowlisted event type. It sends nothing. Output files refuse overwrites and symlink traversal. The private JSONL contains session-scoped process tokens, executable image UUIDs where available, app version, network addresses, timestamps, evidence summaries and user-supplied labels. Keep it on the machine.
 
+### Optional upload alert
+
+Add `--upload-alert 1048576` to a live CLI watch, dashboard or complete private live journal review for a 1 MiB threshold. The default is off. The threshold applies separately to each harness over the whole watch, across its observed peers. A new watch starts at zero. Example with the desktop view
+
+```sh
+python3 harnesswatch.py --dashboard --upload-alert 1048576
+```
+
+Each harness gets one alert at its first crossing. It appears in the terminal or as a priority Inbox group even if informational badges are muted. Only TCP sent growth or Linux TCP writes count. Initial readings, UDP, unresolved transfers and interrupted deltas are excluded. Short connections with only a first reading can contribute nothing. The threshold concerns measured volume alone. It cannot establish sensitive content, a specific recipient or receipt. The setting is never saved. Review recalculates against the threshold supplied for that review.
+
 ### Preview a policy without applying it
 
 On the desktop, select a row in Connections and choose **Preview rule**. The proposed rule starts with the current harness, latest component, available version and executable image, current profile, protocol, literal IP and port. An unavailable version or image is explicitly unrestricted. You can widen the address to a containing CIDR, enter a port range such as `400-500`, or include all components and versions. Press Return or Refresh to recalculate. Editing disables saving until the next valid preview.

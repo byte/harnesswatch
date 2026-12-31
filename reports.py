@@ -892,7 +892,7 @@ class PeerBytes:
                 f"{growth} | continued sockets skipped {self.continued}")
 
 
-def review(path, pin=None, share=None, simulation=None):
+def review(path, pin=None, share=None, simulation=None, uploads=None):
     counts = Counter()
     capture = CaptureHealth()
     transitions = versions.Summary()
@@ -916,11 +916,12 @@ def review(path, pin=None, share=None, simulation=None):
     enabled = set()
     checks = ()
     check_states = check_changes = None
-    for row in read(path, preview=not (pin or share or simulation)):
-        if simulation:
+    for row in read(path, preview=not (pin or share or simulation or uploads)):
+        if simulation or uploads:
             if row.get("collector") != COLLECTOR or row.get("source") not in ("sampled", "events"):
-                raise ValueError("invalid report for simulation, need a complete live journal")
-            simulation.record(row)
+                raise ValueError("invalid report for analysis, need a complete live journal")
+            if simulation:
+                simulation.record(row)
         kind = row["event"]
         if kind not in KINDS:
             raise ValueError("invalid report event")
@@ -1024,6 +1025,8 @@ def review(path, pin=None, share=None, simulation=None):
             extend_range(entry, row["time"])
             if kind == "TRANSFER":
                 counters[token].record(row)
+                if uploads:
+                    uploads.observe(kind, entry["app"], row)
             if kind == "END":
                 active.pop(ref)
         if kind not in ("FIRST", "DECISION", "TARGET", "TCP_IO", "PEER", "KNOWN", "NEW"):
@@ -1103,6 +1106,8 @@ def review(path, pin=None, share=None, simulation=None):
         entry["count"] += 1
         if kind in ("TARGET", "TCP_IO"):
             linux[token].record(proto, row)
+            if uploads and kind == "TCP_IO":
+                uploads.observe(kind, app, row)
             if flow is not None:
                 linux_connections[ref] = token, row["interval"], False
             continue
@@ -1125,6 +1130,8 @@ def review(path, pin=None, share=None, simulation=None):
         return
     if simulation:
         simulation.show()
+    if uploads:
+        uploads.show()
     capture.show(counts)
     transitions.show()
     if checks:

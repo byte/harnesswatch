@@ -191,12 +191,14 @@ class Session:
             self.error = error
             self.revision += 1
 
-    def record(self, row, changed=False, notes=()):
+    def record(self, row, changed=False, notes=(), alert=None):
         if row["source"] not in ("events", "sampled"):
             raise ValueError("live observations only")
         with self.lock:
             self.revision += 1
             self._apply(row, changed, notes)
+            if alert:
+                self.inbox.add(row, "TCP upload threshold", lines=(alert,), important=True)
 
     def _apply(self, row, changed, notes):
         app, kind = row["app"], row["event"]
