@@ -68,6 +68,35 @@ class EventTests(unittest.TestCase):
         two = self.f.subject(dict(first, image="another-image"))
         self.assertNotEqual(one["process"], two["process"])
 
+    def test_parent_inventory_order_reparent_exec_and_expiry(self):
+        child = row(initial=True)
+        parent = dict(row(token=2, initial=True),
+                      owner=dict(child["owner"], app="Claude", process=19, parent=10))
+        with patch("flows.time.monotonic", return_value=10):
+            self.f.accept(child)
+            self.f.accept(parent)
+            self.f.accept(dict(kind="pulse", at=11, dropped=0))
+            subject = next(d["subject"] for k, d in self.events if k == "FIRST")
+            self.assertEqual(subject["parents"], ["Claude"])
+            moved = dict(child["owner"], parent=1)
+            self.assertEqual(self.f.subject(moved)["parent"], subject["parent"])
+            self.f.subject(dict(parent["owner"], image="new"))
+            self.assertIsNone(self.f.subject(moved)["parent"])
+        with patch("flows.time.monotonic", return_value=71):
+            self.f.accept(dict(kind="pulse", at=71, dropped=0))
+        self.assertFalse(self.f.processes)
+        self.assertFalse(self.f.tokens)
+
+    def test_late_parent_window_and_retired_process_evidence(self):
+        child = dict(row()["owner"], retired=True)
+        with patch("flows.time.monotonic", return_value=1):
+            s = self.f.subject(child)
+            self.assertIn("socket image", s["method"])
+            self.assertNotIn("birth", s)
+        with patch("flows.time.monotonic", return_value=17):
+            self.f.subject(dict(child, process=19, parent=3))
+            self.assertIsNone(self.f.subject(child)["parent"])
+
     def test_local_filter_and_counter_reset(self):
         e = row()
         e["ip"] = "::ffff:127.0.0.1"

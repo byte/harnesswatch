@@ -2,6 +2,7 @@
 from collections import Counter, OrderedDict
 from datetime import datetime
 import ipaddress
+import time
 
 
 class Flows:
@@ -44,32 +45,65 @@ class Flows:
         self.monitor.send("END", item["app"], f"flow {item['token']} | {reason}",
                           at=at, flow=item["token"], reason=reason)
 
-    def subject(self, owner):
-        # Kernel unique IDs are transient join keys, never stored in a report.
+    def expire(self, now):
+        while self.processes:
+            first = next(iter(self.processes))
+            if now - self.processes[first]["seen"] < 60:
+                break
+            del self.processes[first]
+            self.tokens.pop(first)
+
+    def remember(self, owner):
+        # Join only on kernel lifetime IDs within a short rolling window.
+        now = time.monotonic()
+        self.expire(now)
         name = owner["process"]
+        identity = (owner["image"], owner.get("birth"), owner["app"])
         prior = self.processes.get(name)
-        if prior and prior[2:] != (owner["image"], owner.get("birth")):
-            # exec can preserve a process identifier but replace the image.
+        if prior and prior["identity"] != identity:
             del self.processes[name]
+            self.tokens.pop(name)
         if name not in self.processes:
             if len(self.processes) >= 4096:
                 stale, _ = self.processes.popitem(last=False)
-                self.tokens.pop(stale, None)
+                self.tokens.pop(stale)
             self.next_process += 1
             self.tokens[name] = self.next_process
-            self.processes[name] = (owner["app"], owner["parent"], owner["image"],
-                                    owner.get("birth"))
+            self.processes[name] = dict(identity=identity, parent=owner["parent"],
+                                        edge=None, created=now)
+        item = self.processes[name]
+        item["seen"] = now
         self.processes.move_to_end(name)
+        return item
+
+    def subject(self, owner):
+        name = owner["process"]
+        item = self.remember(owner)
         chain = []
-        parent = owner["parent"]
-        while parent in self.processes and len(chain) < 12:
-            app, parent, _, _ = self.processes[parent]
-            chain.append(app)
+        visited = {name}
+        parent_token = None
+        while len(chain) < 12:
+            parent = item["parent"]
+            if parent in visited or parent not in self.processes:
+                break
+            token = self.tokens[parent]
+            if item["edge"] is None:
+                if time.monotonic() - item["created"] > 15:
+                    break
+                item["edge"] = token
+            # A later exec or replacement must not inherit the previous edge.
+            if item["edge"] != token:
+                break
+            visited.add(parent)
+            parent_token = parent_token or token
+            item = self.processes[parent]
+            chain.append(item["identity"][2])
         return dict(component=owner["component"], version=owner["version"],
-                    process=self.tokens[name], parent=self.tokens.get(owner["parent"]),
+                    process=self.tokens[name], parent=parent_token,
                     user_scope="current user", lifetime="kernel unique ID and executable image",
                     role="shared" if owner["component"] == "shared-host" else "socket-owner",
-                    image=owner["image"], confidence="inferred", method="kernel-path",
+                    image=owner["image"], confidence="inferred",
+                    method="recent kernel-path and socket image" if owner.get("retired") else "kernel-path",
                     parents=chain, root=chain[-1] if chain else None)
 
     def accept(self, e):
@@ -79,6 +113,10 @@ class Flows:
             self.inventory[e["id"]] = e
             return
         if e["kind"] == "pulse":
+            self.expire(time.monotonic())
+            # Parent descriptions can follow children in startup inventory.
+            for item in self.inventory.values():
+                self.remember(item["owner"])
             for item in self.inventory.values():
                 self.apply(item)
             self.inventory.clear()

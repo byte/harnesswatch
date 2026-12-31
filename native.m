@@ -57,8 +57,7 @@ static int receiveBuffer(void) {
             len = sizeof(addr);
             if (getpeername(fd, (struct sockaddr *)&addr, &len)) continue;
         }
-        if (
-            len != sizeof(addr) || addr.sc_family != AF_SYSTEM ||
+        if (len != sizeof(addr) || addr.sc_family != AF_SYSTEM ||
             addr.ss_sysaddr != AF_SYS_CONTROL || !addr.sc_unit) continue;
         struct ctl_info info = {.ctl_name="com.apple.network.statistics"};
         if (ioctl(fd, CTLIOCGINFO, &info) || info.ctl_id != addr.sc_id) continue;
@@ -150,20 +149,58 @@ static NSString *family(NSString *exe) {
     return nil;
 }
 
+// Keep only previously checked, same-user harness identities. A dead PID
+// alone cannot recover an owner. Require the lifetime and socket image too.
+static NSMutableDictionary *recent;
+static double secondsNow(void) {
+    return mach_continuous_time() * (double)timebase.numer / timebase.denom / 1e9;
+}
+
+static void expireOwners(void) {
+    double now = secondsNow();
+    for (NSNumber *key in recent.allKeys) {
+        if ([recent[key][@"until"] doubleValue] <= now) [recent removeObjectForKey:key];
+    }
+}
+
+static NSDictionary *retiredOwner(pid_t pid, uint64_t key, NSString *image) {
+    if (!key || !image) return nil;
+    NSDictionary *entry = recent[@(key)];
+    if ([entry[@"until"] doubleValue] <= secondsNow() ||
+        [entry[@"pid"] intValue] != pid ||
+        ![image isEqual:entry[@"owner"][@"image"]]) return nil;
+    NSMutableDictionary *match = [entry[@"owner"] mutableCopy];
+    match[@"retired"] = @YES;
+    return match;
+}
+
 // Never forward command lines, executable paths or unselected applications.
 static NSDictionary *subject(NSDictionary *d) {
     pid_t pid = [d[@"processID"] intValue];
     if (pid <= 0 || (testPID && pid != testPID)) return nil;
+    NSString *socketImage = [d[@"uuid"] isKindOfClass:[NSString class]] ?
+        [d[@"uuid"] uppercaseString] : nil;
+    uint64_t key = [d[@"uniqueProcessID"] unsignedLongLongValue];
     char buf[PROC_PIDPATHINFO_MAXSIZE];
     NSString *path = proc_pidpath(pid,buf,sizeof(buf)) > 0 ? @(buf) : nil;
     NSString *app = testPID ? @"Loopback" : family(path);
     if (path && !app) return nil;
     Identity idn = {0};
     struct proc_bsdinfo bsd = {0};
-    uint64_t key = [d[@"uniqueProcessID"] unsignedLongLongValue];
+    Identity confirmed = {0};
     if (!app || !key || proc_pidinfo(pid,17,0,&idn,sizeof(idn)) != sizeof(idn) ||
         key != idn.unique || proc_pidinfo(pid,PROC_PIDTBSDINFO,0,&bsd,sizeof(bsd)) != sizeof(bsd) ||
-        proc_pidpath(pid,buf,sizeof(buf)) <= 0 || ![path isEqual:@(buf)]) {
+        proc_pidpath(pid,buf,sizeof(buf)) <= 0 || ![path isEqual:@(buf)] ||
+        proc_pidinfo(pid,17,0,&confirmed,sizeof(confirmed)) != sizeof(confirmed) ||
+        confirmed.unique != key || uuid_compare(confirmed.image, idn.image) != 0 ||
+        (socketImage && ![socketImage isEqual:[[[NSUUID alloc] initWithUUIDBytes:idn.image] UUIDString]])) {
+        // The task may also have exited between any two identity reads.
+        // A permission error, missing UUID or changed live task is no match.
+        if (key && recent[@(key)] &&
+            proc_pidinfo(pid, 17, 0, &confirmed, sizeof(confirmed)) == 0 && errno == ESRCH) {
+            NSDictionary *retired = retiredOwner(pid, key, socketImage);
+            if (retired) return retired;
+        }
         NSString *name = d[@"processName"];
         NSDictionary *aliases = @{@"Claude":@"Claude", @"Claude Helper":@"Claude",
             @"Codex":@"Codex", @"Codex (Aperitif":@"Codex", @"ChatGPT":@"Codex",
@@ -187,9 +224,13 @@ static NSDictionary *subject(NSDictionary *d) {
                 @"0123456789.-"] invertedSet]].location == NSNotFound) version=value;
     }
     NSString *image = [[[NSUUID alloc] initWithUUIDBytes:idn.image] UUIDString];
-    return @{@"app":app, @"component":component, @"image":image, @"version":version,
+    NSDictionary *owner = @{@"app":app, @"component":component, @"image":image, @"version":version,
              @"process":@(key), @"parent":@(idn.parent), @"uid":@(bsd.pbi_uid),
              @"birth":@(bsd.pbi_start_tvsec + bsd.pbi_start_tvusec / 1e6)};
+    if (!testPID && !uuid_is_null(idn.image) && (recent.count < 4096 || recent[@(key)])) {
+        recent[@(key)] = @{@"owner":owner, @"until":@(secondsNow() + 15), @"pid":@(pid)};
+    }
+    return owner;
 }
 
 static void watch(Ref src) {
@@ -200,6 +241,8 @@ static void watch(Ref src) {
     void (^record)(NSDictionary *) = ^(NSDictionary *d) {
         @autoreleasepool {
             if (!checked) {
+                // Some count notifications precede the process description.
+                if (![d[@"processID"] intValue]) return;
                 owner = subject(d);
                 checked = YES;
             }
@@ -259,6 +302,7 @@ int main(int argc, char **argv) {
         if (fcntl(STDOUT_FILENO, F_SETFL, O_NONBLOCK) < 0) return 3;
         initial = YES;
         mach_timebase_info(&timebase);
+        recent = [NSMutableDictionary dictionary];
         // Keep callback work serialized at the priority of a foreground watch.
         dispatch_queue_t queue = dispatch_queue_create("harnesswatch.events",
             dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL,
@@ -279,6 +323,7 @@ int main(int argc, char **argv) {
         dispatch_source_set_event_handler(timer, ^{
             update(mgr, ^{
                 initial = NO;
+                expireOwners();
                 if (!buffer) buffer = receiveBuffer();
                 emit(@{@"kind":@"pulse", @"sources":@(nextFlow), @"dropped":@(dropped),
                        @"buffer":@(buffer), @"hostFailures":deliveryFailures(),

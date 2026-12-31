@@ -59,6 +59,12 @@ A separate loaded 10,000-connection IPv4 TCP run began at a one-minute load aver
 
 During a simultaneous 32-second real app session, the collector reported 40 Codex, 24 Amp, 6 Antigravity and 3 Claude flows including inventory. All 13 distinct established public TCP peers in five lsof snapshots matched. It warned of delayed events, a late heartbeat, overdue and unfinished cache reads and an unavailable Statsig read. Review, pin, counts-only export and workload comparison succeeded. Neither timing nor evidence freshness is qualified at this load.
 
+### Post-exit attribution
+
+A temporary C client with the basename `amp` sent a four-byte IPv4 UDP datagram on loopback. After the monitor observed its first socket, it sent a second on a new socket and exited immediately. The receiver checked the bytes on both. The first implementation paired 49 of 50 clients and left one send unresolved. After rechecking for exit between identity reads, 100/100 pairs matched the same kernel process lifetime. All 100 second sockets used the recent identity cache. The real Amp application was not the sender in these tests.
+
+For a separate 100 clients that exited immediately after their **only** send, the receiver confirmed all 100. Four had a live matching path. The watcher also reported 96 Amp name hints without a verified owner. Hints omit endpoints and cannot be joined individually to the receiver. Exact attribution of first-seen dead processes remains unqualified. A separate metadata check on running applications found 37 Codex, 24 Amp, 7 Antigravity and 2 Claude socket records with matching image identifiers, and 11 Antigravity records without socket image identifiers. Missing socket identifiers preclude retired-owner matching.
+
 ## Additional runtime checks
 
 - In a separate load run the event engine handled 60,000 connected IPv4 UDP flows to a local receiver over 63.74 seconds, about 941/s. All first sightings and removals matched, with no sequence gaps or active entries left behind. The longest observed heartbeat interval was 1.23 seconds. This fell short of sustaining 1,000/s.
@@ -67,7 +73,7 @@ During a simultaneous 32-second real app session, the collector reported 40 Code
 - A separate network-only run tracked 354 flows over 604.8 seconds while other loopback tests were active. The command used 84.38 user and 26.20 system CPU seconds and peaked at about 68 MiB RSS as reported by macOS time. This includes startup and compilation. It overlapped the deliberately short process test, and the older helper flagged 49 identity gaps. It was a busy workload, so the proposed idle CPU budget remains unverified.
 - A sampled fallback run recorded 847 socket rows over 16 headers. Across 12 first peers, p50/p95/p99 time from header receipt to notification dispatch was 168/173/173 ms. Header cadence was 996/1179/1179 ms. This omits connections entirely between samples. No sampled completeness claim follows.
 - Pausing a dedicated helper for 6.25 seconds produced a delayed-heartbeat notice and a recovery. The reader continues draining during the grace period and fails if an active source has no heartbeat for 30 seconds.
-- The local regression suite includes 51 tests for the CLI, source failure, process identity, flow state, counters, report permissions, baseline comparisons, cache and WAL evidence, privacy and replay.
+- The local regression suite includes 53 tests for the CLI, source failure, process identity, flow state, counters, report permissions, baseline comparisons, cache and WAL evidence, privacy and replay.
 
 ## Boundaries
 
