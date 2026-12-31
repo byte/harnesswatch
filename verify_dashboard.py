@@ -82,8 +82,11 @@ def exercise(client, failure=False, tools=None, share_log=False):
                         return
                     assert "0 new, 1 historical" in ui.note.cget("text")
                     assert not any(a.app == "OpenCode" for a in ui.snapshot["alerts"])
-                    with log.open("ab") as f:
+                    # The new share record exists only on the old file.
+                    old = log.rename(log.with_suffix(".old"))
+                    with old.open("ab") as f:
                         f.write(line)
+                    log.touch(mode=0o600)
                 ui.activity.invoke()
                 with socket.socket() as server:
                     server.bind(("127.0.0.1", 0))
@@ -269,7 +272,7 @@ def exercise(client, failure=False, tools=None, share_log=False):
                     root.update_idletasks()
                     assert "1 new, 1 historical" in ui.note.cget("text")
                     assert ui.note.winfo_width() >= ui.note.winfo_reqwidth()
-                    print("Fixture only: share log alert, muted badge, exact jump and history separation")
+                    print("Fixture only: rotated share log alert, muted badge, exact jump and history separation")
                     stages.append("done")
                     return ui.close()
             elif stages[-1:] == ["pause"] and state == "Paused" and ui.pause.cget("text") == "New watch":

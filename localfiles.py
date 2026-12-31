@@ -17,13 +17,23 @@ def opencode_log(home):
     expected = metadata(root, path)
     handle = reader(root, path, expected)
     try:
-        info = os.fstat(handle.fileno())
-        if info.st_nlink != 1 or info.st_mode & 0o022:
-            raise PermissionError("shared log")
-        return handle, (info.st_dev, info.st_ino)
+        return handle, opencode_identity(handle)
     except BaseException:
         handle.close()
         raise
+
+
+def opencode_identity(handle):
+    """Check a pinned log again before draining it. Never follow an archive path."""
+    if os.name == "nt":
+        import msvcrt
+        import windowsfiles
+        return windowsfiles.log_identity(windowsfiles.Api(), msvcrt.get_osfhandle(handle.fileno()))
+    info = regular(os.fstat(handle.fileno()))
+    if (os.getuid() != os.geteuid() or info.st_nlink != 1
+            or info.st_mode & 0o022 or not info.st_mode & stat.S_IRUSR):
+        raise PermissionError("shared or unreadable log")
+    return info.st_dev, info.st_ino
 
 
 def directory(home, folder):

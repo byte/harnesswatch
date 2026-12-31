@@ -848,20 +848,40 @@ class Evidence:
 
     def opencode_log(self):
         source = "OpenCode log"
+        previous = self.handles.pop(source, None)
+        handle = None
         try:
+            # Always reopen the fixed path. Only a successful replacement
+            # permits a final bounded read on the previously pinned file.
             handle, identity = localfiles.opencode_log(self.home)
-            with handle:
-                if self.log_identity is not None and self.log_identity != identity:
-                    self.send("GAP", "Monitor", "OpenCode log rotated, earlier writes may be missing")
-                    self.offsets.pop(source, None)
-                historical = (self.log_identity != identity or source in self.gaps)
-                self.log_identity = identity
-                self.read_log(handle, source, "OpenCode", None, historical)
-                self.recover(source)
+            rotated = self.log_identity is not None and self.log_identity != identity
+            if rotated:
+                warning = "earlier writes may be missing"
+                if previous is not None:
+                    try:
+                        if localfiles.opencode_identity(previous) != self.log_identity:
+                            raise OSError("changed log identity")
+                        self.read_log(previous, source, "OpenCode", None, False)
+                        warning = "later old-file writes may be missed"
+                    except (OSError, ValueError):
+                        warning = "old log could not be drained safely"
+                self.send("GAP", "Monitor", f"OpenCode log rotated, {warning}")
+                self.offsets.pop(source, None)
+            historical = self.log_identity != identity or source in self.gaps
+            self.log_identity = identity
+            self.read_log(handle, source, "OpenCode", None, historical)
+            self.recover(source)
+            self.handles[source] = handle
+            handle = None
         except logsignals.UnknownLogFormat:
             self.gap("OpenCode log format unrecognized", source)
         except (OSError, ValueError) as exc:
             self.gap("OpenCode log unavailable", source, exc)
+        finally:
+            if previous is not None:
+                previous.close()
+            if handle is not None:
+                handle.close()
 
     def logs(self):
         if self.opencode_only:

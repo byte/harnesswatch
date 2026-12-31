@@ -102,6 +102,62 @@ class LogTests(unittest.TestCase):
         self.assertTrue(any("rotated" in detail for _, _, detail, _ in self.seen))
         self.assertNotIn("CANARY", str(self.seen))
 
+    def test_drain_share_once_and_keep_replacement_historical(self):
+        self.reader.poll()
+        pinned = self.reader.handles["OpenCode log"]
+        old = self.log.rename(self.root / "older")
+        with old.open("ab") as f:
+            f.write(b'timestamp=2026-01-01T00:00:00.123Z level=INFO run=abcdef12 '
+                    b'message="full sync" sessionID=ses_000000123456CANARY12345678\n')
+        self.log.write_bytes(LINE)
+        self.log.chmod(0o600)
+        self.reader.poll()
+        self.assertTrue(pinned.closed)
+        with old.open("ab") as f:
+            f.write(LINE)
+        self.reader.poll()
+        self.assertEqual([(k, fields["signal"]) for k, app, _, fields in self.seen if app == "OpenCode"],
+                         [("HISTORY", "runtime-opencode-prefix"), ("LOG", "share-sync"),
+                          ("HISTORY", "runtime-opencode-prefix")])
+        self.assertIn("later old-file writes", str(self.seen))
+        self.assertNotIn("CANARY", str(self.seen))
+        latest = self.reader.handles["OpenCode log"]
+        self.reader.close()
+        self.assertTrue(latest.closed)
+
+    @unittest.skipIf(os.name == "nt", "POSIX log permissions")
+    def test_refuse_unsafe_rotated_handle_without_losing_replacement(self):
+        for damage in ("shared", "unreadable", "alias", "format"):
+            with self.subTest(damage=damage):
+                self.reader.poll()
+                self.seen.clear()
+                old = self.log.rename(self.root / damage)
+                with old.open("ab") as f:
+                    f.write(b"CANARY\n" if damage == "format" else LINE)
+                if damage == "alias":
+                    os.link(old, self.root / "second")
+                elif damage != "format":
+                    old.chmod(0o666 if damage == "shared" else 0o200)
+                self.log.write_bytes(LINE)
+                self.log.chmod(0o600)
+                self.reader.poll()
+                self.assertEqual(self.state(), "checked")
+                self.assertIn("could not be drained safely", str(self.seen))
+                self.assertEqual([k for k, app, _, _ in self.seen if app == "OpenCode"], ["HISTORY"])
+                self.assertNotIn("CANARY", str(self.seen))
+
+    def test_denied_reopen_releases_old_log_without_draining(self):
+        self.reader.poll()
+        pinned = self.reader.handles["OpenCode log"]
+        with self.log.open("ab") as f:
+            f.write(LINE)
+        with patch("localfiles.opencode_log", side_effect=PermissionError):
+            self.reader.poll()
+        self.assertTrue(pinned.closed)
+        self.assertEqual(self.state(), "permission denied")
+        self.reader.poll()
+        self.assertEqual([k for k, app, _, _ in self.seen if app == "OpenCode"], ["HISTORY", "HISTORY"])
+
     def test_drift_does_not_certify_a_read(self):
         self.log.write_bytes(b'embedded ' + LINE)
         self.reader.poll()

@@ -1,5 +1,13 @@
 # Platform validation
 
+## OpenCode log rotation
+
+On Intel macOS 14.7.8, `uv run --offline --python 3.13 python -Bu verify_dashboard.py --share-log` exercised a real event watch and Aqua dashboard. Two controlled clients each sent 50 one-byte TCP messages to a local test receiver. The UI displayed 100 flows and 100 bytes. The only new share sync record was in a **temporary fixture** written after renaming the log. The muted application's important alert still appeared, Return opened the correct evidence, the private test value stayed hidden and the counts were one new and one historical. This tests detection across rotation, not a real OpenCode share or its delivery.
+
+Two polls of the installed CLI log found historical catalog failures and both groups of provider selection. No share signatures appeared in the bounded tail. The first poll reported an unread prefix, the second emitted no duplicates and closing released all handles. No vendor app was launched. Records outside the tail, intermediate rotations or subsequent writes to a retired log remain unknown.
+
+`python3 -B -W error::ResourceWarning -m unittest -q` ran 350 tests with one Windows-only skip. Rotation tests include unsafe permissions, aliases, unknown format, denied reopen, cursor separation, cleanup and redaction. The Windows handle path and Linux rotation still need native qualification.
+
 ## One-second native refresh
 
 On Intel macOS 14.7.8, Core i9-9880H, the optimized build kept the same refresh and delivery schedule. An offline comparison against 5ae4dfa used a temporary callback harness with a fixed owner and stubbed writer. Median CPU for three batches of 100,000 identical UDP callbacks went from 277.62 to 140.91 ms. Varying the birth time availability, inventory flag, counts, state, attempts, successes, transport, peer or local port produced one row per change. A changed process lifetime alone also produced a discontinuity on the new build. These are synthetic callback costs only.
