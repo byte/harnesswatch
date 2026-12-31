@@ -9,7 +9,7 @@ import time
 from eventsource import helper, stream
 
 
-def run(n, rate):
+def run(n, rate, only=None):
     ready = threading.Event()
     errors = []
     observed = collections.defaultdict(list)
@@ -57,6 +57,8 @@ def run(n, rate):
         for family, host in [(socket.AF_INET, "127.0.0.1"), (socket.AF_INET6, "::1")]:
             for mode in ("tcp", "udp", "sendto"):
                 label = mode + ("4" if family == socket.AF_INET else "6")
+                if only and only != label:
+                    continue
                 kind = socket.SOCK_STREAM if mode == "tcp" else socket.SOCK_DGRAM
                 with socket.socket(family, kind) as srv:
                     srv.settimeout(2)
@@ -133,7 +135,8 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--per-case", type=int, default=1000)
     parser.add_argument("--rate", type=int, default=100)
+    parser.add_argument("--only", choices=("tcp4", "udp4", "sendto4", "tcp6", "udp6", "sendto6"))
     args = parser.parse_args()
     if not 0 < args.per_case <= 10000 or not 0 < args.rate <= 1000:
         parser.error("select 1..10000 attempts per case and 1..1000 attempts per second")
-    raise SystemExit(run(args.per_case, args.rate))
+    raise SystemExit(run(args.per_case, args.rate, args.only))

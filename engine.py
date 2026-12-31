@@ -134,6 +134,7 @@ def watch(monitor, evidence, args, sampled, select_mode):
                          f"still tracked | {time.monotonic() - start:.1f}s elapsed",
                          counts=dict(flows.counts), active=len(flows.active),
                          last_heartbeat=last_pulse, interval=flows.interval,
+                         late_first_sightings=flows.late_flows,
                          losses=dict(monitor.losses), evidence_scan_age_s=readers.health())
 
 

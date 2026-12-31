@@ -114,6 +114,16 @@ class EventTests(unittest.TestCase):
             directory.chmod(0o755)
             self.assertFalse(usable(binary))
 
+    def test_late_source_warning_excludes_existing_inventory(self):
+        self.f.accept(dict(row(initial=True), ageMs=9000))
+        self.f.accept(dict(kind="pulse", at=11, dropped=0))
+        self.assertEqual(self.f.late_flows, 0)
+        self.f.accept(dict(row(token=2), ageMs=750))
+        self.assertEqual(self.f.late_flows, 1)
+        self.assertIn("GAP", self.kinds())
+        self.f.accept(dict(kind="pulse", at=12, dropped=0, undescribed=1))
+        self.assertEqual(self.kinds().count("GAP"), 2)
+
     def test_late_heartbeat_keeps_draining_and_recovers(self):
         from types import SimpleNamespace
         from eventsource import stream

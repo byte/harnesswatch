@@ -16,6 +16,8 @@ class Flows:
         self.tokens = {}
         self.next_process = 0
         self.dropped = 0
+        self.undescribed = 0
+        self.late_flows = 0
         self.interval = 1
 
     def reset(self, reason):
@@ -98,6 +100,10 @@ class Flows:
             return
         at = datetime.fromtimestamp(e["at"]).astimezone().isoformat(timespec="milliseconds")
         if kind == "pulse":
+            if e.get("undescribed", 0) > self.undescribed:
+                self.undescribed = e["undescribed"]
+                self.monitor.send("GAP", "Monitor",
+                                  "OS removed a source before metadata arrived, affected app unknown")
             if e["dropped"] > self.dropped:
                 self.monitor.loss("native pipe drops", e["dropped"] - self.dropped)
                 self.dropped = e["dropped"]
@@ -167,6 +173,14 @@ class Flows:
         label = f"flow {token} | {proto} {peer[0]} port {peer[1]}"
         if old is None:
             subject = self.subject(owner)
+            age = e.get("ageMs")
+            fields["socket_age_ms"] = age
+            if not e["initial"] and age is not None and age >= 500:
+                self.late_flows += 1
+                if self.late_flows == 1:
+                    self.monitor.send("GAP", "Monitor",
+                                      "Peer first seen over 500 ms after socket creation. "
+                                      "Delayed callbacks or socket reuse possible.")
             self.monitor.send("FIRST", app, label + " | " + subject["component"] +
                               (" | startup inventory" if e["initial"] else ""),
                               **fields, subject=subject, first_received=rx, first_sent=tx)

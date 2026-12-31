@@ -39,6 +39,8 @@ typedef struct {
 static pid_t testPID;
 static uint64_t nextFlow, sequence, dropped;
 static BOOL initial = YES;
+static uint64_t noDescription;
+static mach_timebase_info_data_t timebase;
 
 static void emit(NSDictionary *row) {
     NSMutableDictionary *msg = [row mutableCopy];
@@ -131,6 +133,7 @@ static NSDictionary *subject(NSDictionary *d) {
 static void watch(Ref src) {
     uint64_t token = ++nextFlow;
     __block NSDictionary *owner, *last;
+    __block NSNumber *age;
     __block BOOL checked = NO;
     void (^record)(NSDictionary *) = ^(NSDictionary *d) {
         @autoreleasepool {
@@ -155,7 +158,16 @@ static void watch(Ref src) {
             }
             NSString *proto = d[@"provider"];
             if (![@[@"TCP",@"UDP"] containsObject:proto]) return;
+            if (!age) {
+                uint64_t birth = [d[@"startAbsoluteTime"] unsignedLongLongValue];
+                uint64_t current = mach_continuous_time();
+                if (birth && birth <= current && timebase.denom) {
+                    double ms = (current - birth) * (double)timebase.numer / timebase.denom / 1e6;
+                    age = @(ms);
+                }
+            }
             NSDictionary *row = @{@"kind":@"flow", @"id":@(token), @"owner":owner,
+                @"ageMs":age ?: [NSNull null],
                 @"ip":ip ?: @"", @"port":@(port), @"local":@(local), @"proto":proto,
                 @"state":d[@"TCPState"] ?: @"", @"rx":d[@"rxBytes"] ?: [NSNull null],
                 @"tx":d[@"txBytes"] ?: [NSNull null], @"attempts":d[@"connectAttempts"] ?: @0,
@@ -170,6 +182,7 @@ static void watch(Ref src) {
     onDesc(src, record);
     onCount(src, record);
     onEnd(src, ^(Ref ignored) {
+        if (!checked) noDescription++;
         if (last) emit(@{@"kind":@"end", @"id":@(token)});
         last = nil;
     });
@@ -183,11 +196,17 @@ int main(int argc, char **argv) {
         if (!loadAPI()) return 2;
         if (fcntl(STDOUT_FILENO, F_SETFL, O_NONBLOCK) < 0) return 3;
         initial = YES;
-        dispatch_queue_t queue = dispatch_get_main_queue();
+        mach_timebase_info(&timebase);
+        // Keep callback work serialized at the priority of a foreground watch.
+        dispatch_queue_t queue = dispatch_queue_create("harnesswatch.events",
+            dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL,
+                                                    QOS_CLASS_USER_INITIATED, 0));
         Ref mgr = create(NULL, queue, ^(Ref src) { watch(src); });
         if (!mgr) return 3;
-        tcp(mgr);
-        udp(mgr);
+        dispatch_async(queue, ^{
+            tcp(mgr);
+            udp(mgr);
+        });
         static dispatch_source_t timer;
         timer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, queue);
         dispatch_source_set_timer(timer,dispatch_time(DISPATCH_TIME_NOW,100*NSEC_PER_MSEC),
@@ -195,7 +214,8 @@ int main(int argc, char **argv) {
         dispatch_source_set_event_handler(timer, ^{
             update(mgr, ^{
                 initial = NO;
-                emit(@{@"kind":@"pulse", @"sources":@(nextFlow), @"dropped":@(dropped)});
+                emit(@{@"kind":@"pulse", @"sources":@(nextFlow), @"dropped":@(dropped),
+                       @"undescribed":@(noDescription)});
             });
         });
         dispatch_resume(timer);
