@@ -81,6 +81,36 @@ def peer_text(p):
     return lines
 
 
+def evidence_badge(signals):
+    risks = []
+    if any(s.sensitive for s in signals):
+        risks.append("Title risk")
+    if any(s.sharing for s in signals):
+        risks.append("Share log")
+    suffix = "Title + share" if len(risks) == 2 else "".join(risks)
+    return f"Evidence  {len(signals)}" + ("  ·  " + suffix if suffix else "")
+
+
+def harness_note(app, data, args):
+    """Summarize the last diagnostic report independently of network filters."""
+    if app == ALL:
+        return "TCP growth or socket I/O only. First readings appear below.  — means unknown."
+    if args.network_only or (args.opencode_log and app != "OpenCode"):
+        return "Network only for this harness  ·  TCP growth or socket I/O  ·  — means unknown"
+    checks = [c["state"] for name, c in data["checks"].items()
+              if name.startswith(app + " ") or (app == "Claude" and name == "Chrome Default Claude Sift")]
+    if not checks:
+        status = "No local check reported"
+    elif len(checks) == 1:
+        status = "Local source " + checks[0]
+    else:
+        status = f"Last checks {checks.count('checked')}/{len(checks)} readable"
+    records = [s for s in data["signals"] if s.app == app]
+    new = sum(s.count for s in records if s.origin == "New record")
+    past = sum(s.count for s in records if s.origin == "History")
+    return f"{status}  ·  Local records {new:,} new, {past:,} historical  ·  TCP growth or I/O only"
+
+
 def evidence_text(s):
     lines = [f"{s.app}   /   {s.origin}   ·   {s.count:,} records", s.summary,
              "Last detected   " + s.times.discovery["last"].isoformat(timespec="seconds")]
@@ -146,6 +176,7 @@ class Dashboard:
         self.view = TABS[0]
         self.app = ALL
         self.version = -1
+        self.coverage_pulse = None
         self.snapshot = None
         self.details = {}
         self.visible_detail = None
@@ -241,10 +272,12 @@ class Dashboard:
             button = ttk.Button(bar, text=tab, width=0, command=lambda name=tab: self.switch(name))
             button.pack(side="left", padx=(0, 5))
             self.tabs[tab] = button
-        self.search_box = ttk.Entry(bar, width=14, textvariable=self.search)
-        self.search_box.pack(side="right")
-        self.find_label = self.label(bar, "Find", MUTED)
-        self.find_label.pack(side="right", padx=(5, 6))
+        find = tk.Frame(bar, bg=PAPER)
+        find.pack(side="right")
+        self.find_label = self.label(find, "Find", MUTED)
+        self.find_label.pack(side="left", padx=(5, 6))
+        self.search_box = ttk.Entry(find, width=14, textvariable=self.search)
+        self.search_box.pack(side="left", fill="x", expand=True)
         tools = tk.Frame(main, bg=PAPER)
         tools.pack(fill="x", pady=(1, 10))
         self.title = self.label(tools, "", size=16, bold=True, width=1, anchor="w")
@@ -606,7 +639,7 @@ class Dashboard:
                 if s.sensitive:
                     title = "Sift · possible chat title (redacted)"
                 yield (s.app, s.origin, s.summary), (s.app, s.origin, title, s.count, s.times.discovery["last"].astimezone().strftime("%H:%M:%S")), (
-                    "issue" if s.sensitive else "change" if s.changed else ""), lambda s=s: evidence_text(s)
+                    "issue" if s.sensitive or s.sharing else "change" if s.changed else ""), lambda s=s: evidence_text(s)
         elif self.view == "Inbox":
             for alert in data["alerts"]:
                 if self.app not in (ALL, alert.app) and alert.app != "Monitor":
@@ -641,10 +674,8 @@ class Dashboard:
         self.mute_button.configure(state="disabled" if self.app == ALL else "normal",
                                    text="Unmute info" if self.app in data["muted"] else "Mute info")
         self.read_button.configure(state="normal" if badges else "disabled")
-        n = len(data["signals"])
-        # Sensitive evidence stays visible even when the peer list is filtered.
-        sensitive = any(s.sensitive for s in data["signals"])
-        self.tabs["Evidence"].configure(text=f"Evidence  {n}" + ("  ·  Title risk" if sensitive else ""))
+        # Keep priority evidence visible even when the peer list is filtered.
+        self.tabs["Evidence"].configure(text=evidence_badge(data["signals"]))
         query = self.search.get().strip().casefold()
         # Stable row IDs preserve selection and scrolling during live updates.
         rows = {}
@@ -691,7 +722,7 @@ class Dashboard:
         self.title.configure(text=f"{title[self.view]}   ·   {len(rows)}")
         self.note.configure(text={
             "Connections": (f"Interval/process · Whole group totals · TCP growth or I/O · {data['group_omissions']} groups omitted"
-                            if self.grouped() else "TCP growth or socket I/O only. First readings appear below.  — means unknown."),
+                            if self.grouped() else harness_note(self.app, data, self.args)),
             "Evidence": "Local records only. A log or cache entry does not identify which connection carried it.",
             "Inbox": f"30s groups. Select a harness to mute informational badges. {data['evicted']} older groups omitted.",
             "Coverage": "Session-wide notices and latest reported capabilities. Unavailable features provide no assurance."
@@ -741,7 +772,9 @@ class Dashboard:
             self.version = -1
             self.root.after(250, self.tick)
             return
-        if self.version != status["revision"]:
+        if (self.version != status["revision"] or
+                (self.view == "Coverage" and self.coverage_pulse != status["pulse_at"])):
+            self.coverage_pulse = status["pulse_at"]
             self.version = status["revision"]
             self.snapshot = self.session.snapshot(self.grouped())
             self.refresh()

@@ -15,6 +15,12 @@ import reports
 import versions
 
 
+SHARE_ALERTS = {
+    "share-create": "Share attempt",
+    "share-sync": "Share sync attempt",
+    "share-sync-error": "Share sync failed",
+    "share-sync-http-error": "Share sync error",
+}
 MAX_PEERS = 2048
 MAX_GROUPS = 4096
 MAX_FLOWS = 16384
@@ -152,6 +158,7 @@ class Signal:
     summary: str
     times: reports.EvidenceTimes
     sensitive: bool
+    sharing: bool
     notes: tuple
     count: int
     changed: bool
@@ -223,8 +230,15 @@ class Session:
             self.inbox.read_through = min(through, self.inbox.serial)
             self.revision += 1
 
-    def pulse(self):
+    def pulse(self, checks=None):
         with self.lock:
+            if checks is not None:
+                # Update visible health promptly without forcing a full table
+                # redraw merely because the age of a read changed.
+                if (checks.keys() != self.checks.keys() or
+                        any(check["state"] != self.checks[name]["state"] for name, check in checks.items())):
+                    self.revision += 1
+                self.checks = checks
             now = time.monotonic()
             if self.last_pulse is not None:
                 self.cadence = now - self.last_pulse
@@ -295,13 +309,16 @@ class Session:
             times.record(row, count)
             sensitive = (row["signal"] in reports.SIFT_KEYS and
                          row.get("field_summary", {}).get("title_state") == "sensitive")
-            self.signals[key] = Signal(app, origin, summary, times, sensitive, notes,
+            # Removal and model selection do not indicate an outbound share attempt.
+            sharing = row["signal"] in SHARE_ALERTS
+            self.signals[key] = Signal(app, origin, summary, times, sensitive, sharing, notes,
                                        count + (old.count if old else 0),
                                        bool(row.get("changes") or old and old.changed))
             if kind != "HISTORY":
-                reason = "Possible chat title" if sensitive else summary.split(" | ")[0]
+                reason = ("Possible chat title" if sensitive else
+                          SHARE_ALERTS.get(row["signal"], summary.split(" | ")[0]))
                 self.inbox.add(row, reason, summary, (summary, *notes, "Local evidence only. Delivery unknown."),
-                               important=sensitive, count=count, target=("Evidence", key))
+                               important=sensitive or sharing, count=count, target=("Evidence", key))
             if len(self.signals) > MAX_SIGNALS:
                 self.signals.popitem(last=False)
                 self.omitted += 1

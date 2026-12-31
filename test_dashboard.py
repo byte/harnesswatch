@@ -171,6 +171,63 @@ class DesktopTests(unittest.TestCase):
             self.assertIn(value, text)
         self.assertNotIn("canary", repr(history) + text)
 
+    def test_desktop_pulse_updates_checks_without_redrawing_for_age(self):
+        monitor = hw.Monitor(lambda *args: None, None, False)
+        monitor.desktop = self.session
+        from unittest.mock import Mock
+        monitor.diagnostic_health = Mock()
+        for state, seconds, expected in (("pending", None, 1), ("checked", 1, 2), ("checked", 2, 2),
+                                         ("stale", 16, 3), ("unavailable", 17, 4)):
+            checks = {"OpenCode log": {"state": state, "last_success_s": seconds}}
+            monitor.diagnostic_health.snapshot.return_value = checks
+            monitor.pulse()
+            self.assertEqual(self.session.status()["revision"], expected)
+            self.assertEqual(self.session.snapshot()["checks"], checks)
+
+    def test_harness_note_separates_local_history_from_new_records(self):
+        from types import SimpleNamespace
+        args = SimpleNamespace(network_only=False, opencode_log=False)
+        self.send("HISTORY", signal="share-sync", entries=5)
+        self.send("LOG", signal="share-sync-error", entries=3)
+        self.send("LOG", "Claude", signal="finch-worker", entries=9)
+        self.send("STATUS", diagnostic_reads={"OpenCode log": {"state": "unavailable"},
+                                              "Claude log": {"state": "checked"},
+                                              "Chrome Default Claude Sift": {"state": "stale"}})
+        data = self.session.snapshot()
+        note = dashboard.harness_note("OpenCode", data, args)
+        self.assertIn("unavailable", note)
+        self.assertIn("3 new, 5 historical", note)
+        self.assertIn("1/2 readable", dashboard.harness_note("Claude", data, args))
+        self.assertIn("No local check reported", dashboard.harness_note("Amp", data, args))
+        args.opencode_log = True
+        self.assertIn("Network only", dashboard.harness_note("Claude", data, args))
+        self.assertEqual(dashboard.harness_note("OpenCode", data, args), note)
+        args.network_only = True
+        self.assertIn("Network only", dashboard.harness_note("OpenCode", data, args))
+
+    def test_share_alerts_distinguish_attempts_and_errors_even_when_muted(self):
+        self.session.mute("OpenCode")
+        self.send("HISTORY", signal="share-create")
+        self.assertFalse(self.session.snapshot()["alerts"])
+        for key in ("share-remove", "runtime-opencode-prefix", "catalog-fetch-failed"):
+            self.send("LOG", signal=key)
+        self.assertEqual(self.session.snapshot()["badges"], 0)
+        for key, label in (("share-create", "Share attempt"), ("share-sync", "Share sync attempt"),
+                           ("share-sync-error", "Share sync failed"), ("share-sync-http-error", "Share sync error")):
+            self.send("LOG", signal=key)
+            self.send("LOG", signal=key)
+            alert = self.session.snapshot()["alerts"][0]
+            self.assertTrue(alert.important and alert.badge)
+            self.assertEqual(alert.count, 2)
+            self.assertIn(label, dashboard.tray.recent([alert]))
+            self.assertNotIn("canary", repr(alert))
+        data = self.session.snapshot()
+        self.assertEqual(data["badges"], 4)
+        self.assertIn("Share log", dashboard.evidence_badge(data["signals"]))
+        self.send("HISTORY", "Claude", signal="sift-cache",
+                  field_summary=dict(title_state="sensitive", unmapped=0, empty=0, categories=[], names=[]))
+        self.assertIn("Title + share", dashboard.evidence_badge(self.session.snapshot()["signals"]))
+
     def test_share_evidence_is_not_network_delivery(self):
         self.send("LOG", signal="share-sync", entries=1)
         self.send("LOG", signal="share-sync", entries=2)

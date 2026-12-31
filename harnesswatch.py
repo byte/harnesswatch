@@ -119,6 +119,7 @@ class Monitor:
         self.decisions = collections.Counter()
         self.linux = {}
         self.desktop = None
+        self.diagnostic_health = None
         self.portable_readers = None
         self.log_late = False
 
@@ -129,7 +130,7 @@ class Monitor:
 
     def pulse(self):
         if self.desktop:
-            self.desktop.pulse()
+            self.desktop.pulse(self.diagnostic_health.snapshot() if self.diagnostic_health else None)
 
     def portable_status(self, message, **fields):
         readers = self.portable_readers
@@ -1483,6 +1484,8 @@ def execute(args, adapter, audit, desktop=None):
                 if args.opencode_log and checks["OpenCode log"]["state"] != "checked":
                     return 1
                 return result
+            if desktop and evidence:
+                monitor.diagnostic_health = evidence.health
             if evidence and (audit or adapter):
                 monitor.portable_readers = engine.Readers(evidence, emit)
             emit("STATUS", "Monitor", "Starting live collector" +

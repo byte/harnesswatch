@@ -6,7 +6,7 @@ import subprocess
 import sys
 import tempfile
 
-from dashboard_model import stamp
+from dashboard_model import SHARE_ALERTS, stamp
 from reports import APPS
 
 
@@ -22,6 +22,8 @@ def recent(alerts):
     for alert in alerts[:3]:
         app = alert.app if alert.app in APPS else "Monitor"
         kind = labels.get(alert.reason, "Priority" if alert.important else "Update")
+        if app == "OpenCode" and alert.important and alert.reason in SHARE_ALERTS.values():
+            kind = alert.reason
         items.append(f"{stamp(alert.last)}     {app}   ·   {kind}   ·   {alert.count:,} records")
     return "\n".join(items) or "No alerts recorded this watch"
 

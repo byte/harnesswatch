@@ -1,5 +1,11 @@
 # Platform validation
 
+## Per-harness checks and share warnings
+
+On Intel macOS 14.7.8 with Aqua Tk, `uv run --offline --python 3.13 python -Bu verify_dashboard.py --share-log` used a **temporary log fixture** and two disposable OpenCode-named clients. After the initial local check it appended a sync record, muted informational badges and verified a priority alert at the next read. Return selected the new evidence group with delivery unknown, leaving the historical group separate and the test value hidden. The normal and grouped views kept Find usable at 900 × 585. An independent receiver and the dashboard each counted 100 actual loopback connections and 100 bytes, 67 of them observed as subsequent TCP growth. There was no vendor session or share request.
+
+The regular `verify_dashboard.py` check recorded 100/100 connections and 100 bytes in network-only mode and exercised pause, restart and unavailable input. `python3 -B -W error::ResourceWarning -m unittest -q` ran 336 tests with one Windows-only skip. Unit tests cover check state changes, muted share attempts and failures, quiet history and removal, and redacted quick panel labels.
+
 ## Minimized monitoring
 
 Use `uv run --offline --python 3.13 python -Bu verify_idle.py --seconds 600 --with-evidence` on macOS with Aqua Tk. It minimizes a real event dashboard and generates no connections. The interval starts once minimized and attached. It includes remaining startup work and the measurement callbacks. One-second samples combine the dashboard and direct helpers using Darwin process counters, including reaped child CPU. RSS sums can double-count shared pages and miss peaks between samples. The first ten seconds are also broken out for diagnosis. The verifier returns 2 for incomplete coverage or sampling and 1 for missing the resource target on an otherwise complete run. Short or network-only diagnostics cannot qualify the target.

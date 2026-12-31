@@ -13,13 +13,22 @@ import harnesswatch
 from verify_display import CLIENT
 
 
-def exercise(client, failure=False, tools=None):
+def exercise(client, failure=False, tools=None, share_log=False):
     original = dashboard.Dashboard.__init__
     errors = []
     stages = []
     start = time.monotonic()
     ports = set()
     args = ["harnesswatch", "--dashboard", "--network-only", "--backend", "events", "--include-local"]
+    if share_log:
+        # Exercise an append during the real watch without opening a user's log.
+        args[args.index("--network-only")] = "--opencode-log"
+        log = client.parent.resolve() / ".local/share/opencode/log/opencode.log"
+        log.parent.mkdir(parents=True)
+        line = (b'timestamp=2026-12-31T00:00:00.123Z level=INFO run=abcdef12 '
+                b'message="full sync" sessionID=ses_000000123456CANARY12345678\n')
+        log.write_bytes(line)
+        log.chmod(0o600)
     if tools:
         args.extend(["--tool-map", str(tools)])
     if failure:
@@ -58,7 +67,7 @@ def exercise(client, failure=False, tools=None):
 
         def check():
             state = ui.session.status()["state"]
-            if time.monotonic() - start > 12:
+            if time.monotonic() - start > (22 if share_log else 12):
                 raise TimeoutError(state, stages)
             if failure:
                 if state == "Unavailable" and ui.footer.cget("text").startswith("Check"):
@@ -67,6 +76,14 @@ def exercise(client, failure=False, tools=None):
                     stages.append("unavailable")
                     return ui.close()
             elif not stages and state in ("Live", "Degraded") and ui.session.ready:
+                if share_log:
+                    if "Local source checked" not in ui.note.cget("text"):
+                        root.after(100, check)
+                        return
+                    assert "0 new, 1 historical" in ui.note.cget("text")
+                    assert not any(a.app == "OpenCode" for a in ui.snapshot["alerts"])
+                    with log.open("ab") as f:
+                        f.write(line)
                 ui.activity.invoke()
                 with socket.socket() as server:
                     server.bind(("127.0.0.1", 0))
@@ -93,6 +110,8 @@ def exercise(client, failure=False, tools=None):
                         assert ui.table.bbox(item) and ui.text.winfo_ismapped()
                         assert "Latest owner" in ui.text.get("1.0", "end")
                         assert peer.flows == total == 100
+                        if not share_log:
+                            assert "Network only" in ui.note.cget("text")
                         keyboard("Latest owner")
                         print(peer.flows, "flows,", total, "bytes, state", state,
                               "geometry", root.winfo_geometry(), "row", ui.table.bbox(item))
@@ -120,6 +139,7 @@ def exercise(client, failure=False, tools=None):
                         root.update_idletasks()
                         assert ui.footer.winfo_ismapped() and ui.text.winfo_ismapped()
                         assert ui.find_label.winfo_width() >= ui.find_label.winfo_reqwidth()
+                        assert ui.search_box.winfo_width() >= 60
                         assert ui.table.winfo_height() >= 102
                         groups = [ui.snapshot["groups"][k] for k, _ in ui.details.values()]
                         assert len(groups) == len({p.process_label for p in groups}) == 2
@@ -198,6 +218,9 @@ def exercise(client, failure=False, tools=None):
                         assert "OpenCode" in ui.snapshot["muted"]
                         ui.read_button.invoke()
                         assert ui.snapshot["badges"] == 0
+                        if share_log:
+                            stages.append("sharing")
+                            break
                         ui.tabs["Evidence"].invoke()
                         assert not ui.details
                         ui.tabs["Coverage"].invoke()
@@ -206,6 +229,28 @@ def exercise(client, failure=False, tools=None):
                         ui.pause.invoke()
                         stages.append("pause")
                         break
+            elif stages[-1:] == ["sharing"]:
+                alerts = [a for a in ui.snapshot["alerts"] if a.reason == "Share sync attempt"]
+                if alerts:
+                    alert, = alerts
+                    assert alert.badge and alert.important and "OpenCode" in ui.snapshot["muted"]
+                    assert "Share log" in ui.tabs["Evidence"].cget("text")
+                    ui.table.selection_set(next(i for i, (k, _) in ui.details.items() if k == alert.number))
+                    ui.table.focus_force()
+                    root.update()
+                    ui.table.event_generate("<Return>")
+                    root.update()
+                    assert ui.view == "Evidence" and len(ui.details) == 2
+                    text = ui.text.get("1.0", "end")
+                    assert "New record" in text and "delivery unknown" in text and "CANARY" not in text
+                    ui.by_process.set(False)
+                    ui.switch("Connections")
+                    root.update_idletasks()
+                    assert "1 new, 1 historical" in ui.note.cget("text")
+                    assert ui.note.winfo_width() >= ui.note.winfo_reqwidth()
+                    print("Fixture only: share log alert, muted badge, exact jump and history separation")
+                    stages.append("done")
+                    return ui.close()
             elif stages[-1:] == ["pause"] and state == "Paused" and ui.pause.cget("text") == "New watch":
                 ui.pause.invoke()
                 assert not ui.details and not ui.session.snapshot()["muted"]
@@ -225,6 +270,8 @@ def exercise(client, failure=False, tools=None):
 
     with patch.object(sys, "argv", args), patch.object(dashboard.Dashboard, "__init__", setup):
         with contextlib.ExitStack() as stack:
+            if share_log:
+                stack.enter_context(patch.object(Path, "home", return_value=client.parent.resolve()))
             clients = []
             for i in range(2):
                 command = [client]
@@ -247,5 +294,8 @@ if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as tmp:
         client = Path(tmp) / "opencode"
         subprocess.run(["/usr/bin/clang", "-x", "c", "-", "-o", client], input=CLIENT.encode(), check=True)
-        exercise(client)
-        exercise(client, failure=True)
+        if sys.argv[1:] == ["--share-log"]:
+            exercise(client, share_log=True)
+        else:
+            exercise(client)
+            exercise(client, failure=True)
