@@ -71,7 +71,7 @@ class LogSignalsTests(unittest.TestCase):
                     row.replace(b"selected", b"selected later"), row.replace(b"llm.provider=", b"")]
         self.assertEqual(self.check("OpenCode", b"\n".join(rejected) + b"\n"), ({}, 0))
         with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
+            root = Path(tmp).resolve()
             path = root / ".local/share/opencode/log/opencode.log"
             path.parent.mkdir(parents=True)
             path.write_bytes(row + b"\n" + row.replace(b"opencode", b"opencode-go") + b"\n" + other)
@@ -108,7 +108,7 @@ class LogSignalsTests(unittest.TestCase):
                     response.replace(b"shareID=", b"url="), error.replace(b"ERROR", b"INFO")]
         self.assertEqual(self.check("OpenCode", b"\n".join(rejected) + b"\n"), ({}, 0))
         with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
+            root = Path(tmp).resolve()
             path = root / ".local/share/opencode/log/opencode.log"
             path.parent.mkdir(parents=True)
             path.write_bytes(create + b"\n" + sync)

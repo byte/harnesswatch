@@ -834,7 +834,6 @@ class Evidence:
             ("Claude", roots / "Claude/main.log", "Umber Finch worker started"),
             ("Antigravity", roots / "Antigravity/language_server.log", "Clearcut HTTP"),
             ("Amp", self.home / ".cache/amp/logs/cli.log", "telemetry send failed"),
-            ("OpenCode", self.home / ".local/share/opencode/log/opencode.log", None),
         )
         for app, path, label in jobs:
             source = f"{app} log"
@@ -858,11 +857,12 @@ class Evidence:
                 self.recover(source)
             except OSError as exc:
                 self.gap(f"{app} log unavailable", source, exc)
+        self.opencode_log()
 
     def read_log(self, handle, path, app, label, historical):
         dates = {}
         cursor, matches, reset, omitted, skipped = logsignals.read(
-            handle, app, self.offsets.get(path), self.log_secret, dates, check_format=self.opencode_only)
+            handle, app, self.offsets.get(path), self.log_secret, dates, check_format=app == "OpenCode")
         self.offsets[path] = cursor
         if reset:
             self.send("GAP", "Monitor", f"{app} log {reset}, earlier records may be missing",

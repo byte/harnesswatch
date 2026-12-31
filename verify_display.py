@@ -64,6 +64,8 @@ def notice_category(line):
     # There may be traffic from other running apps. Never retain unknown text.
     for fragment, category in (
         (b" Output delayed over ", "output delayed"),
+        (b"log scan limited", "log history truncated"),
+        (b"log format unrecognized", "log format unrecognized"),
         (b"scan overdue", "overdue evidence"),
         (b"scan incomplete", "evidence incomplete at stop"),
         (b"Statsig database", "Statsig unavailable"),

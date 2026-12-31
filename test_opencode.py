@@ -70,6 +70,38 @@ class LogTests(unittest.TestCase):
         self.assertTrue(any("rotated" in detail for _, _, detail, _ in self.seen))
         self.assertNotIn("CANARY", str(self.seen) + str(self.reader.offsets))
 
+    @unittest.skipIf(os.name == "nt", "macOS default log set")
+    def test_default_mac_watch_rechecks_permissions_format_and_rotation(self):
+        reader = hw.Evidence(self.root, self.capture)
+        self.addCleanup(reader.close)
+        poll = reader.readers()[0]
+
+        def check(state):
+            poll()
+            self.assertEqual(reader.health.snapshot()["OpenCode log"]["state"], state)
+
+        check("checked")
+        self.log.chmod(0o666)
+        with self.log.open("ab") as handle:
+            handle.write(LINE)
+        check("permission denied")
+        self.log.chmod(0o600)
+        check("checked")
+        with self.log.open("ab") as handle:
+            handle.write(b"malformed CANARY record\n")
+        check("unavailable")
+        self.log.rename(self.root / "old")
+        self.log.write_bytes(LINE)
+        self.log.chmod(0o600)
+        check("checked")
+        with self.log.open("ab") as handle:
+            handle.write(LINE)
+        check("checked")
+        self.assertEqual([k for k, app, _, _ in self.seen if app == "OpenCode"],
+                         ["HISTORY", "HISTORY", "HISTORY", "LOG"])
+        self.assertTrue(any("rotated" in detail for _, _, detail, _ in self.seen))
+        self.assertNotIn("CANARY", str(self.seen))
+
     def test_drift_does_not_certify_a_read(self):
         self.log.write_bytes(b'embedded ' + LINE)
         self.reader.poll()
