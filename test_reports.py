@@ -139,6 +139,54 @@ class ReportTests(unittest.TestCase):
         self.assertEqual(compare("events", "STATUS", "Monitor", {}), ["evidence coverage changed"])
         self.assertFalse(compare("events", "STATUS", "Monitor", {}))
 
+    def test_known_sift_signal_can_gain_fields_without_new_peer(self):
+        old = dict(categories=["GPU"], names=["fvch"], title_state="generic",
+                   unmapped=0, empty=0)
+        history = dict(self.row, event="HISTORY", signal="sift-cache", entries=1,
+                       field_summary=old, status="pixel key only", local_title="CANARY")
+        rows = [self.row, dict(self.row, event="STATUS", evidence_enabled=True), history]
+        self.file.write_text("".join(json.dumps(r) + "\n" for r in rows))
+        with contextlib.redirect_stdout(io.StringIO()):
+            reports.review(self.file, pin=self.pin)
+        original = self.pin.read_bytes()
+        ref = next(reports.read(self.pin))
+        self.assertEqual(ref["sift_indicators"], ["GPU", "title present"])
+        self.assertNotRegex(original.decode(), "CANARY|generic|fvch")
+        args = SimpleNamespace(profile="work", workload="test", include_local=False,
+                               context=None, baseline=self.pin)
+        compare = reports.Comparison(args).annotate
+        self.assertFalse(compare("events", "CACHE", "Claude", dict(history)))
+        summary = dict(old, title_state="sensitive", categories=["user ID", "GPU"],
+                       names=["ui", "fvch"], unmapped=1)
+        fresh = dict(signal="sift-cache", field_summary=summary,
+                     status="HTTP 200 + pixel + Sift certificate")
+        for kind, label in [("HISTORY", "historical"), ("CACHE", "newly observed")]:
+            fields = dict(fresh)
+            diff = compare("events", kind, "Claude", fields)
+            self.assertIn(label, diff[0])
+            self.assertEqual(fields["sift_added"], ["cached Sift response", "possible chat title",
+                                                    "unmapped fields", "user ID"])
+            self.assertNotIn("destination", fields)
+            self.assertFalse(compare("events", kind, "Claude", dict(fresh)))
+            self.assertIn("absent from reference", reports.signal_summary(fields))
+        self.assertEqual(self.pin.read_bytes(), original)
+
+    def test_sift_changes_require_compatible_known_indicators(self):
+        args = SimpleNamespace(profile="work", workload="test", include_local=False,
+                               context=None, baseline=self.pin)
+        signals = dict(schema=1, event="SIGNALS", enabled=True, signals=[["Claude", "sift-cache"]])
+        self.pin.write_text(json.dumps(signals))
+        summary = dict(categories=["GPU"], names=[], title_state="sensitive", unmapped=0, empty=0)
+        row = dict(signal="sift-cache", field_summary=summary, status="pixel key only")
+        self.assertFalse(reports.Comparison(args).annotate("events", "CACHE", "Claude", row))
+        for bad in (["CANARY"], ["GPU", "GPU"], [42]):
+            self.pin.write_text(json.dumps(dict(signals, sift_indicators=bad)))
+            with self.assertRaisesRegex(ValueError, "invalid report Sift indicators"):
+                reports.Comparison(args)
+        for bad in (["CANARY"], ["user ID"]):
+            with self.assertRaises(ValueError):
+                reports.signal_summary(dict(row, sift_added=bad))
+
     def test_review_distinguishes_signal_time_outcome_and_title_without_values(self):
         summary = dict(categories=["user ID", "GPU"], names=["ui", "fvch"],
                        title_state="sensitive", unmapped=2, empty=1)

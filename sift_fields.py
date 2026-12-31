@@ -29,6 +29,37 @@ CATEGORIES = {label for label, _ in SIGNALS}
 PARAMETERS = {key for _, keys in SIGNALS for key in keys.split()}
 
 
+# Only the union of these signal types can enter a pinned reference.
+INDICATORS = CATEGORIES | {"title present", "possible chat title", "unmapped fields",
+                           "cached Sift response"}
+
+
+def validated_indicators(items):
+    if (not isinstance(items, list) or len(items) > len(INDICATORS)
+            or any(not isinstance(i, str) or i not in INDICATORS for i in items)
+            or len(set(items)) != len(items)):
+        raise ValueError("invalid report Sift indicators")
+    return set(items)
+
+
+def indicators(row):
+    """Derive comparisons from checked summaries, never raw values or field names."""
+    summary = row.get("field_summary")
+    if summary is None or row.get("status") not in OUTCOMES:
+        return None
+    render(summary)
+    result = set(summary["categories"])
+    if summary["unmapped"]:
+        result.add("unmapped fields")
+    if summary["title_state"] in ("generic", "sensitive"):
+        result.add("title present")
+    if summary["title_state"] == "sensitive":
+        result.add("possible chat title")
+    if row["status"] == OUTCOMES[0]:
+        result.add("cached Sift response")
+    return result
+
+
 class Summary(NamedTuple):
     categories: tuple
     names: tuple
