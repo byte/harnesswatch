@@ -14,6 +14,7 @@
 #include <arpa/inet.h>
 typedef void *Ref;
 static Ref (*create)(CFAllocatorRef, dispatch_queue_t, void (^)(Ref));
+static void (*unsubscribe)(Ref);
 static void (*tcp)(Ref), (*udp)(Ref), (*describe)(Ref);
 static void (*onDesc)(Ref, void (^)(NSDictionary *));
 static void (*onCount)(Ref, void (^)(NSDictionary *));
@@ -25,6 +26,8 @@ static int loadAPI(void) {
     if (!lib) return 0;
 #define LOAD(fn, name) if (!(fn = dlsym(lib, "NStat" #name))) return 0
     LOAD(create, ManagerCreate);
+    // Optional. Missing support only costs extra refresh work.
+    unsubscribe = dlsym(lib, "NStatSourceRemove");
     LOAD(tcp, ManagerAddAllTCP);
     LOAD(udp, ManagerAddAllUDP);
     LOAD(describe, SourceQueryDescription);
@@ -113,7 +116,7 @@ static void emit(NSDictionary *row) {
     [line appendBytes:"\n" length:1];
     ssize_t n = write(STDOUT_FILENO, line.bytes, line.length);
     if (n == -1 && errno == EAGAIN) { dropped++; return; }
-    if (n != line.length) _exit(4);
+    if (n != (ssize_t)line.length) _exit(4);
 }
 
 static NSString *endpoint(NSData *data, int *port) {
@@ -175,16 +178,23 @@ static NSDictionary *retiredOwner(pid_t pid, uint64_t key, NSString *image) {
 }
 
 // Never forward command lines, executable paths or unselected applications.
-static NSDictionary *subject(NSDictionary *d) {
+static NSDictionary *subject(NSDictionary *d, BOOL *excluded) {
     pid_t pid = [d[@"processID"] intValue];
-    if (pid <= 0 || (testPID && pid != testPID)) return nil;
+    if (pid <= 0) return nil;
+    if (testPID && pid != testPID) {
+        *excluded = YES;
+        return nil;
+    }
     NSString *socketImage = [d[@"uuid"] isKindOfClass:[NSString class]] ?
         [d[@"uuid"] uppercaseString] : nil;
     uint64_t key = [d[@"uniqueProcessID"] unsignedLongLongValue];
     char buf[PROC_PIDPATHINFO_MAXSIZE];
     NSString *path = proc_pidpath(pid,buf,sizeof(buf)) > 0 ? @(buf) : nil;
     NSString *app = testPID ? @"Loopback" : family(path);
-    if (path && !app) return nil;
+    if (path && !app) {
+        *excluded = YES;
+        return nil;
+    }
     Identity idn = {0};
     struct proc_bsdinfo bsd = {0};
     Identity confirmed = {0};
@@ -210,7 +220,11 @@ static NSDictionary *subject(NSDictionary *d) {
         if (app || hint) return @{@"app":@"unresolved", @"hint":hint ?: @"unknown"};
         return nil;
     }
-    if (bsd.pbi_pid != pid || bsd.pbi_uid != getuid() || bsd.pbi_ruid != getuid()) return nil;
+    if (bsd.pbi_pid != (uint32_t)pid) return nil;
+    if (bsd.pbi_uid != getuid() || bsd.pbi_ruid != getuid()) {
+        *excluded = YES;
+        return nil;
+    }
     NSString *component = @"cli";
     NSString *version = @"unknown";
     NSRange range = [path rangeOfString:@".app/Contents/"];
@@ -237,14 +251,19 @@ static void watch(Ref src) {
     uint64_t token = ++nextFlow;
     __block NSDictionary *owner, *last;
     __block NSNumber *age;
-    __block BOOL checked = NO;
+    __block BOOL checked = NO, described = NO;
     void (^record)(NSDictionary *) = ^(NSDictionary *d) {
         @autoreleasepool {
             if (!checked) {
                 // Some count notifications precede the process description.
                 if (![d[@"processID"] intValue]) return;
-                owner = subject(d);
-                checked = YES;
+                described = YES;
+                BOOL excluded = NO;
+                owner = subject(d, &excluded);
+                checked = owner || excluded;
+                // Remove only this observer's subscription to the source.
+                // Keep unknown identities eligible for a later description.
+                if (excluded && unsubscribe) unsubscribe(src);
             }
             if (!owner) return;
             int port=0, local=0;
@@ -287,7 +306,8 @@ static void watch(Ref src) {
     onDesc(src, record);
     onCount(src, record);
     onEnd(src, ^(Ref ignored) {
-        if (!checked) noDescription++;
+        (void)ignored;
+        if (!described) noDescription++;
         if (last) emit(@{@"kind":@"end", @"id":@(token)});
         last = nil;
     });

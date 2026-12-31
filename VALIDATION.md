@@ -159,6 +159,14 @@ A separate 25-second-per-build helper comparison with ordinary activity used 0.4
 
 A controlled 30.008-second evidence reader stall during genuine app activity produced one overdue warning and one recovery. During the stall the network collector issued 120 TRANSFER, 57 FIRST (including inventory) and six END events. Six committed SQLite WAL-only records in a disposable fixture appeared at normal scan cadence in 1.997 to 9.886 seconds. Nearest-rank p50/p95/p99 was 6.992/9.886/9.886 seconds. Every post-commit snapshot matched byte-for-byte and by mtime after the read. A private canary did not appear in the emitted observations.
 
+### Pruning unrelated statistics subscriptions
+
+The helper can remove its own subscription to a ruled-out source using NStatSourceRemove. [XNU removes the reference from the requesting listener](https://github.com/apple-oss-distributions/xnu/blob/xnu-10063.141.1/bsd/net/ntstat.c#L5861-L5891). The network connection remains untouched. The subscription stays in place on systems missing this optional symbol.
+
+In 60 seconds of simultaneous collection, the original and revised helpers matched the same 99 distinct app, transport, address and port tuples, with 34 removals, 60 heartbeats each and zero reported drops. Intermediate flow update counts differed (605 and 595). CPU times were 1.037 and 0.547 seconds respectively. These figures concern the helper alone. A separate 32-second watch matched 14/14 independently sampled public TCP peers and flagged one late first sighting.
+
+Concurrent stress checks matched 60,000/60,000 IPv4 UDP sockets and removals at 999.92/s and 6,000/6,000 sockets and removals across the six transport cases. Neither reported event loss. The UDP stress active set drained in 0.955 seconds. Unconnected IPv6 still lacked the peer on all 1,000 sends. A subsequent 1,000-connection display check matched all FIRST, ATTEMPT, CONNECTED and END events with p50/p95/p99 of 0.951/1.827/2.059 ms and two all-app owner notices.
+
 ## Additional runtime checks
 
 - In a separate load run the event engine handled 60,000 connected IPv4 UDP flows to a local receiver over 63.74 seconds, about 941/s. All first sightings and removals matched, with no sequence gaps or active entries left behind. The longest observed heartbeat interval was 1.23 seconds. This fell short of sustaining 1,000/s.
