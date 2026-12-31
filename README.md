@@ -25,7 +25,7 @@ The capability table uses **verified** for a feature actually seen in this probe
 
 The helper queues up to 4,096 frames of at most 4 KiB each for a dedicated pipe writer. The kernel callback never waits for a full pipe. CLI output and report writes have a separate reader with a 4,096-event limit. Output waiting over 500 ms produces a lag notice when the terminal can receive it. A recovery notice follows when queue delay falls below 100 ms. Sustained stalls can still exhaust the queue and pipe. Sequence gaps remain visible.
 
-With local evidence enabled, the summary names checks that are pending, stale, unavailable, denied or incomplete. The private review shows the age of the last successful check for each of three logs, the Codex Statsig database, Claude marker files, Claude storage and the Sift cache. An absent optional marker can still be checked successfully. A check counts as current for 15 seconds from its start after it succeeds. A slow pass can already be stale at completion. A failed retry leaves the previous success time intact. The older `evidence_scan_age_s` describes worker completion only. Use `diagnostic_reads` for per-source success. Even seven current checks cannot rule out other transmissions.
+With local evidence enabled, the summary names checks that are pending, stale, unavailable, denied or incomplete. The private review shows the age of the last successful check for each of three logs, the Codex Statsig database, Claude marker files, Claude storage and the Sift cache. An absent optional marker can still be checked successfully. A check counts as current for 15 seconds from its start after it succeeds. A slow pass can already be stale at completion. A failed retry leaves the previous success time intact. The older `evidence_scan_age_s` describes worker completion only. Use `diagnostic_reads` for per-source success. Even a full set of current checks cannot rule out other transmissions.
 
 During live monitoring, a large cache inventory is read in passes. Each pass budgets about three seconds for file reads after enumerating the directory. New and changed entries take priority on the next pass. Pending history remains HISTORY even if it finishes later. Progress and incomplete scans are visible. The one-shot `--scan` still reads the full inventory before returning. Slow filesystems or high load can exceed these timings.
 
@@ -49,7 +49,7 @@ Review lists first and last observation times, address, port, transport, sightin
 
 The comparison calls out transport, port, address, application and available context changes. It also flags previously unseen combinations of known attributes, such as a known executable image paired with a different known version. Distinct new images at one peer get separate notices. A private reference also records whether local evidence was enabled and a separate set of allowlisted detector outcomes by app. A new outcome can appear even when every peer is known. It is compared once for history and once for fresh local observations. Neither establishes which connection carried the request. Older references and network-only runs cannot supply a detector comparison. An expired name is unavailable. A missing attribute cannot prove a service has changed. Offline replay cannot be pinned. The original `--baseline` still accepts saved JSONL and CSV with columns `app,remote_ip,port` and app labels `Claude`, `Codex`, `Amp`, `Antigravity`.
 
-New pins from sessions with diagnostic status also retain the seven final check states without read times. During comparisons, a status update can flag a newly inaccessible or stale source even if all peers are familiar. Review shows the last snapshot against the reference. These differences describe observation coverage. A slow read or a permission change can cause one without any change in what the app sends.
+New pins from sessions with diagnostic status also retain the final check states without read times, including the optional Chrome check when selected. During comparisons, a status update can flag a newly inaccessible or stale source even if all peers are familiar. Review shows the last snapshot against the reference. These differences describe observation coverage. A slow read or a permission change can cause one without any change in what the app sends.
 
 A new pin from a watch with structured Sift evidence also records the set of nonempty field categories, title presence, possible chat-title warnings, unmapped field presence and cached response evidence. It omits raw titles, field values and individual parameter names. The comparison calls out additional indicators even when every peer is known, once for history and independently for new cache observations. An existing title warning stays visible even if it was present in the pin. An older pin without that breakdown cannot establish which categories are new. A difference means the reference lacked that evidence. It does not date the change or prove a new transmission.
 
@@ -88,6 +88,21 @@ Use an explicit expiry with a time zone. Annotations expire locally, remain sepa
 The IP hints are historical DNS matches and may be stale. The script does no active DNS lookups. A new IP does not mean a new recipient. A new request to an old IP can carry different data. The watcher prints a peer label once per app/IP/port per run. Each attributed native flow with a known peer has its own FIRST record. Local evidence is checked independently, including for known destinations.
 
 ## What data was visible?
+
+### Claude in Chrome on macOS
+
+The browser check is **off by default**. Add `--chrome-default` for one invocation to include Chrome’s Default profile in addition to the normal harness checks.
+
+```sh
+./harnesswatch.py --backend events --chrome-default --fields
+./harnesswatch.py --scan --chrome-default --fields
+```
+
+This reads only the fixed Chrome Default HTTP cache on macOS. It enumerates metadata and checks simple-cache headers and up to 88 bytes of each candidate key for the resource prefix. It processes the full key only for the exact Anthropic pixel path prefix with a recognized partition or no partition. It requires a single HTTPS Claude page URL, a numeric GIF path, and the expected fields before checking response markers. It does not open the history or cookie databases, inspect unrelated response bodies, install an extension or attribute arbitrary Chrome sockets to Claude. Other browsers, profiles and nonstandard paths are outside this check. Incognito, evicted and uncached requests may leave no evidence.
+
+Browser results are labeled **Chrome Default**. Browser title values stay redacted even with `--reveal-titles`. Desktop and Chrome evidence have independent health and field comparisons within the same pinned reference. A change in profile coverage is visible when comparing against a new pin. Large browser inventories can take minutes to finish and increase CPU and memory use. Stop with Control-C. A partial scan can miss matching entries.
+
+### Claude Desktop
 
 The Claude cache view shows the host, HTTP/pixel/certificate evidence and categories found in the retained Sift query. Use `./harnesswatch.py --fields` for parameter names or `./harnesswatch.py --scan --fields` for history alone. Missing and empty titles are distinguished. Familiar generic page titles appear on screen. An unfamiliar title triggers a **SENSITIVE** warning because it could contain a conversation name. The warning alone cannot establish that it did.
 

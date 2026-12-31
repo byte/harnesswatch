@@ -12,12 +12,16 @@ SOURCES = {
     "summit": {"Claude storage": ("Claude local storage", "Claude tables")},
     "pixels": {"Claude Sift cache": ("Claude desktop cache", "Claude cache entries")},
 }
+BASE = tuple(name for sources in SOURCES.values() for name in sources)
+SOURCES["chrome_pixels"] = {"Chrome Default Claude Sift": ("Chrome Default Claude cache",
+                                                         "Chrome Default Claude entries")}
 NAMES = tuple(name for sources in SOURCES.values() for name in sources)
 STATES = ("checked", "unavailable", "permission denied", "stale", "pending", "incomplete")
 
 
 class Health:
-    def __init__(self):
+    def __init__(self, chrome_default=False):
+        self.chrome_default = chrome_default
         self.lock = threading.Lock()
         self.last = {}
         self.good = {}
@@ -55,6 +59,8 @@ class Health:
             now = time.monotonic()
             result = {}
             for reader, sources in SOURCES.items():
+                if reader == "chrome_pixels" and not self.chrome_default:
+                    continue
                 for name in sources:
                     attempt = round(now - self.last[name], 2) if name in self.last else None
                     age = round(now - self.good[name], 2) if name in self.good else None
@@ -69,7 +75,7 @@ class Health:
 def summary(rows):
     checked = sum(row["state"] == "checked" for row in rows.values())
     issues = ", ".join(f"{name} {rows[name]['state']}" for name in NAMES
-                       if rows[name]["state"] != "checked")
+                       if name in rows and rows[name]["state"] != "checked")
     detail = " | " + issues if issues else ""
     return f"Local checks {checked}/{len(rows)} within 15s{detail} | signal delivery unverified"
 
@@ -83,22 +89,25 @@ def capability(rows):
 
 
 def validate_states(states):
-    if (not isinstance(states, dict) or set(states) != set(NAMES)
+    if (not isinstance(states, dict) or set(states) not in (set(BASE), set(NAMES))
             or any(state not in STATES for state in states.values())):
         raise ValueError("invalid report diagnostic reference")
     return states
 
 
 def changes(reference, states):
-    return [f"{name} check changed from {reference[name]} to {states[name]}"
-            for name in NAMES if reference[name] != states[name]]
+    return [f"{name} check changed from {reference.get(name, 'out of scope')} "
+            f"to {states.get(name, 'out of scope')}"
+            for name in NAMES if reference.get(name) != states.get(name)]
 
 
 def describe(rows):
     """Build review lines only from recognized sources, states and bounded ages."""
-    if not isinstance(rows, dict) or set(rows) != set(NAMES):
+    if not isinstance(rows, dict) or set(rows) not in (set(BASE), set(NAMES)):
         raise ValueError("invalid report diagnostic sources")
     for name in NAMES:
+        if name not in rows:
+            continue
         row = rows[name]
         if not isinstance(row, dict) or row.get("state") not in STATES:
             raise ValueError("invalid report diagnostic status")

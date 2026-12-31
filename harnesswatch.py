@@ -339,7 +339,28 @@ def describe_fields(query, reveal=False, detailed=False):
     return len(values), sift_fields.render(summary._asdict()), display, summary
 
 
-def sift(f, reveal=False, detailed=False):
+# Chrome may partition resource keys by top-level and frame sites. Allow
+# only Claude partitions, or an unpartitioned key with a Claude page URL.
+_CHROME_TARGET = re.compile(
+    rb"(?:[01]/0/)?(?:_dk_https://claude\.ai (?:https://claude\.ai )?)?"
+    rb"(https://s-cdn\.anthropic\.com/images/)")
+
+
+def chrome_pixel_key(f, size):
+    # Compare only a bounded prefix for unrelated sites. Never inspect their
+    # response bodies, metadata, or titles. Simple cache key lengths exclude
+    # the fixed file header.
+    prefix = f.read(min(size, 88))
+    match = _CHROME_TARGET.match(prefix)
+    if not match:
+        return None
+    key = prefix + f.read(size - len(prefix))
+    if len(key) != size or re.search(rb"[\x00-\x20\x7f]", key[match.start(1):]):
+        return None
+    return key[match.start(1):]
+
+
+def sift(f, reveal=False, detailed=False, browser=False):
     """Inspect only a validated cache key and response metadata."""
     head = f.read(24)
     if head[:8] != CACHE_MAGIC:
@@ -347,13 +368,19 @@ def sift(f, reveal=False, detailed=False):
     size = int.from_bytes(head[12:16], "little")
     if not 0 < size <= 65536:
         return
-    key = f.read(size)
+    key = chrome_pixel_key(f, size) if browser else f.read(size)
+    if not key:
+        return
     # A nested URL or a text mention in the response must not trigger.
     match = re.fullmatch(rb"(?:[0-9]+/[0-9]+/)?(https://s-cdn\.anthropic\.com/images/[0-9]+\.gif\?.+)", key)
     if not match:
         return
     url = urlsplit(match[1].decode("ascii"))
-    fields = describe_fields(url.query, reveal, detailed)
+    if browser:
+        page = parse_qs(url.query, keep_blank_values=True, max_num_fields=512).get("u", [])
+        if len(page) != 1 or not re.fullmatch(r"https://claude\.ai(?:[/?#][^\s]*)?", page[0]):
+            return
+    fields = describe_fields(url.query, reveal and not browser, detailed)
     if fields is None:
         return
     gif = f.read(10) in (b"GIF89a\x01\x00\x01\x00", b"GIF87a\x01\x00\x01\x00")
@@ -537,13 +564,14 @@ class PixelCache:
 
 class Evidence:
     """Track changes only while running. Historical records never count as live packets."""
-    def __init__(self, home, send, reveal=False, detailed=False):
+    def __init__(self, home, send, reveal=False, detailed=False, chrome_default=False):
         self.reveal = reveal
         self.detailed = detailed
         self.home = home
         self.send = send
         self.claude = home / "Library/Application Support/Claude"
         self.desktop = PixelCache()
+        self.chrome = PixelCache() if chrome_default else None
         self.live_stop = None
         self.tables = {}
         self.offsets = {}
@@ -551,7 +579,7 @@ class Evidence:
         self.markers = {}
         self.gaps = {}
         self.denied = set()
-        self.health = diagnostics.Health()
+        self.health = diagnostics.Health(chrome_default)
         self.ready = set()
         self.db_id = self.db_identity = None
         self.db_worker = None
@@ -593,7 +621,7 @@ class Evidence:
     def cache_chunks(self):
         return self.desktop.chunks
 
-    def read_pixel(self, directory, name, sig):
+    def read_pixel(self, directory, name, sig, browser=False):
         def open_entry(name, flags):
             return os.open(name, flags | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_NOCTTY,
                            dir_fd=directory)
@@ -602,25 +630,36 @@ class Evidence:
             current = localfiles.regular(os.fstat(f.fileno()))
             if signature(current) != sig:
                 raise ValueError("cache entry replaced")
-            result = sift(f, self.reveal, self.detailed)
+            result = sift(f, self.reveal, self.detailed, browser)
             if signature(os.fstat(f.fileno())) != sig:
                 raise ValueError("cache entry changed")
             return result
 
     def pixels(self):
         folder = self.claude / "Cache/Cache_Data"
-        source = "Claude desktop cache"
+        return self.scan_cache(self.desktop, folder, "Claude desktop cache", "Claude cache entries")
+
+    def chrome_pixels(self):
+        folder = self.home / "Library/Caches/Google/Chrome/Default/Cache/Cache_Data"
+        return self.scan_cache(self.chrome, folder, "Chrome Default Claude cache",
+                               "Chrome Default Claude entries")
+
+    def scan_cache(self, state, folder, source, entries):
+        browser = state is self.chrome
+        label = "Chrome Default | Sift" if browser else "Sift"
+        signal = "sift-chrome" if browser else "sift-cache"
         try:
-            # Claude on macOS can use a relative Cache -> Cache.noindex link.
-            # Open the fixed sibling directly with the usual no-follow checks.
+            # Only the desktop cache accepts the known relative sibling link.
             cache = folder.parent
-            if cache.is_symlink() and os.readlink(cache) == "Cache.noindex":
+            if not browser and cache.is_symlink() and os.readlink(cache) == "Cache.noindex":
                 folder = self.claude / "Cache.noindex/Cache_Data"
             directory = localfiles.directory(self.home, folder)
             try:
                 history = source not in self.ready or source in self.gaps
-                found, latest, failed, deferred = self.desktop.scan(
-                    directory, history, self.read_pixel, self.live_stop)
+                def read(directory, name, sig):
+                    return self.read_pixel(directory, name, sig, browser)
+                found, latest, failed, deferred = state.scan(
+                    directory, history, read, self.live_stop)
             finally:
                 os.close(directory)
         except OSError as exc:
@@ -628,27 +667,27 @@ class Evidence:
             return
         self.recover(source)
         if failed:
-            self.gap("Claude cache entry unreadable", "Claude cache entries")
+            self.gap(source + " entry unreadable", entries)
         elif not deferred:
-            self.recover("Claude cache entries")
+            self.recover(entries)
         for (historical, result), count in found.items():
             status, n, groups, display, summary = result
             when = dt.datetime.fromtimestamp(latest[historical, result] / 1e9).astimezone()
             self.send("HISTORY" if historical else "CACHE", "Claude",
-                      f"Sift | s-cdn.anthropic.com | {status} | {count} "
+                      f"{label} | s-cdn.anthropic.com | {status} | {count} "
                       f"{'entry' if count == 1 else 'entries'} | {n} fields | {groups}"
                       f" | newest file {when.isoformat(timespec='seconds')}",
-                      evidence="sift", signal="sift-cache", entries=count, fields=n, status=status,
+                      evidence="sift", signal=signal, entries=count, fields=n, status=status,
                       field_summary=summary._asdict(), newest_file=when.isoformat(timespec="seconds"),
                       local_title=display)
         if deferred:
             now = time.monotonic()
-            if self.desktop.progress is None or now - self.desktop.progress >= 10:
+            if state.progress is None or now - state.progress >= 10:
                 self.send("STATUS", "Monitor", f"{source} | {deferred:,} files pending",
                           pending_files=deferred)
-                self.desktop.progress = now
+                state.progress = now
             return False
-        self.desktop.progress = None
+        state.progress = None
 
     def logs(self):
         roots = self.home / "Library/Logs"
@@ -800,9 +839,10 @@ class Evidence:
                           f"Found {name} | delivery unverified", signal="finch-record")
 
     def readers(self):
-        return tuple(self.health.wrap(reader, self.gaps, self.denied)
-                     for reader in (self.logs, self.statsig, self.worker_markers,
-                                    self.summit, self.pixels))
+        readers = [self.logs, self.statsig, self.worker_markers, self.summit, self.pixels]
+        if self.chrome is not None:
+            readers.append(self.chrome_pixels)
+        return tuple(self.health.wrap(reader, self.gaps, self.denied) for reader in readers)
 
     def poll(self):
         for reader in self.readers():
@@ -902,6 +942,8 @@ def main():
     p.add_argument("--baseline", type=Path, help="compare with Destinations.csv or a prior --save output")
     p.add_argument("--save", type=Path, help="create private JSONL event report (never overwrites)")
     p.add_argument("--fields", action="store_true", help="include known Sift parameter names")
+    p.add_argument("--chrome-default", action="store_true",
+                   help="also check Chrome Default cache for Claude Sift keys, always redact browser titles")
     p.add_argument("--reveal-titles", action="store_true",
                    help="show private page titles on an interactive terminal (may enter scrollback)")
     p.add_argument("--backend", choices=("events", "auto", "sampled"), default="auto",
@@ -919,6 +961,9 @@ def main():
     p.add_argument("--profile", default="unspecified", help="short network profile name")
     p.add_argument("--context", type=Path, help="offline, expiring peer annotations (JSONL)")
     args = p.parse_args()
+    if args.chrome_default and (args.network_only or args.replay or args.prepare
+                                or args.review or args.capabilities):
+        p.error("--chrome-default requires a live diagnostic watch or --scan")
     if (args.pin or args.share) and not args.review:
         p.error("--pin and --share require --review")
     if args.review and (args.save or args.baseline or args.context or args.reveal_titles
@@ -1021,7 +1066,8 @@ def main():
             replay(args.replay, monitor)
             emit("STATUS", "Monitor", f"Replayed {monitor.observations:,} observations")
         else:
-            evidence = None if args.network_only else Evidence(Path.home(), emit, args.reveal_titles, args.fields)
+            evidence = None if args.network_only else Evidence(
+                Path.home(), emit, args.reveal_titles, args.fields, args.chrome_default)
             if args.scan:
                 emit("STATUS", "Monitor", "Reading historical evidence locally")
                 evidence.poll()

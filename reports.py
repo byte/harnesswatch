@@ -27,8 +27,9 @@ STATSIG = {
     "Statsig event response (other status)": "statsig-other",
     "Statsig network request failed": "statsig-failure",
 }
+SIFT_KEYS = {"sift-cache": "sift_indicators", "sift-chrome": "chrome_sift_indicators"}
 SIGNALS = {
-    "Claude": ("sift-cache", "finch-worker", "finch-record", "summit-next", "summit-last"),
+    "Claude": ("sift-cache", "sift-chrome", "finch-worker", "finch-record", "summit-next", "summit-last"),
     "Amp": ("telemetry-failure",),
     "Codex": tuple(STATSIG.values()),
     "Antigravity": ("clearcut-response",),
@@ -224,7 +225,7 @@ class Comparison:
         self.signals = set()
         self.evidence_enabled = not getattr(args, "network_only", False)
         self.reference_evidence = None
-        self.reference_sift = None
+        self.reference_sift = {}
         self.reference_checks = None
         self.last_checks = None
         if args.baseline and args.baseline.suffix.lower() != ".csv":
@@ -245,10 +246,11 @@ class Comparison:
                         if not isinstance(entry, list) or len(entry) != 2:
                             raise ValueError("invalid report signal")
                         self.signals.add(valid_signal(*entry))
-                    if "sift_indicators" in item:
-                        if not self.reference_evidence or ("Claude", "sift-cache") not in self.signals:
-                            raise ValueError("invalid report Sift reference")
-                        self.reference_sift = sift_fields.validated_indicators(item["sift_indicators"])
+                    for signal, field in SIFT_KEYS.items():
+                        if field in item:
+                            if not self.reference_evidence or ("Claude", signal) not in self.signals:
+                                raise ValueError("invalid report Sift reference")
+                            self.reference_sift[signal] = sift_fields.validated_indicators(item[field])
 
     def annotate(self, source, kind, app, fields):
         fields.update(profile=self.profile, workload=self.workload, scope=self.scope)
@@ -266,14 +268,15 @@ class Comparison:
                     return diagnostics.changes(self.reference_checks, states)
         if kind in ("HISTORY", "LOG", "CACHE", "MARKER") and fields.get("signal"):
             key_signal = valid_signal(app, fields["signal"])
-            if key_signal == ("Claude", "sift-cache") and self.reference_sift is not None:
+            signal = key_signal[1]
+            if signal in self.reference_sift:
                 current_indicators = sift_fields.indicators(fields)
                 if current_indicators is not None:
                     history = kind == "HISTORY"
-                    added = sorted(i for i in current_indicators - self.reference_sift
-                                   if ("sift", history, i) not in self.notified)
+                    added = sorted(i for i in current_indicators - self.reference_sift[signal]
+                                   if (signal, history, i) not in self.notified)
                     if added:
-                        self.notified.update(("sift", history, i) for i in added)
+                        self.notified.update((signal, history, i) for i in added)
                         fields["sift_added"] = added
                         when = "historical" if history else "newly observed"
                         return [f"{when} Sift indicators absent from reference | " + ", ".join(added)]
@@ -318,11 +321,12 @@ def evidence_time(raw):
 def signal_summary(row):
     """Reconstruct evidence from enums only. Imported prose is never printed."""
     signal = row["signal"]
-    if signal == "sift-cache":
+    if signal in SIFT_KEYS:
         status = row.get("status")
         if status is not None and status not in sift_fields.OUTCOMES:
             raise ValueError("invalid report Sift outcome")
-        parts = ["Sift", "s-cdn.anthropic.com", status or "outcome unavailable"]
+        label = "Chrome Default | Sift" if signal == "sift-chrome" else "Sift"
+        parts = [label, "s-cdn.anthropic.com", status or "outcome unavailable"]
         if "fields" in row:
             if type(row["fields"]) is not int or not 0 <= row["fields"] <= 512:
                 raise ValueError("invalid report field count")
@@ -361,8 +365,8 @@ def review(path, pin=None, share=None):
     sessions = set()
     sources = set()
     signals = set()
-    sift = set()
-    incomplete_sift = False
+    sift = {signal: set() for signal in SIFT_KEYS}
+    incomplete_sift = set()
     summaries = Counter()
     latest = {}
     omitted = 0
@@ -397,19 +401,19 @@ def review(path, pin=None, share=None):
             app, signal = valid_signal(row["app"], row["signal"])
             signals.add((app, signal))
             summary = (kind, app, signal_summary(row))
-            if signal == "sift-cache":
+            if signal in SIFT_KEYS:
                 observed = sift_fields.indicators(row)
                 if observed is None:
-                    incomplete_sift = True
+                    incomplete_sift.add(signal)
                 else:
-                    sift.update(observed)
+                    sift[signal].update(observed)
             n = row.get("entries", 1)
             if type(n) is not int or not 0 < n < 2**63:
                 raise ValueError("invalid report evidence count")
             if len(summaries) < 256 or summary in summaries:
                 summaries[summary] += n
                 stamp = evidence_time(row["time"])
-                file_time = row.get("newest_file") if signal == "sift-cache" else None
+                file_time = row.get("newest_file") if signal in SIFT_KEYS else None
                 latest[summary] = (stamp, evidence_time(file_time) if file_time is not None else None)
             else:
                 omitted += 1
@@ -506,8 +510,9 @@ def review(path, pin=None, share=None):
                                  signals=sorted(signals))
                 if check_states and reference["enabled"]:
                     reference["diagnostic_states"] = check_states
-                if sift and not incomplete_sift:
-                    reference["sift_indicators"] = sorted(sift)
+                for signal, field in SIFT_KEYS.items():
+                    if sift[signal] and signal not in incomplete_sift:
+                        reference[field] = sorted(sift[signal])
                 print(json.dumps(reference), file=f)
             for item in peers.values():
                 print(json.dumps(dict(item, schema=1, event="PIN", gaps=counts["GAP"])), file=f)

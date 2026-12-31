@@ -292,6 +292,12 @@ Run `python3 -B verify_stop.py` to test terminal interrupts in a disposable CLI 
 
 A separate `verify_display.py --attempts 1000 --with-evidence` test during load matched 999/1,000 TCP sends and removals at 99.98/s. Output delayed, sequence gap and pipe drop notices were visible, with p95 705.661 ms at peak one-minute load 19.09. This failure occurred during the run. The pressure checks below isolate a reproducible mechanism.
 
+### Claude in Chrome Default
+
+A read-only check restricted to this profile found nine Claude-partitioned Sift candidate keys. The production `--scan --chrome-default --fields` check with private save and review found nine browser entries with HTTP 200, a one-pixel GIF and Sift certificate metadata. Seven had 78 fields and two had 79. All browser title fields were generic. Separate desktop records totaled 21. The Chrome reader also reported unavailable coverage, so the nine are a lower bound for the checked cache. It took 228.81 seconds for the full local scan under concurrent load. These are historical cache findings. The check cannot infer a tab, an independent socket, the number of distinct requests, delivery time, or retention by a recipient.
+
+The adapter recognizes a restricted subset of [Chromium resource cache keys](https://chromium.googlesource.com/chromium/src/+/main/net/http/http_cache.cc) with a Claude page URL. Tests verify default-off behavior, partition and host boundaries, no redirected profiles, title redaction, incompatible options, bounded unrelated key reads, separate browser and desktop signal types and independently compared field categories. No browser extension, history access, certificate change or settings change is required.
+
 ### Large cache during live observation
 
 Under load, a timed cold pass over 16,002 real desktop entries took 19.19 s with per-file instrumentation. The unchanged pass took 0.14 s. The event reader now revisits the directory between short batches and prioritizes changes over pending history. A 50-second live event watch with fields enabled began at a one-minute load of 220.23 and finished at 127.94. It reported the first two historical Sift entries 8.94 s after the initial status, 14,587 pending files, incomplete coverage at 30.31 s and all 21 historical entries by 41.42 s. The final snapshot showed a successful scan age of 1.93 s. There were 76 flows and three gap notices across all sources. This shows incremental visibility under load. It does not qualify 15-second freshness for the initial inventory or establish a speedup between unequal workloads.
@@ -324,7 +330,7 @@ A healthy 32-second session recorded 83 flows across all four apps and matched a
 - A separate network-only run tracked 354 flows over 604.8 seconds while other loopback tests were active. The command used 84.38 user and 26.20 system CPU seconds and peaked at about 68 MiB RSS as reported by macOS time. This includes startup and compilation. It overlapped the deliberately short process test, and the older helper flagged 49 identity gaps. It was a busy workload, so the proposed idle CPU budget remains unverified.
 - A sampled fallback run recorded 847 socket rows over 16 headers. Across 12 first peers, p50/p95/p99 time from header receipt to notification dispatch was 168/173/173 ms. Header cadence was 996/1179/1179 ms. This omits connections entirely between samples. No sampled completeness claim follows.
 - Pausing a dedicated helper for 6.25 seconds produced a delayed-heartbeat notice and a recovery. The reader continues draining during the grace period and fails if an active source has no heartbeat for 30 seconds.
-- The local regression suite includes 99 tests for the CLI, source failure, process identity, flow state, counters, report permissions, baseline comparisons, cache and WAL evidence, privacy and replay.
+- The local regression suite includes 106 tests for the CLI, source failure, process identity, flow state, counters, report permissions, baseline comparisons, cache and WAL evidence, privacy and replay.
 
 ## Boundaries
 
