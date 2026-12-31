@@ -4,6 +4,8 @@
 #include <errno.h>
 #include <time.h>
 #include <sys/event.h>
+#include <sys/stat.h>
+#include <fcntl.h>
 #include <sys/proc.h>
 #include <sys/ioctl.h>
 #include <sys/sysctl.h>
@@ -447,6 +449,59 @@ static NSDictionary *toolOwner(pid_t pid, uint64_t key, NSString *socketImage,
 }
 
 // Never forward command lines, executable paths or unselected applications.
+// The callback queue also delivers short-lived connections. Avoid parsing the
+// same bundle for every socket. Keep only file identity and a numeric label.
+static NSArray *versionKey(struct stat st) {
+    return @[@(st.st_dev), @(st.st_ino), @(st.st_gen), @(st.st_size),
+             @(st.st_mtimespec.tv_sec), @(st.st_mtimespec.tv_nsec),
+             @(st.st_ctimespec.tv_sec), @(st.st_ctimespec.tv_nsec)];
+}
+
+static NSString *readBundleVersion(int fd) {
+    struct stat before, after;
+    if (fstat(fd, &before) || !S_ISREG(before.st_mode) || before.st_nlink != 1 ||
+        before.st_size <= 0 || before.st_size > 256 * 1024 ||
+        (before.st_flags & SF_DATALESS)) return nil;
+
+    static NSMutableDictionary *versions;
+    if (!versions) versions = [NSMutableDictionary dictionary];
+    NSArray *key = versionKey(before);
+    NSString *cached = versions[key];
+    if (cached) return cached;
+
+    NSMutableData *data = [NSMutableData dataWithLength:(NSUInteger)before.st_size];
+    if (read(fd, data.mutableBytes, data.length) != before.st_size || fstat(fd, &after) ||
+        after.st_nlink != 1 || ![key isEqual:versionKey(after)]) return nil;
+    id plist = [NSPropertyListSerialization propertyListWithData:data
+                 options:NSPropertyListImmutable format:NULL error:NULL];
+    id value = [plist isKindOfClass:[NSDictionary class]] ? plist[@"CFBundleShortVersionString"] : nil;
+    NSString *result = @"unknown";
+    if ([value isKindOfClass:[NSString class]] && [value length] && [value length] < 32 &&
+        [value rangeOfString:@"\\A[0-9]+(?:[.-][0-9]+){0,7}\\z" options:NSRegularExpressionSearch].location != NSNotFound) {
+        // Do not keep a substring backed by the original plist.
+        result = [NSString stringWithUTF8String:[value UTF8String]];
+    }
+    if (versions.count >= 32) [versions removeAllObjects];
+    versions[key] = result;
+    return result;
+}
+
+static NSString *bundleVersion(NSString *path) {
+    const char *file = path.fileSystemRepresentation;
+    struct stat entry;
+    if (!file || fstatat(AT_FDCWD, file, &entry, AT_SYMLINK_NOFOLLOW_ANY) ||
+        !S_ISREG(entry.st_mode) || (entry.st_flags & SF_DATALESS)) return @"unknown";
+    int fd = open(file, O_RDONLY | O_CLOEXEC | O_NOFOLLOW_ANY | O_NOCTTY | O_NONBLOCK);
+    if (fd < 0) return @"unknown";
+    @try {
+        return readBundleVersion(fd) ?: @"unknown";
+    } @catch (NSException *exception) {
+        return @"unknown";
+    } @finally {
+        close(fd);
+    }
+}
+
 static NSDictionary *subject(NSDictionary *d, BOOL *excluded, HWImageWatch **watch) {
     pid_t pid = [d[@"processID"] intValue];
     if (pid <= 0) return nil;
@@ -537,10 +592,7 @@ static NSDictionary *subject(NSDictionary *d, BOOL *excluded, HWImageWatch **wat
         component = [path containsString:@"/ChatGPT.app/Contents/"] &&
             ![codex containsObject:path.lastPathComponent] ? @"shared-host" : @"bundle";
         NSString *plist = [[path substringToIndex:NSMaxRange(range)] stringByAppendingString:@"Info.plist"];
-        id value = [NSDictionary dictionaryWithContentsOfFile:plist][@"CFBundleShortVersionString"];
-        if ([value isKindOfClass:[NSString class]] && [value length] < 32 &&
-            [value rangeOfCharacterFromSet:[[NSCharacterSet characterSetWithCharactersInString:
-                @"0123456789.-"] invertedSet]].location == NSNotFound) version=value;
+        version = bundleVersion(plist);
     }
     NSString *image = [[[NSUUID alloc] initWithUUIDBytes:idn.image] UUIDString];
     NSDictionary *owner = @{@"app":app, @"component":component, @"image":image, @"version":version,

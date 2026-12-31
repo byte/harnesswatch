@@ -1,5 +1,13 @@
 # Platform validation
 
+## Bundle metadata on the macOS event queue
+
+On Intel macOS 14.7.8, Core i9-9880H, `python3 -Bu verify_baselines.py --metadata` received one byte on each of 1,011 loopback TCP connections from one disposable Amp-named client. The production helper matched the receiver’s source ports and all expected versions. This included 1,000 unchanged XML reads, a same-length edit with restored modification time, binary replacement, malformed data, an invalid root, rejected text, an oversized file, symlink, hard link, FIFO, missing file and recovery. Invalid metadata yielded unknown. This is a sequential test of native attribution, independent of any vendor traffic.
+
+An isolated Objective-C timing comparison alternated three sets of 500 warm reads per installed bundle. All versions agreed with the previous Foundation lookup. Median process CPU in milliseconds per set fell from 86.07 to 8.73 for Claude, 141.18 to 8.46 for ChatGPT and 36.10 to 8.43 for Antigravity. The prior lookup timing excludes its label validation. A temporary counter-only profile of the serial callback body measured 30.572 ms across 507 callbacks before the first pulse on e0e63b9 and 19.666 ms across 512 after the change. These were separate passive watches with different background traffic. This does not establish a steady-state idle improvement or qualify the ten-minute target.
+
+`/usr/bin/clang -Wall -O2 -fobjc-arc -fsyntax-only native.m` passed. `python3 -B -W error::ResourceWarning -m unittest -q test_events test_versions` passed 54 tests.
+
 ## Evidence flags under filters
 
 On Intel macOS 14.7.8 a passive Aqua event watch at 900 × 585 selected Claude in Evidence after the desktop cache check. All 22 retained Sift entries had generic titles. The rendered table and inspector agreed on the redacted category. No possible chat-title or share flags appeared. This does not exclude activity outside the retained sources. No browser scan or vendor launch was used.

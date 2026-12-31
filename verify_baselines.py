@@ -3,6 +3,7 @@ import argparse
 from contextlib import ExitStack
 from datetime import datetime, timedelta, timezone
 import json
+import os
 from pathlib import Path
 import plistlib
 import socket
@@ -10,6 +11,7 @@ import subprocess
 import sys
 import tempfile
 
+import eventsource
 import harnesswatch
 import reports
 from verify_display import CLIENT
@@ -40,6 +42,85 @@ def listener(stack):
     sock.listen(1)
     sock.settimeout(5)
     return sock
+
+
+def metadata(folder):
+    """Exercise the production callback queue with one process and changing bundle metadata."""
+    contents = folder / "Probe.app/Contents"
+    client = contents / "MacOS/amp"
+    build(client, "H")
+    plist = contents / "Info.plist"
+    key = "CFBundleShortVersionString"
+
+    def cases():
+        plist.write_bytes(plistlib.dumps({key: "1.2", "padding": "x" * 16000}))
+        for _ in range(1000):
+            yield "1.2"
+        previous = plist.stat()
+        plist.write_bytes(plistlib.dumps({key: "1.3", "padding": "x" * 16000}))
+        os.utime(plist, ns=(previous.st_atime_ns, previous.st_mtime_ns))
+        yield "1.3"
+        other = folder / "replacement"
+        other.write_bytes(plistlib.dumps({key: "2.1-4"}, fmt=plistlib.FMT_BINARY))
+        other.replace(plist)
+        yield "2.1-4"
+        for data in (b"malformed", plistlib.dumps(["bad root"]), plistlib.dumps({key: "PRIVATE-CANARY"}),
+                     plistlib.dumps({key: "3", "padding": "x" * 262144})):
+            plist.write_bytes(data)
+            yield "unknown"
+        plist.unlink()
+        other.write_bytes(plistlib.dumps({key: "4"}))
+        plist.symlink_to(other)
+        yield "unknown"
+        plist.unlink()
+        os.link(other, plist)
+        yield "unknown"
+        plist.unlink()
+        os.mkfifo(plist)
+        yield "unknown"
+        plist.unlink()
+        yield "unknown"
+        plist.write_bytes(plistlib.dumps({key: "5"}))
+        yield "5"
+
+    with ExitStack() as stack:
+        server = listener(stack)
+        port = server.getsockname()[1]
+        process = stack.enter_context(subprocess.Popen([client], stdin=subprocess.PIPE, stdout=subprocess.PIPE))
+        stack.callback(process.stdin.close)
+        source = stack.enter_context(eventsource.helper())
+        expected = iter(cases())
+        received = {}
+        seen = set()
+        started = done = False
+        for row in eventsource.stream(source, 15, lambda: done):
+            if row["kind"] == "gap" or row.get("dropped"):
+                raise RuntimeError("collector gap")
+            if row["kind"] == "pulse" and not started:
+                started = True
+            elif (row["kind"] == "flow" and row["ip"] == "127.0.0.1" and row["port"] == port
+                  and row["id"] not in seen):
+                seen.add(row["id"])
+                version = received.pop(row["local"], None)
+                if row["owner"]["app"] != "Amp" or version != row["owner"]["version"]:
+                    raise RuntimeError(f"bundle metadata mismatch on flow {len(seen)}")
+            else:
+                continue
+            version = next(expected, None)
+            if version is None:
+                done = True
+                continue
+            process.stdin.write(f"{port}\n".encode())
+            process.stdin.flush()
+            conn, address = server.accept()
+            with conn:
+                conn.settimeout(2)
+                if conn.recv(1) != b"H" or process.stdout.read(1) != b"S":
+                    raise RuntimeError("receiver mismatch")
+                received[address[1]] = version
+        if not done or received:
+            raise RuntimeError("collector did not finish the metadata sequence")
+        print(len(seen), "receiver-confirmed flows, all metadata cases matched")
 
 
 def run(folder, selective=False, desktop=False, rotation=False):
@@ -175,9 +256,15 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--selective", action="store_true", help="only run the two watches needed for selective pinning")
     parser.add_argument("--desktop", action="store_true", help="also verify desktop selection on the same reports")
+    parser.add_argument("--metadata", action="store_true", help="check bundle metadata on a live socket stream")
     parser.add_argument("--rotation", action="store_true", help="compare IPv4 and IPv6 with one host label")
     args = parser.parse_args()
     if args.rotation and (args.desktop or args.selective):
         parser.error("use --rotation separately")
     with tempfile.TemporaryDirectory() as temporary:
-        run(Path(temporary), args.selective, args.desktop, args.rotation)
+        if args.metadata:
+            if args.desktop or args.selective or args.rotation:
+                parser.error("use --metadata separately")
+            metadata(Path(temporary))
+        else:
+            run(Path(temporary), args.selective, args.desktop, args.rotation)
