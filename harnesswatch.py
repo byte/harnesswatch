@@ -1139,7 +1139,8 @@ class Display:
         owner = fields.get("subject", {})
         key = (app, fields["ip"], fields["port"], fields["protocol"],
                owner.get("component") or fields.get("component"), fields.get("outcome"), fields.get("operation"))
-        identity = (owner.get("version"), owner.get("image"), owner.get("method"),
+        function = reports.bundle_function(owner)
+        identity = (owner.get("version"), owner.get("image"), owner.get("method"), function,
                     tuple(owner.get("parents", ())), fields.get("interval"))
         prior = self.peers.pop(key, None)
         if kind not in ("FIRST", "DECISION", "TARGET", "TCP_IO"):
@@ -1148,6 +1149,7 @@ class Display:
             visible = True
         else:
             visible = (not prior or clock_ns - prior[0] >= 30_000_000_000
+                       or (prior[1] is None and function is not None)
                        or prior[1] not in (None, identity) or bool(fields.get("changes"))
                        or bool(fields.get("counter_continuation"))
                        or owner.get("method") not in ("kernel-path", "sampled kernel path",

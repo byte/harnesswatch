@@ -88,11 +88,11 @@ class Inbox:
         else:
             sending = "Prior transfer unknown"
         lines = [f"{addr}:{port}   ·   {proto.upper()}",
-                 f"Helper   {owner.get('component') or 'unknown'}   ·   {owner.get('confidence') or 'unknown'}",
+                 f"Owner   {reports.owner_label(owner)}   ·   {owner.get('confidence') or 'unknown'}",
                  f"Host   {dest.get('host') or 'unknown'}   ·   Operator   {dest.get('operator') or 'unknown'}",
                  f"Purpose   {dest.get('purpose') or 'unknown'}   ·   {dest.get('confidence') or 'unknown'}",
                  sending, *notes]
-        identity = key, owner.get("component"), owner.get("image"), owner.get("version"), tuple(notes)
+        identity = key, reports.owner_label(owner), owner.get("image"), owner.get("version"), tuple(notes)
         self.add(row, reason, identity, lines, important=decision and row["outcome"] == "blocked")
 
     def snapshot(self):

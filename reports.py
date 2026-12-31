@@ -283,6 +283,21 @@ def label(value):
     return value
 
 
+def bundle_function(owner):
+    # Optional presentation hint. Never authorize rules or alter pin identity with it.
+    value = owner.get("function")
+    if owner.get("component") == "bundle" and value in ("Desktop", "Bundled CLI", "Bundled helper"):
+        return value
+    if owner.get("component") == "shared-host" and value == "Updater":
+        return value
+
+
+def owner_label(owner):
+    component = owner.get("component") or "unknown"
+    function = bundle_function(owner)
+    return f"{function} ({component})" if function else component
+
+
 def key(row):
     addr = ipaddress.ip_address(row["ip"])
     if "%" in str(addr) or row["app"] not in APPS or row["protocol"] not in PROTOCOLS:
@@ -897,6 +912,7 @@ def review(path, pin=None, share=None, simulation=None, uploads=None):
     capture = CaptureHealth()
     transitions = versions.Summary()
     peers = {}
+    functions = {}
     counters = {}
     decisions = {}
     linux = {}
@@ -1100,6 +1116,9 @@ def review(path, pin=None, share=None, simulation=None, uploads=None):
                                 method=label(dest.get("method") or "unknown"),
                                 expires=dest.get("expires"))
         entry = peers[token]
+        function = bundle_function(identity)
+        if function:
+            functions.setdefault(token, set()).add(function)
         if entry["expires"]:
             entry["expires"] = dt.datetime.fromisoformat(entry["expires"]).isoformat()
         extend_range(entry, row["time"])
@@ -1181,6 +1200,8 @@ def review(path, pin=None, share=None, simulation=None, uploads=None):
               "| version", item["version"] or "unknown", "| known parents", item["parents"],
               "| image ID", "observed" if item["image"] else "unavailable",
               "| method", item["owner_method"] or "unknown")
+        if token in functions:
+            print("  Inferred bundle functions", ", ".join(sorted(functions[token])))
         print("  Source", item["source"], "| profile", item["profile"], "| workload", item["workload"])
         print("  Evidence", item["method"], "| expires", item["expires"] or "unknown")
         for field in CONTEXT:

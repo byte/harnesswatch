@@ -23,6 +23,18 @@ class InboxTests(TestCase):
             self.assertIn(label, details)
         self.assertNotIn("canary", details)
 
+    def test_function_filters_and_alerts_preserve_shared_scope(self):
+        for flow, hint in enumerate(("Updater", "private canary"), 1):
+            subject = dict(component="shared-host", role="shared", function=hint, process=1)
+            self.session.record(dict(self.first, app="Codex", flow=flow, subject=subject), True)
+        snap = self.session.snapshot(True)
+        self.assertEqual([g.options()[1] for g in snap["groups"].values()],
+                         ["Updater (shared-host)", "shared-host"])
+        self.assertEqual(len(snap["alerts"]), 2)
+        output = " ".join(" ".join(dashboard.alert_text(alert)) for alert in snap["alerts"])
+        self.assertIn("Updater (shared-host)", output)
+        self.assertNotIn("private canary", output)
+
     def test_info_rate_limit_and_mute_do_not_drop_groups(self):
         with patch("inbox.time.monotonic", side_effect=[0, 1, 2, 3, 60, 61, 62]):
             for port in range(1, 6):

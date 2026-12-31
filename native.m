@@ -326,6 +326,39 @@ static BOOL cliName(NSString *name) {
           [name isEqual:@"claude"] || [name isEqual:@"agy"] || [name isEqual:@"opencode"] );
 }
 
+// Emit a fixed label only. This is an inferred function inside an existing
+// family match, never signing evidence or a replacement for shared-host scope.
+static NSString *bundleFunction(NSString *path, NSRange range) {
+    if (range.location == NSNotFound) return @"";
+    NSString *bundle = [path substringToIndex:range.location].lastPathComponent;
+    NSString *relative = [path substringFromIndex:NSMaxRange(range)];
+    if ([bundle isEqual:@"ChatGPT"]) {
+        if ([relative isEqual:@"Frameworks/Sparkle.framework/Versions/B/Updater.app/Contents/MacOS/Updater"])
+            return @"Updater";
+        if ([relative isEqual:@"Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex"])
+            return @"Bundled CLI";
+        NSString *prefix = @"Frameworks/Codex Framework.framework/Versions/";
+        if (![relative hasPrefix:prefix]) return @"";
+        NSArray *parts = [[relative substringFromIndex:prefix.length] pathComponents];
+        if (parts.count != 6 || ![parts[1] isEqual:@"Helpers"] ||
+            ![parts[3] isEqual:@"Contents"] || ![parts[4] isEqual:@"MacOS"] ||
+            ![parts[2] isEqual:[parts[5] stringByAppendingString:@".app"]]) return @"";
+        if ([parts[5] isEqual:@"Codex (Aperitif)"] || [parts[5] isEqual:@"Codex (Aperitif Renderer)"])
+            return @"Bundled helper";
+        return @"";
+    }
+    if (![@[@"Claude", @"Codex", @"Antigravity", @"Antigravity IDE"] containsObject:bundle]) return @"";
+    NSString *main = [bundle isEqual:@"Antigravity IDE"] ? @"Electron" : bundle;
+    if ([relative isEqual:[@"MacOS/" stringByAppendingString:main]]) return @"Desktop";
+    if (![relative hasPrefix:@"Frameworks/"]) return @"";
+    for (NSString *suffix in @[@"", @" (Renderer)", @" (GPU)", @" (Plugin)"]) {
+        NSString *name = [NSString stringWithFormat:@"%@ Helper%@", bundle, suffix];
+        if ([relative isEqual:[NSString stringWithFormat:@"Frameworks/%@.app/Contents/MacOS/%@", name, name]])
+            return @"Bundled helper";
+    }
+    return @"";
+}
+
 static BOOL exiting(ProcessSnapshot snapshot) {
     return snapshot.bsd.pbi_status == SZOMB || (snapshot.bsd.pbi_flags & PROC_FLAG_INEXIT);
 }
@@ -449,6 +482,7 @@ static NSDictionary *subject(NSDictionary *d, BOOL *excluded, HWImageWatch **wat
     }
     NSString *image = [[[NSUUID alloc] initWithUUIDBytes:idn.image] UUIDString];
     NSDictionary *owner = @{@"app":app, @"component":component, @"image":image, @"version":version,
+             @"function":bundleFunction(path, range),
              @"process":@(key), @"parent":@(idn.parent), @"uid":@(bsd.pbi_uid),
              @"birth":@(bsd.pbi_start_tvsec + bsd.pbi_start_tvusec / 1e6)};
     NSDictionary *cached = recent[@(key)];

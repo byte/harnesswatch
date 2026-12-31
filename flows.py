@@ -5,7 +5,7 @@ import ipaddress
 import os
 import time
 
-from reports import image_id
+from reports import bundle_function, image_id
 
 
 def scoped_peer(address, port, include_local=False):
@@ -317,13 +317,15 @@ class Flows:
             method = "exit snapshot and recent CLI image"
         elif owner.get("retired"):
             method = "recent kernel-path and socket image"
+        function = bundle_function(owner)
         return dict(component=owner["component"], version=owner["version"],
                     process=self.tokens[name], parent=parent_token,
                     user_scope="current user", lifetime=lifetime,
                     role="shared" if owner["component"] == "shared-host" else "socket-owner",
                     image=image, confidence="inferred",
                     method=method,
-                    parents=chain, root=chain[-1] if chain else None)
+                    parents=chain, root=chain[-1] if chain else None,
+                    **({"function": function} if function else {}))
 
     def accept(self, e):
         if "uptimeMs" in e:
@@ -538,7 +540,9 @@ class Flows:
             if prior:
                 fields.update(counter_continuation=True, counter_scope="socket")
                 label += " | continued UDP socket, counters span peer intervals"
+            function = subject.get("function")
             self.monitor.send("FIRST", app, label + " | " + subject["component"] +
+                              (" | inferred " + function if function else "") +
                               (" | startup inventory" if e["initial"] else ""),
                               **fields, subject=subject, first_received=rx, first_sent=tx)
         if prior:

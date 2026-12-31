@@ -38,6 +38,12 @@ class CollectorTests(unittest.TestCase):
             self.assertTrue(show(kind, {}))
         self.assertTrue(show("FIRST"))
         self.assertTrue(hw.Display(True).show("events", "TRANSFER", "OpenCode", {}, 0))
+        bundle = dict(peer, component="bundle")
+        desktop = dict(bundle, subject=dict(component="bundle", method="kernel-path", function="Desktop"))
+        self.assertTrue(show("NEW", bundle))
+        self.assertTrue(show("FIRST", desktop))
+        self.assertFalse(show("FIRST", desktop))
+        self.assertTrue(show("FIRST", dict(bundle, subject=dict(desktop["subject"], function="Bundled helper"))))
 
     def test_interrupt_after_broken_stream(self):
         def broken():

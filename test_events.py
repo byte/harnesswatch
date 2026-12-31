@@ -24,6 +24,18 @@ class EventTests(unittest.TestCase):
     def kinds(self):
         return [k for k, _ in self.events]
 
+    def test_bundle_labels_never_expand_owner_scope_or_relay_untrusted_names(self):
+        for token, (component, function) in enumerate((
+                ("shared-host", "Updater"), ("shared-host", "Desktop"),
+                ("bundle", "Bundled helper"), ("bundle", "private canary"), ("cli", "Desktop")), 1):
+            e = row(token)
+            e["owner"].update(component=component, function=function, process=100 + token)
+            self.f.accept(e)
+        owners = [fields["subject"] for kind, fields in self.events if kind == "FIRST"]
+        self.assertEqual([s.get("function") for s in owners], ["Updater", None, "Bundled helper", None, None])
+        self.assertEqual(owners[0]["role"], "shared")
+        self.assertNotIn("private canary", repr(self.events))
+
     def test_local_port_requires_explicit_local_scope(self):
         self.f.accept(row())
         self.f.include_local = True

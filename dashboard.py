@@ -6,7 +6,7 @@ import time
 import tray
 
 from dashboard_model import Session, size, stamp
-from reports import APPS, CONTEXT
+from reports import APPS, CONTEXT, owner_label
 
 
 INK = "#182b3d"
@@ -34,7 +34,7 @@ def peer_text(p):
     lines = [f"{app}   /   {endpoint(p.key)}   ·   {proto.upper()}",
              f"First seen {p.first}     Last seen {p.last}     {p.events:,} records",
              "Changes   " + (", ".join(p.changes) or "None flagged"),
-             f"Latest owner   {owner.get('component') or 'Unknown'}   ·   {owner.get('confidence') or 'unknown'}"
+             f"Latest owner   {owner_label(owner)}   ·   {owner.get('confidence') or 'unknown'}"
              f"   ·   {owner.get('method') or 'unknown'}   ·   Version {owner.get('version') or 'unknown'}"]
     if p.flows:
         lines.insert(2, f"{p.flows:,} observed flows   ·   TCP growth   ↑ {size(p.sent)}   ↓ {size(p.received)}"

@@ -112,6 +112,18 @@ class ReportTests(unittest.TestCase):
         self.assertIn("growth | sent 3 B", out.getvalue())
         self.assertEqual([r["count"] for r in reports.read(self.pin)], [1, 1])
 
+    def test_review_bundle_hint_is_fixed_and_kept_out_of_policy_pins(self):
+        rows = [dict(self.row, flow=i, subject=dict(self.row["subject"], function=hint))
+                for i, hint in enumerate(("Desktop", "Bundled helper", "secret canary"), 1)]
+        self.file.write_text("".join(json.dumps(r) + "\n" for r in rows))
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            reports.review(self.file, pin=self.pin)
+        self.assertIn("Inferred bundle functions Bundled helper, Desktop", out.getvalue())
+        self.assertNotIn("secret canary", out.getvalue())
+        entry, = reports.read(self.pin)
+        self.assertEqual(entry["component"], "bundle")
+        self.assertNotIn("function", entry)
+
     def test_review_matches_overlapping_sockets_and_keeps_initial_separate(self):
         first = dict(self.row, flow=1, first_sent=11, first_received=0)
         earlier = dict(first, flow=2, first_sent=19, time="2026-01-01T01:30:00+02:00")

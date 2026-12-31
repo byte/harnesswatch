@@ -32,6 +32,28 @@ def run(directory):
         (directory / "sh", None, None),
         (directory / "language_server", None, None),
     )
+    claude = directory / "Claude.app/Contents"
+    helper_name = "Claude Helper (Renderer)"
+    helper_path = claude / "Frameworks" / (helper_name + ".app") / "Contents/MacOS"
+    codex = host.parent / "Frameworks/Codex Framework.framework/Versions/159.0/Helpers"
+    aperitif = "Codex (Aperitif)"
+    functions = {
+        claude / "MacOS/Claude": "Desktop",
+        helper_path / helper_name: "Bundled helper",
+        codex / (aperitif + ".app") / "Contents/MacOS" / aperitif: "Bundled helper",
+        host.parent / "Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex": "Bundled CLI",
+        host.parent / "Frameworks/Sparkle.framework/Versions/B/Updater.app/Contents/MacOS/Updater": "Updater",
+    }
+    cases += (
+        (claude / "MacOS/Claude", "bundle", "bundle component"),
+        (helper_path / helper_name, "bundle", "bundle component"),
+        (helper_path / "Claude Helper (Renderer)Notes", "bundle", "bundle component"),
+        (codex / (aperitif + ".app") / "Contents/MacOS" / aperitif, "bundle", "Codex helper"),
+        (host.parent / "Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex", "bundle", "Codex helper"),
+        (host.parent / "Frameworks/Sparkle.framework/Versions/B/Updater.app/Contents/MacOS/Updater",
+         "shared-host", "shared ChatGPT host"),
+        (host / "Updater", "shared-host", "shared ChatGPT host"),
+    )
     template = directory / "client"
     subprocess.run(["/usr/bin/clang", "-x", "c", "-", "-o", template],
                    input=CLIENT.encode(), check=True, capture_output=True, timeout=60)
@@ -53,13 +75,13 @@ def run(directory):
             stack.callback(child.stdin.close)
             pid = child.pid
             lifetime, _ = identity(pid)
-            children.append((child, lifetime, component))
+            children.append((child, lifetime, component, functions.get(path)))
             owner = processes(classify, only=pid).get(pid)
             if (owner.component if owner else None) != role:
                 failures["sampled role"] += 1
 
         def relay_bytes():
-            for client, lifetime, component in children:
+            for client, lifetime, component, function in children:
                 client.stdin.write(f"{port}\n".encode())
                 client.stdin.flush()
                 with proxy.accept()[0] as incoming:
@@ -68,7 +90,7 @@ def run(directory):
                     if data != b"H":
                         raise RuntimeError("client mismatch")
                     if component:
-                        expected[lifetime] = (incoming.getpeername()[1], component)
+                        expected[lifetime] = (incoming.getpeername()[1], component, function)
                     with socket.create_connection(("127.0.0.1", final), timeout=3) as relay:
                         relay.sendall(data)
                         with downstream.accept()[0] as dest:
@@ -103,7 +125,7 @@ def run(directory):
                 if event["port"] == port:
                     tracked.add(event["id"])
                     owner = event["owner"]
-                    found[owner["process"]] = event["local"], owner["component"]
+                    found[owner["process"]] = event["local"], owner["component"], owner.get("function") or None
                     seen[event["id"]] = event["tx"]
             if event.get("id") in tracked:
                 flows.accept(event)
@@ -112,7 +134,9 @@ def run(directory):
         sent.result(timeout=5)
         if found != expected or len(tracked) != len(expected):
             failures["event owner or role"] += 1
-        if sum(s["role"] == "shared" for s in first) != 2:
+        if Counter(s.get("function") for s in first if "function" in s) != Counter(functions.values()):
+            failures["bundle function"] += 1
+        if sum(s["role"] == "shared" for s in first) != 4:
             failures["shared ambiguity"] += 1
         if (flows.active or len(first) != len(expected)
                 or list(seen.values()) != [1] * len(expected)):

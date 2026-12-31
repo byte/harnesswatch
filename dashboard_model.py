@@ -62,7 +62,7 @@ class Peer:
     outcomes: tuple = ()
 
     def options(self):
-        return (self.process_label, self.owner.get("component") or "Unknown",
+        return (self.process_label, reports.owner_label(self.owner),
                 self.owner.get("confidence") or "Unknown", self.destination.get("purpose") or "Unknown")
 
     def matches(self, choices, outcome, since, transition):
@@ -133,7 +133,7 @@ def process_key(row, key):
         "process", "component", "role", "method", "confidence", "version", "image", "parent"))
     parents = tuple(owner.get("parents") or ())
     context = row.get("destination", {})
-    return (key, row["source"], row.get("interval"), identity, parents,
+    return (key, row["source"], row.get("interval"), identity, parents, reports.bundle_function(owner),
             tuple(context.get(name) for name in reports.CONTEXT), row.get("outcome"),
             row.get("version_context", {}).get("state"))
 
