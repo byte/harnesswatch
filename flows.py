@@ -64,8 +64,9 @@ def udp_measurement(fields):
 
 class SampledFlows:
     """Compare adjacent samples only. A tuple is not a kernel socket ID."""
-    def __init__(self, monitor):
+    def __init__(self, monitor, time_basis="sampled process timestamp"):
         self.monitor = monitor
+        self.time_basis = time_basis
         self.active = {}
         self.processes = {}
         self.serial = self.process_serial = self.sample = 0
@@ -128,7 +129,7 @@ class SampledFlows:
                              sampled_flow=flow)
         fields = dict(at=stamp, flow=flow, ip=peer[0], port=peer[1], protocol=proto,
                       sample=self.sample, interval=self.interval, direction=None,
-                      time_basis="sample completion" if rx is tx is None else "sampled process timestamp",
+                      time_basis=self.time_basis,
                       counter_scope="sampled tuple")
         label = f"sampled flow {flow} | {proto} {peer[0]} port {peer[1]}"
         if proto.startswith("udp"):
@@ -143,13 +144,14 @@ class SampledFlows:
                          role="shared" if component == "shared ChatGPT host" else "socket-owner")
             self.monitor.send("FIRST", app, label, **fields, first_sent=tx, first_received=rx,
                               subject=owner, discontinuity=reset)
-        elif old != (rx, tx) and None not in (*old, rx, tx):
-            ds, dr = tx - old[1], rx - old[0]
+        elif old != (rx, tx):
+            ds, dr = delta(tx, old[1]), delta(rx, old[0])
             if proto.startswith("udp"):
                 udp_measurement(fields)
                 label = f"sampled flow {flow} | {proto} socket only | datagram peer unknown"
-            self.monitor.send("TRANSFER", app, f"{label} | sent {ds} B received {dr} B growth",
-                              **fields, sent_delta=ds, received_delta=dr, discontinuity=False)
+            self.monitor.send("TRANSFER", app,
+                              f"{label} | sent {byte_count(ds)} received {byte_count(dr)} growth",
+                              **fields, sent_delta=ds, received_delta=dr, discontinuity=None in (ds, dr))
 
 
 class Flows:

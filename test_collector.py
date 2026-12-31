@@ -185,6 +185,38 @@ class CollectorTests(unittest.TestCase):
                 self.assertNotIn("local_port", first[0])
                 self.assertNotIn("127.0.0.1", str(captured))
 
+    def test_sampled_missing_bytes_keep_peer_and_only_compare_known_directions(self):
+        captured = []
+        m = hw.Monitor(lambda k, a, d, **f: captured.append((k, f)))
+        tracker = hw.engine.SampledFlows(m)
+        rows = []
+        for rx, tx in (("", ""), (12, 100), ("", 107), (20, 109), (23, 110)):
+            rows.extend([self.header, "amp.99", f"tcp6 ::1.321<->2606:4700:4700::1111.443,{rx},{tx},"])
+        hw.parse_nettop(rows, m, lambda: {99: "Amp"}, tracker)
+        self.assertEqual(m.observations, 5)
+        self.assertEqual(m.missing_counters, 2)
+        self.assertEqual(m.losses["malformed"], 0)
+        first, = [f for k, f in captured if k == "FIRST"]
+        self.assertEqual(first["time_basis"], "sampled process timestamp")
+        self.assertIsNone(first["first_sent"])
+        self.assertIsNone(first["first_received"])
+        self.assertEqual(sum(k == "STATUS" for k, _ in captured), 1)
+        changes = [f for k, f in captured if k == "TRANSFER"]
+        self.assertEqual([(f["sent_delta"], f["received_delta"]) for f in changes],
+                         [(None, None), (7, None), (2, None), (1, 3)])
+        self.assertEqual([f["discontinuity"] for f in changes], [True, True, True, False])
+        self.assertNotIn("Amp", m.initial)
+        self.assertNotIn("Amp", m.initial_received)
+        self.assertEqual((m.traffic["Amp"], m.received["Amp"]), (10, 3))
+        self.assertNotIn("END", [k for k, _ in captured])
+
+    def test_sampled_nonempty_damaged_counts_still_fail(self):
+        for raw in ("x", " ", "-1", "1_0", str(2**64), "9"*4096):
+            with self.assertRaises(ValueError):
+                hw.sampled_counter(raw)
+        self.assertEqual(hw.sampled_counter("0"), 0)
+        self.assertIsNone(hw.sampled_counter(""))
+
     def test_sampled_disappearance_splits_counters_before_port_reuse(self):
         captured = []
         monitor = hw.Monitor(lambda k, a, d, **f: captured.append((k, f)))

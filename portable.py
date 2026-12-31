@@ -84,7 +84,7 @@ def probe(platform, include_local=False):
 
 
 def watch(monitor, platform, seconds, now):
-    flows = engine.SampledFlows(monitor)
+    flows = engine.SampledFlows(monitor, time_basis="sample completion")
     start = time.monotonic()
     previous = wall = last_status = None
     current = None

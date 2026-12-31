@@ -77,6 +77,29 @@ class LinuxTables(unittest.TestCase):
         self.assertEqual(sample.unresolved, 1)
 
 
+class SampleMeasurementTests(unittest.TestCase):
+    def test_lifetime_buckets_and_failure_statuses(self):
+        from verify_sampling import Trial, bucket
+        self.assertEqual([bucket(x) for x in (.009, .01, .1, .5, 1)],
+                         ["<10", "10-99", "100-499", "500-999", "1000+"])
+        trial = Trial(2, 100)
+        trial.targets["tcp4", "127.0.0.1", 1234] = None
+        trial.times = {("tcp4", 10): 1.5, ("tcp4", 11): .001}
+        trial.observed["tcp4", 10] = 1
+        trial.samples = 3
+        trial.last = 1
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(trial.report(), 0)
+            trial.event("GAP", "Monitor", "CANARY")
+            self.assertEqual(trial.report(), 2)
+            trial.native = {("tcp4", 10): 1}
+            self.assertEqual(trial.report(), 1)
+            trial.native["tcp4", 11] = 1
+            trial.observed["tcp4", 10] += 1
+            self.assertEqual(trial.report(), 1)
+        self.assertNotIn("CANARY", out.getvalue())
+
+
 class PortableTests(unittest.TestCase):
     def test_exclusions(self):
         self.assertIsNone(hw.scoped_peer("::ffff:127.0.0.1", 443))
@@ -146,6 +169,7 @@ class PortableTests(unittest.TestCase):
             first, = [r for r in rows if r["event"] == "FIRST"]
             self.assertIsNone(first["first_sent"])
             self.assertIsNone(first["direction"])
+            self.assertEqual(first["time_basis"], "sample completion")
             self.assertEqual(sum(r["event"] == "END" for r in rows), 1)
             self.assertFalse(any(r["event"] == "TRANSFER" for r in rows))
             self.assertIn("RECOVER", out.getvalue())

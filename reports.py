@@ -411,6 +411,7 @@ class CaptureHealth:
             for key, label in (("interval", "coverage interval"),
                                ("late_first_sightings", "late first sightings"),
                                ("sources_without_metadata", "sources removed without metadata"),
+                               ("missing_counter_rows", "samples with missing byte readings"),
                                ("sample", "samples"), ("sample_interval_ms", "last sample interval ms")):
                 if row.get(key) is not None:
                     self.metrics[label] = measured(row[key])

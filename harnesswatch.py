@@ -108,6 +108,7 @@ class Monitor:
         self.recent = set()
         self.observations = 0
         self.process_rows = 0
+        self.missing_counters = 0
         self.received = collections.Counter()
         self.losses = collections.Counter()
 
@@ -140,7 +141,10 @@ class Monitor:
             elif old is None:
                 initial[app] += value
             elif old[i] is None or value < old[i]:
-                initial[app] += value
+                # A resumed sampled counter can include the full reading
+                # from before the gap. Only rebase that direction.
+                if old[i] is not None or sampled_flow is None:
+                    initial[app] += value
                 interrupted = True
             else:
                 growth[app] += value - old[i]
@@ -204,6 +208,15 @@ def source_time(raw):
     if stamp - current > dt.timedelta(hours=12):
         stamp -= dt.timedelta(days=1)
     return stamp.astimezone()
+
+
+def sampled_counter(raw):
+    # nettop can retain a valid endpoint but omit either byte column.
+    if not raw:
+        return None
+    if not raw.isascii() or not raw.isdigit() or len(raw) > 20 or int(raw) >= 2**64:
+        raise ValueError("invalid nettop counter")
+    return int(raw)
 
 
 def parse_nettop(stream, monitor, tick, samples=None):
@@ -272,9 +285,12 @@ def parse_nettop(stream, monitor, tick, samples=None):
                 if not owner:
                     monitor.loss("unresolved")
                     continue
-                rx, tx = (int(row[columns[k]]) for k in ("bytes_in", "bytes_out"))
-                if min(rx, tx) < 0:
-                    raise ValueError
+                rx, tx = (sampled_counter(row[columns[k]]) for k in ("bytes_in", "bytes_out"))
+                if rx is None or tx is None:
+                    monitor.missing_counters += 1
+                    if monitor.missing_counters == 1:
+                        monitor.send("STATUS", "Monitor", "Some sampled byte counts unavailable. "
+                                     "Peer sightings retained.")
                 app = getattr(owner, "app", owner)
                 token = (pid, getattr(owner, "start", None))
                 fields = {}
@@ -985,6 +1001,7 @@ def live(monitor, evidence, seconds):
         monitor.send("STATUS", "Monitor", f"{monitor.observations:,} socket observations in "
                      f"{time.monotonic()-start:.1f}s{suffix}", interval=samples.interval,
                      active=len(samples.active), sample=headers, last_sample=last_wall,
+                     missing_counter_rows=monitor.missing_counters,
                      losses=dict(monitor.losses),
                      sample_interval_ms=cadence_ms,
                      sample_age_ms=round((time.monotonic() - last_header) * 1000) if headers else None,

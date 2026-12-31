@@ -33,7 +33,7 @@ class ReportTests(unittest.TestCase):
         coverage["owner"]["reason"] = "CANARY"
         status = dict(event="STATUS", time=self.row["time"], source="events", schema=1,
                       session="s", coverage=coverage, evidence_enabled=False,
-                      losses={"sequence": 7, "CANARY": 3})
+                      losses={"sequence": 7, "CANARY": 3}, missing_counter_rows=2)
         rows = [self.row, status, dict(status, event="GAP", queue_delay_ms=630)]
         self.file.write_text("".join(json.dumps(r) + "\n" for r in rows))
         share = self.dir / "counts"
@@ -42,6 +42,7 @@ class ReportTests(unittest.TestCase):
             reports.review(self.file, share=share)
         self.assertIn("missing native sequence numbers 7", out.getvalue())
         self.assertIn("Peak reported output delay ms 630", out.getvalue())
+        self.assertIn("samples with missing byte readings 2", out.getvalue())
         self.assertNotIn("CANARY", out.getvalue() + self.pin.read_text())
         self.assertEqual(set(json.loads(share.read_text())), {"schema", "counts"})
         ref = reports.Comparison(SimpleNamespace(profile="work", workload="test", context=None,

@@ -216,6 +216,25 @@ A 32-second app session with local evidence and private reporting recorded 78 FI
 
 On the active Codex WAL database, 20 incremental scans with a new restricted process each took 1.924 combined CPU seconds. Elapsed p50/p95/p99 was 98.76/113.18/113.57 ms. Reusing the restricted process with a fresh SQLite transaction per read took 0.110 combined CPU seconds for 20 scans and 0.57/0.97/91.71 ms including the first launch. This benchmark starts after a historical read. It measures incremental scan cost, not overall idle CPU. The regression suite checks committed WAL changes, byte-for-byte file preservation, process death, recovery and shutdown.
 
+### Simultaneous sampling by socket lifetime
+
+Run `python3 -B verify_sampling.py --attempts 1000 --rate 100` on a local test machine. Windows uses `py -3 -B` and TCP only. This opt-in test selects the verifier interpreter for the production sampler, without changing the CLI or starting vendor apps. It sends a single byte per connected loopback socket to a dedicated receiver. Each transport uses a separate listener and unique sender ports. The target is 100 starts per second per transport. Buckets are measured from just before connect through local close. On macOS the PID-limited native helper observes the same batch concurrently. Counts below refer to socket sightings, independent of counter availability.
+
+The first comparison produced two warnings. Replacing normal matching in the verifier caused unresolved language-server candidates. Preserving normal path matching removed that artifact. In a second comparison, two real TCP6 rows with valid endpoints lacked both nettop byte columns. The sampler used to reject those rows. It now preserves the peer and handles missing readings separately by direction. Nonempty malformed values still fail validation.
+
+The corrected Intel Mac run had 15 samples, six rows with unavailable counters, no parser or owner warnings, no extra observations and no duplicate FIRST records. This is a controlled process and receiver test, outside vendor qualification.
+
+| Lifetime | Receiver | Sampled TCP4 | Sampled UDP4 | Sampled TCP6 | Sampled UDP6 | Sampled misses | Native matched |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Under 10 ms | 800 | 0 | 0 | 0 | 0 | 800 | 800 |
+| 10–99 ms | 800 | 8 | 10 | 10 | 10 | 762 | 800 |
+| 100–499 ms | 800 | 50 | 50 | 50 | 50 | 600 | 800 |
+| 500–999 ms | 800 | 150 | 150 | 151 | 150 | 199 | 800 |
+| At least 1 s | 800 | 200 | 200 | 200 | 200 | 0 | 800 |
+| Total | 4,000 | 408 | 410 | 411 | 410 | 2,361 | 4,000 |
+
+A quiet sampled run can still miss an entire transfer. Timing relative to the poll controls the result. These counts cannot estimate a particular app's miss rate or establish unconnected UDP coverage. Exit 1 indicates a mismatch, extra or duplicate. Exit 2 indicates incomplete evidence, including missing held controls or coverage notices. A successful measurement permits sampling misses.
+
 ### Simultaneous TCP source comparison
 
 The same real IPv4 loopback workload was observed through the raw one-second nettop feed and the event helper. The receiver verified one byte per socket at 50 attempts/s. Each group used 250 unique source ports. The raw comparison bypasses the public-only filter in the sampled CLI. The sampler's phase relative to the workload can change these results.
