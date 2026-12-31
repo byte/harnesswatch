@@ -1,6 +1,7 @@
 """Opt-in macOS CLI timing test with a controlled local client, never vendor traffic."""
 import argparse
 from collections import Counter, defaultdict, deque
+import json
 import math
 import os
 from pathlib import Path
@@ -89,12 +90,14 @@ def notice_category(line):
     return "other coverage notice"
 
 
-def measure(client, watch, n, refused, stall_output, with_evidence=False, chrome=False, name="amp"):
+def measure(client, watch, n, refused, stall_output, with_evidence=False, chrome=False, name="amp", preview=False):
     first_pattern, state_pattern = patterns(name)
     seen = defaultdict(deque)
     # Only consider the exact local ports allocated by this receiver.
     targets = set()
     states = defaultdict(set)
+    previews = Counter()
+    direction_missing = set()
     notices = Counter()
     evidence = Counter()
     ready = threading.Event()
@@ -122,6 +125,12 @@ def measure(client, watch, n, refused, stall_output, with_evidence=False, chrome
             if match:
                 flow, port = int(match[1]), int(match[2])
                 if port in targets:
+                    if preview:
+                        if b"outbound initiation unknown" in line:
+                            direction_missing.add(flow)
+                        for action in ("Would deny", "Would allow", "Indeterminate"):
+                            if ("PREVIEW " + action).encode() in line:
+                                previews[action] += 1
                     local = int(match[3]) if match[3].isdigit() else None
                     match = TIMINGS.search(line)
                     timings = match.groups() if match else ()
@@ -231,12 +240,16 @@ def measure(client, watch, n, refused, stall_output, with_evidence=False, chrome
     if events[b"ATTEMPT"] != len(latencies) or (not refused and events[b"CONNECTED"] != len(latencies)):
         notices["partial TCP state metadata"] += 1
         print("Some confirmed client outcomes lacked corresponding TCP state metadata.")
+    if preview:
+        print("Hypothetical results", dict(previews), "| direction unknown at first", len(direction_missing),
+              "| later ATTEMPT", sum(b"ATTEMPT" in states[flow] for flow in direction_missing))
+        failed |= sum(previews.values()) != n or previews["Would allow"] > 0 or not previews["Would deny"]
     if stall_output:
         print("Deliberate two-second stdout stall included in latency.")
     return 1 if failed else 2 if notices else 0
 
 
-def run(n, refused, stall_output, with_evidence=False, chrome=False, name="amp"):
+def run(n, refused, stall_output, with_evidence=False, chrome=False, name="amp", preview=False):
     if name not in CLIENTS:
         raise ValueError("unknown controlled client")
     print("Controlled loopback client", name, "| no vendor requests")
@@ -247,6 +260,12 @@ def run(n, refused, stall_output, with_evidence=False, chrome=False, name="amp")
         cli = Path(__file__).resolve().with_name("harnesswatch.py")
         command = [sys.executable, "-B", cli, "--backend", "events", "--include-local",
                    "--fields" if with_evidence else "--network-only", "--verbose"]
+        if preview:
+            draft = Path(tmp) / "draft.json"
+            rule = dict(app=CLIENTS[name].decode(), action="deny", profile="test", protocol="tcp4",
+                        port=[1, 65535], ip="127.0.0.1", component="cli")
+            draft.write_text(json.dumps(dict(schema=1, version=1, default="allow", isolate=[], rules=[rule])))
+            command.extend(["--profile", "test", "--preview-rules", draft])
         if chrome:
             command.append("--chrome-default")
         with subprocess.Popen(command, stdout=subprocess.PIPE) as watch:
@@ -254,7 +273,7 @@ def run(n, refused, stall_output, with_evidence=False, chrome=False, name="amp")
                 args = [binary, "refused"] if refused else [binary]
                 with subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as child:
                     try:
-                        return measure(child, watch, n, refused, stall_output, with_evidence, chrome, name)
+                        return measure(child, watch, n, refused, stall_output, with_evidence, chrome, name, preview)
                     finally:
                         if child.poll() is None:
                             child.kill()
@@ -277,6 +296,7 @@ if __name__ == "__main__":
                         help="opt in to the Chrome Default Claude cache check during the run")
     parser.add_argument("--stall-output", action="store_true",
                         help="stop reading the dedicated CLI pipe for two seconds")
+    parser.add_argument("--preview", action="store_true", help="simulate a loopback deny without activating it")
     parser.add_argument("--client", choices=CLIENTS, default="amp")
     args = parser.parse_args()
     if not 1 <= args.attempts <= 60000:
@@ -284,4 +304,4 @@ if __name__ == "__main__":
     if args.chrome_default and not args.with_evidence:
         parser.error("--chrome-default requires --with-evidence")
     raise SystemExit(run(args.attempts, args.refused, args.stall_output,
-                         args.with_evidence, args.chrome_default, args.client))
+                         args.with_evidence, args.chrome_default, args.client, args.preview))

@@ -1,5 +1,11 @@
 # Platform validation
 
+## Policy preview
+
+On Intel macOS, `python3 -Bu verify_display.py --attempts 100 --client opencode --preview` generated real short TCP connections with a controlled executable. A temporary work-profile draft proposed denying that executable’s loopback destination. The first run recorded 77 hypothetical denies and 23 indeterminate outcomes. In a second run with explicit timing diagnostics there were 72 hypothetical denies and 28 indeterminate outcomes. All 28 lacked outbound direction at first sighting and later supplied an ATTEMPT. The second run observed 100 FIRST, ATTEMPT, CONNECTED and END records apiece with no extras or notices at 99.87 attempts/s. FIRST output p95 was 8.014 ms. Both receivers got all 100 test bytes. No firewall was active in HarnessWatch. The two runs exercise timing and observation only, without running the vendor client.
+
+`python3 -B -m unittest -q test_policy test_reports` passed 47 tests including unknown direction, cross-profile ordering, absence of fallthrough for missing evidence, shared hosts, numeric address families, incomplete journal refusal and output privacy. Windows and Linux policy evidence used fixtures. Native enforcement and firewall import remain untested.
+
 ## Foreground desktop dashboard
 
 On Intel macOS with Python 3.13 and Tk 8.6, `uv run --offline --python 3.13 python -Bu verify_dashboard.py` exercised the real event backend with an isolated test client named opencode. The receiver read 100 one-byte sends. The displayed group contained 100 flows and 100 bytes across first readings and growth. The test checked the visible table and inspector, protocol filtering, tab changes, pause, a clean restart and a missing reference producing Unavailable. The expected FileNotFoundError in this test concerns that missing reference. The test compiles a temporary loopback-only client with clang and saves no report. It exercises process attribution, without running the vendor CLI.

@@ -176,6 +176,34 @@ A new pin from a watch with structured Sift evidence also records the set of non
 
 `--share` prints and writes only counts by allowlisted event type. It sends nothing. Output files refuse overwrites and symlink traversal. The private JSONL contains session-scoped process tokens, executable image UUIDs where available, app version, network addresses, timestamps, evidence summaries and user-supplied labels. Keep it on the machine.
 
+### Preview a policy without applying it
+
+Preview works on a live CLI watch or a complete current-format private live journal. It never contacts a firewall. Keep the draft private. This example considers one OpenCode CLI destination on the work profile, using a documentation address.
+
+```json
+{
+  "schema": 1, "version": 1, "default": "allow", "isolate": [],
+  "rules": [
+    {"app":"OpenCode","component":"cli","profile":"work","protocol":"tcp4",
+     "ip":"192.0.2.1","port":443,"action":"deny"}
+  ]
+}
+```
+
+```sh
+python3 harnesswatch.py --profile work --network-only --preview-rules draft.json
+python3 harnesswatch.py --review session.jsonl --preview-rules draft.json
+python3 harnesswatch.py --review session.jsonl --preview-rules draft.json --compare-rules earlier.json
+```
+
+The simulation uses only attributes available on the **first** socket record, Linux outbound attempt or Windows OS decision. It never reclassifies a connection from a later attempt, DNS hint, log or cache. Byte updates and TCP state transitions cannot add more decisions. Missing direction, startup inventory, weak ownership, shared hosts, sampled sockets and uncertain UDP peers are indeterminate. A matched app is still inferred. A numeric rule can affect multiple services on a shared address.
+
+- For eligible outbound observations in the collector’s user scope, an app named in `isolate` would be denied first. Then the first matching rule in the recorded profile wins, followed by the first global rule (`profile` equal to `*`), then `default`. Each action and default must be `allow` or `deny`. Rules are numbered by file order. There are no transaction grants.
+- Required keys in each rule are `app`, `action`, `profile`, `protocol` (`tcp4`, `tcp6`, `udp4`, `udp6`), `port` (one integer or inclusive pair) and exactly one destination condition. Use `ip` for a literal or canonical network. Optional exact qualifiers are `component`, `version`, `image` and `root` (observed ancestor family). Omitting a qualifier broadens the match. Optional `enabled` is boolean and `expires` is a zoned ISO timestamp evaluated at the observation time.
+- Alternative conditions `host`, `suffix`, `service`, `purpose` and `party` can express intent. Current adapters cannot verify these at authorization. A potentially applicable rule with unavailable evidence stops evaluation as indeterminate. No condition is translated into an address-wide match.
+- Matched counts explicit winners including isolation. Changed counts different **known** results against an allow default or the supplied earlier policy. Comparison unknown counts pairs with either side indeterminate. Unresolved records and gap notices appear separately. Missing observations cannot be simulated. Review refuses replay, historical scans, legacy inputs and incomplete journals. Outcomes remain separate from saved observations.
+- Use one JSON object with no duplicate or extra keys, at most 128 rules and 128 KiB, and a positive integer version up to 999999. Invalid drafts fail before capture. Warnings cover broad rules, identical or contained scopes with earlier winners, conflicting actions and expiry. They are advisory.
+
 ### Optional destination annotations
 
 No DNS, WHOIS or cloud enrichment runs. Host, operator, service, recipient and purpose remain unknown from a numeric socket alone. To add your own unverified local context, pass `--context peers.jsonl` with one object per exact app, address, port and protocol. Example using a documentation-only address

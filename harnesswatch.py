@@ -22,6 +22,7 @@ import engine
 from flows import scoped_peer
 import localfiles
 import logsignals
+import policy
 import reports
 import services
 import sift_fields
@@ -1187,9 +1188,16 @@ def main():
     p.add_argument("--workload", default="unspecified", help="short workload label without paths")
     p.add_argument("--profile", default="unspecified", help="short network profile name")
     mode.add_argument("--preview-catalog", type=Path, help="validate and preview an offline service catalog")
+    p.add_argument("--preview-rules", type=Path, help="simulate a local rule set against live or --review records")
+    p.add_argument("--compare-rules", type=Path, help="reference policy for --preview-rules (default allow)")
     p.add_argument("--catalog", type=Path, help="apply advisory catalog labels for this watch only")
     p.add_argument("--context", type=Path, help="offline, expiring peer annotations (JSONL)")
     args = p.parse_args()
+    if args.compare_rules and not args.preview_rules:
+        p.error("--compare-rules requires --preview-rules")
+    if args.preview_rules and (args.dashboard or args.preview_catalog or args.replay or args.scan or args.prepare
+                               or args.capabilities or args.share or args.pin):
+        p.error("--preview-rules requires a live CLI watch or a private --review")
     if args.preview_catalog:
         if (args.dashboard or args.catalog or args.save or args.pin or args.share or args.reveal_titles
                 or args.baseline or args.context):
@@ -1322,7 +1330,12 @@ def execute(args, adapter, audit, desktop=None):
             notes = services.describe(catalog, app, destination, extra.get("signal"))
             if notes:
                 visible += " | " + " | ".join(notes)
-        if desktop is None and display.show(source, kind, app, extra, received):
+        verdict = None
+        if simulation and kind in (*policy.EVENTS, "GAP", "UNKNOWN", "UNVERIFIED"):
+            verdict = simulation.record(dict(event=kind, app=app, source=source, time=at, **extra))
+            if verdict:
+                visible += " | PREVIEW " + verdict.describe()
+        if desktop is None and (verdict or display.show(source, kind, app, extra, received)):
             print(f"{at}  {kind:<8} {app:<12}  {detail}{visible}", flush=True)
         if desktop or (out and not out.failed):
             record = dict(schema=1, collector=reports.COLLECTOR, source=source, session=session,
@@ -1362,8 +1375,16 @@ def execute(args, adapter, audit, desktop=None):
         emit("STATUS", "Monitor", f"Source {source}", coverage=coverage)
 
     try:
+        simulation = None
+        if args.preview_rules:
+            try:
+                before = policy.load(args.compare_rules) if args.compare_rules else policy.ALLOW
+                simulation = policy.Simulation(policy.load(args.preview_rules), before)
+            except (ValueError, TypeError, OSError, RecursionError, OverflowError):
+                print("Preview rules unavailable or invalid. No policy applied.", file=sys.stderr)
+                return 1
         if args.review:
-            reports.review(args.review, args.pin, args.share)
+            reports.review(args.review, args.pin, args.share, simulation)
             return 0
         catalog = services.load(args.catalog) if args.catalog else {}
         comparison = reports.Comparison(args)
@@ -1416,6 +1437,8 @@ def execute(args, adapter, audit, desktop=None):
                 if monitor.portable_readers and not monitor.portable_readers.stop.is_set():
                     monitor.portable_readers.close()
                 monitor.summary()
+            if simulation:
+                simulation.show()
             return finish(monitor.result())
         monitor.summary()
         return finish(monitor.result())

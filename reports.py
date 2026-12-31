@@ -887,7 +887,7 @@ class PeerBytes:
                 f"{growth} | continued sockets skipped {self.continued}")
 
 
-def review(path, pin=None, share=None):
+def review(path, pin=None, share=None, simulation=None):
     counts = Counter()
     capture = CaptureHealth()
     peers = {}
@@ -910,7 +910,11 @@ def review(path, pin=None, share=None):
     enabled = set()
     checks = ()
     check_states = check_changes = None
-    for row in read(path, preview=not (pin or share)):
+    for row in read(path, preview=not (pin or share or simulation)):
+        if simulation:
+            if row.get("collector") != COLLECTOR or row.get("source") not in ("sampled", "events"):
+                raise ValueError("invalid report for simulation, need a complete live journal")
+            simulation.record(row)
         kind = row["event"]
         if kind not in KINDS:
             raise ValueError("invalid report event")
@@ -1111,6 +1115,8 @@ def review(path, pin=None, share=None):
         with private_file(share) as f:
             print(safe, file=f)
         return
+    if simulation:
+        simulation.show()
     capture.show(counts)
     if checks:
         print("Last local checks | ages at capture, not signal delivery times")
