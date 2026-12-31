@@ -1,5 +1,11 @@
 # Platform validation
 
+## Declared local tool chains
+
+On Intel macOS 14.7.8, `python3 -Bu verify_toolmap.py` exercised the real event helper with temporary native executables and loopback TCP. It observed 100/100 one-byte sends from a declared child of an OpenCode-named client and 100/100 behind its declared runner. It excluded 10/10 with an Amp-named parent, 10/10 without a harness parent and 10/10 with a changed executable image. Zero gap notices appeared. Review, pinning and the absence of test executable names in output passed.
+
+`uv run --offline --python 3.13 python -Bu verify_toolmap.py --desktop` showed 100 flows and 100 bytes to one receiver in the live Aqua dashboard. Both component filters isolated 50 flows and 50 bytes, displayed the respective chains and refused preview. `python3 -B -W error::ResourceWarning -m unittest -q` ran 322 tests with one native Windows skip. These results establish controlled ancestry, filtering and exclusion on this host. No vendor process or production MCP service was launched. They do not establish protocol use, vendor traffic, code signing, Windows or Linux coverage, or detection after a parent exits.
+
 ## Destination notes and temporary snoozes
 
 On Intel macOS with Aqua Tk, `uv run --offline --python 3.13 python -Bu verify_baselines.py --selective --desktop` used three controlled one-byte loopback sends from the disposable Amp-named client. The dashboard ran at its minimum review size, rejected a past date, edited and reopened a new pin with identical destination rows, and kept the edited row out of the acceptance selection. A third live CLI watch with this pin showed the note, snooze and version change. The note was absent from its journal. The test also exercised cancellation, collision and unavailable input. The monitor did not launch a vendor app.

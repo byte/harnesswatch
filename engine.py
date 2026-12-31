@@ -231,7 +231,8 @@ def watch(monitor, evidence, args, sampled, select_mode):
     observed = set()
     slow = set()
     try:
-        with helper() as process, monitor.interrupts(lambda: ready) as stopping, \
+        source = helper(tools=args.tools) if getattr(args, "tools", None) else helper()
+        with source as process, monitor.interrupts(lambda: ready) as stopping, \
                 buffered(stream(process, args.seconds, stopping)) as events:
             for row in events:
                 if row["kind"] in ("lag", "caught_up"):

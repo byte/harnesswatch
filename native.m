@@ -388,6 +388,64 @@ static NSDictionary *exitOwner(pid_t pid, uint64_t key, NSString *image, NSStrin
     return nil;
 }
 
+// Optional dedicated tool map. Parent processes need not have sockets. Validate
+// each live same-user edge twice and leave all paths inside the helper.
+static NSDictionary *tools;
+
+static BOOL liveTask(pid_t pid, uint64_t key, ProcessSnapshot *out) {
+    if (pid <= 1 || !key || proc_pidinfo(pid, 18, 0, out, sizeof(*out)) != sizeof(*out)) return NO;
+    struct proc_bsdinfo b = out->bsd;
+    return b.pbi_pid == (uint32_t)pid && b.pbi_uid == getuid() && b.pbi_ruid == getuid() &&
+        b.pbi_start_tvsec && !(b.pbi_flags & PROC_FLAG_PSUGID) && !exiting(*out) &&
+        out->idn.unique == key && !uuid_is_null(out->idn.image);
+}
+
+static BOOL sameTask(pid_t pid, ProcessSnapshot prior, NSString *path) {
+    ProcessSnapshot after = {0};
+    char buf[PROC_PIDPATHINFO_MAXSIZE];
+    return proc_pidpath(pid,buf,sizeof(buf)) > 0 && [path isEqual:@(buf)] &&
+        liveTask(pid, prior.idn.unique, &after) && after.idn.parent == prior.idn.parent &&
+        after.bsd.pbi_ppid == prior.bsd.pbi_ppid && !uuid_compare(prior.idn.image, after.idn.image);
+}
+
+static NSString *lineage(ProcessSnapshot child, NSString *app, BOOL allowRunner) {
+    pid_t pid = child.bsd.pbi_ppid;
+    ProcessSnapshot parent = {0};
+    char buf[PROC_PIDPATHINFO_MAXSIZE];
+    if (!liveTask(pid, child.idn.parent, &parent) || proc_pidpath(pid,buf,sizeof(buf)) <= 0) return nil;
+    NSString *path = @(buf);
+    NSString *root = family(path);
+    NSString *via = nil;
+    if ([root isEqual:app]) {
+        NSString *hint = bundleFunction(path, [path rangeOfString:@".app/Contents/"]);
+        if ([hint isEqual:@"Bundled CLI"] || [hint isEqual:@"Desktop"] ||
+            (![path containsString:@"/ChatGPT.app/Contents/"] &&
+             (claudeVersion(path) || [family(path.lastPathComponent) isEqual:app]))) via = @"";
+    } else if (!root && allowRunner) {
+        NSDictionary *entry = tools[path.lastPathComponent];
+        NSString *image = [[[NSUUID alloc] initWithUUIDBytes:parent.idn.image] UUIDString];
+        if ([entry[@"kind"] isEqual:@"tool"] && [entry[@"app"] isEqual:app] &&
+            [entry[@"image"] isEqual:image] && lineage(parent, app, NO)) via = entry[@"alias"];
+    }
+    return via && sameTask(pid, parent, path) ? via : nil;
+}
+
+static NSDictionary *toolOwner(pid_t pid, uint64_t key, NSString *socketImage,
+                               NSString *path, HWImageWatch **watch) {
+    NSDictionary *entry = tools[path.lastPathComponent];
+    if (!entry || ![entry[@"image"] isEqual:socketImage]) return nil;
+    ProcessSnapshot child = {0};
+    if (!liveTask(pid, key, &child) ||
+        ![socketImage isEqual:[[[NSUUID alloc] initWithUUIDBytes:child.idn.image] UUIDString]]) return nil;
+    NSString *via = lineage(child, entry[@"app"], [entry[@"kind"] isEqual:@"mcp"]);
+    if (!via || !sameTask(pid, child, path)) return nil;
+    *watch = [[HWImageWatch alloc] initWithPID:pid identity:child.idn];
+    return @{@"app":entry[@"app"], @"component":@"tool", @"tool":entry[@"kind"],
+             @"alias":entry[@"alias"], @"via":via, @"image":socketImage, @"process":@(key),
+             @"parent":@(child.idn.parent), @"uid":@(child.bsd.pbi_uid),
+             @"birth":@(child.bsd.pbi_start_tvsec + child.bsd.pbi_start_tvusec / 1e6)};
+}
+
 // Never forward command lines, executable paths or unselected applications.
 static NSDictionary *subject(NSDictionary *d, BOOL *excluded, HWImageWatch **watch) {
     pid_t pid = [d[@"processID"] intValue];
@@ -413,6 +471,10 @@ static NSDictionary *subject(NSDictionary *d, BOOL *excluded, HWImageWatch **wat
     BOOL disappeared = !path && errno == ESRCH;
     NSString *app = testPID ? @"Loopback" : family(path);
     if (path && !app) {
+        if (tools) {
+            NSDictionary *tool = toolOwner(pid, key, socketImage, path, watch);
+            if (tool) return tool;
+        }
         *excluded = YES;
         return nil;
     }
@@ -583,7 +645,11 @@ static void watch(Ref src) {
 int main(int argc, char **argv) {
     @autoreleasepool {
         if (argc == 2 && !strcmp(argv[1],"--loopback-test")) testPID = getppid();
-        else if (argc != 1) return 64;
+        else if (argc == 2 && !strcmp(argv[1],"--tools")) {
+            NSData *data = [[NSFileHandle fileHandleWithStandardInput] readDataToEndOfFile];
+            tools = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
+            if (![tools isKindOfClass:[NSDictionary class]] || !tools.count || tools.count > 32) return 64;
+        } else if (argc != 1) return 64;
         if (!loadAPI()) return 2;
         writer = dispatch_queue_create("harnesswatch.pipe",
             dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL,

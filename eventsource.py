@@ -70,7 +70,7 @@ def prepare():
 
 
 @contextmanager
-def helper(test=False):
+def helper(test=False, tools=None):
     if sys.platform != "darwin":
         raise Unavailable("macOS event provider unavailable")
     with tempfile.TemporaryDirectory(prefix="harnesswatch-") as tmp:
@@ -81,11 +81,17 @@ def helper(test=False):
         try:
             args = [binary] + (["--loopback-test"] if test else [])
             # The CLI coordinates Ctrl+C and drains the pipe before terminating us.
-            proc = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+            if tools:
+                args.append("--tools")
+            proc = subprocess.Popen(args, stdin=subprocess.PIPE if tools else subprocess.DEVNULL,
+                                    stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                                     start_new_session=True)
         except OSError as exc:
             raise Unavailable("could not execute the native helper") from exc
         try:
+            if tools:
+                with proc.stdin:
+                    proc.stdin.write(json.dumps(tools).encode("ascii"))
             yield proc
         finally:
             if proc.poll() is None:

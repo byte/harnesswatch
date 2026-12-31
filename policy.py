@@ -145,6 +145,8 @@ class Observation:
             issue = "outbound initiation unknown"
         elif owner.get("user_scope") != "current user":
             issue = "user scope unknown"
+        elif owner.get("role") == "tool":
+            issue = "tool ancestry is observation only"
         elif (owner.get("role") == "shared" or owner.get("component") in ("shared-host", "shared ChatGPT host")):
             issue = "shared host, client unknown"
         elif owner.get("confidence") != "inferred" or method != {
@@ -325,7 +327,7 @@ class WatchIndex:
 def draft(peer, profile, target, port, action, family):
     """Start as narrowly as recorded ownership permits. Never silently drop qualifiers."""
     app, _, _, protocol = peer.key
-    require(profile != "*")
+    require(profile != "*" and peer.owner.get("role") != "tool")
     name(profile)
     require(isinstance(port, str) and re.fullmatch(r"[1-9][0-9]{0,4}(?:-[1-9][0-9]{0,4})?", port))
     limits = [int(p) for p in port.split("-")]

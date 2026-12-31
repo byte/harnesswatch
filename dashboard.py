@@ -41,13 +41,20 @@ def peer_text(p):
                      if proto.startswith("tcp") else f"{p.flows:,} observed socket peers")
     for label in reversed(p.builds):
         lines.insert(3, label)
-    if p.process_label:
+    if p.process_label or owner.get("role") == "tool":
         parents = list(owner.get("parents") or ())
         if parents and owner.get("parent"):
             parents[0] += f" P{owner['parent']}"
-        chain = [*reversed(parents), f"{app} {p.process_label}", endpoint(p.key)]
-        lines.insert(1, "Observed path   " + " → ".join(chain))
-        lines.append("Activity observed   " + (", ".join(p.outcomes) or "Outcome unknown"))
+        child = app
+        if owner.get("role") == "tool":
+            child, _, runner = owner_label(owner).partition(" via ")
+            if runner:
+                parents.insert(0, "Tool child " + runner)
+            lines.append("Tool role inferred from the local map. Rule preview unavailable for this owner.")
+        chain = [*reversed(parents), f"{child} {p.process_label}".strip(), endpoint(p.key)]
+        lines.insert(1, ("Observed path   " if p.process_label else "Latest observed path   ") + " → ".join(chain))
+        if p.process_label:
+            lines.append("Activity observed   " + (", ".join(p.outcomes) or "Outcome unknown"))
         if not parents:
             lines.append("Parent unknown. The initiating tool may be different.")
     elif owner.get("parents"):
@@ -313,13 +320,18 @@ class Dashboard:
     def regroup(self):
         self.switch("Connections", keep_query=True)
 
-    def show_preview(self):
+    def selected_peer(self):
         selected = self.table.selection()
         if self.view != "Connections" or not selected or selected[0] not in self.details:
             return
         key = self.details[selected[0]][0]
         peer = (self.snapshot["groups"].get(key) if self.grouped() else
                 next((p for p in self.snapshot["peers"] if p.key == key), None))
+        if peer and peer.owner.get("role") != "tool":
+            return peer
+
+    def show_preview(self):
+        peer = self.selected_peer()
         if peer:
             from preview_window import Preview
             self.clear_preview()
@@ -587,7 +599,7 @@ class Dashboard:
     def inspect(self, event=None):
         selected = self.table.selection()
         item = selected[0] if selected else None
-        self.preview_button.configure(state="normal" if item in self.details else "disabled")
+        self.preview_button.configure(state="normal" if self.selected_peer() else "disabled")
         lines = self.details[item][1]() if item in self.details else [
             "Observation only", "No network rules are active in HarnessWatch. Select a row to inspect its evidence."]
         current = item, lines

@@ -6,6 +6,7 @@ import os
 import time
 
 from reports import bundle_function, image_id
+import toolmap
 
 
 def scoped_peer(address, port, include_local=False):
@@ -291,12 +292,18 @@ class Flows:
     def subject(self, owner):
         name = owner["process"]
         item = self.remember(owner)
+        if owner.get("component") == "tool":
+            item["tool"] = True
+            return dict(component=toolmap.component(owner), process=self.tokens[name], parent=None,
+                        user_scope="current user", lifetime="kernel unique ID and executable image",
+                        role="tool", image=owner["image"], version="unknown", confidence="inferred",
+                        method=toolmap.METHOD, parents=[owner["app"]], root=owner["app"])
         chain = []
         visited = {name}
         parent_token = None
         while len(chain) < 12:
             parent = item["parent"]
-            if parent in visited or parent not in self.processes:
+            if parent in visited or parent not in self.processes or self.processes[parent].get("tool"):
                 break
             token = self.tokens[parent]
             if item["edge"] is None:
@@ -543,6 +550,7 @@ class Flows:
             function = subject.get("function")
             self.monitor.send("FIRST", app, label + " | " + subject["component"] +
                               (" | inferred " + function if function else "") +
+                              (" | inferred from local tool map and live ancestry" if subject["role"] == "tool" else "") +
                               (" | startup inventory" if e["initial"] else ""),
                               **fields, subject=subject, first_received=rx, first_sent=tx)
         if prior:

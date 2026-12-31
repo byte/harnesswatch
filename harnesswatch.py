@@ -1154,7 +1154,8 @@ class Display:
                        or bool(fields.get("counter_continuation"))
                        or owner.get("method") not in ("kernel-path", "sampled kernel path",
                                                       "Windows audit and live image",
-                                                      "Linux kernel executable name", "Linux version path"))
+                                                      "Linux kernel executable name", "Linux version path",
+                                                      "local tool map and live ancestry"))
             self.peers[key] = (clock_ns if visible else prior[0], identity)
         if len(self.peers) > 4096:
             self.peers.popitem(last=False)
@@ -1168,6 +1169,7 @@ def main():
     mode.add_argument("--replay", nargs="+", type=Path, help="read recorded socket JSONL files")
     mode.add_argument("--seconds", type=int, default=0, help="approximate live duration (default until Ctrl+C)")
     p.add_argument("--network-only", action="store_true", help="skip local evidence checks")
+    p.add_argument("--tool-map", type=Path, help="dedicated local tools for one live macOS event watch")
     p.add_argument("--tray", action="store_true", help="open the dashboard with optional native status controls")
     p.add_argument("--dashboard", action="store_true", help="open the live desktop monitor (Tk 8.6+)")
     p.add_argument("--baseline", type=Path, help="compare with Destinations.csv or a prior --save output")
@@ -1203,6 +1205,17 @@ def main():
     p.add_argument("--context", type=Path, help="offline, expiring peer annotations (JSONL)")
     args = p.parse_args()
     args.dashboard |= args.tray
+    args.tools = None
+    if args.tool_map:
+        if (sys.platform != "darwin" or args.backend == "sampled" or args.review or args.replay
+                or args.scan or args.prepare or args.capabilities or args.preview_catalog):
+            p.error("--tool-map requires a live macOS event watch")
+        import toolmap
+        try:
+            args.tools = toolmap.load(args.tool_map)
+        except (ValueError, OSError, TypeError, RecursionError):
+            p.error("invalid or inaccessible dedicated tool map")
+        args.backend = "events"
     if args.upload_alert is not None and (not 1 <= args.upload_alert <= 2**63 - 1 or args.scan
             or args.replay or args.prepare or args.capabilities or args.pin or args.share or args.preview_catalog):
         p.error("--upload-alert requires a positive byte threshold on a live watch or private --review")
@@ -1454,7 +1467,8 @@ def execute(args, adapter, audit, desktop=None):
             emit("STATUS", "Monitor", "Starting live collector" +
                  (" | OpenCode CLI log only" if args.opencode_log else "") +
                  (" | local peers included, downstream identity unknown" if args.include_local else "") +
-                 (" | Chrome Default Claude cache enabled" if args.chrome_default else ""))
+                 (" | Chrome Default Claude cache enabled" if args.chrome_default else "") +
+                 (f" | {len(args.tools)} local tool declarations" if args.tools else ""))
             try:
                 if audit:
                     audit.watch(monitor, args.seconds)

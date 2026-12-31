@@ -1118,6 +1118,7 @@ def review(path, pin=None, share=None, simulation=None, uploads=None, *, baselin
                     or any(k in row for k in ("first_sent", "first_received", "sent_delta", "received_delta"))):
                 raise ValueError("invalid report Linux target")
         elif owner_method not in ("kernel-path", "sampled kernel path", "exit snapshot and recent CLI image",
+                                  "local tool map and live ancestry",
                                 "recent kernel-path and socket image"):
             owner_method = None
         values = dict(app=app, ip=addr, port=port, protocol=proto, source=source,

@@ -160,6 +160,21 @@ The native adapter uses the private macOS NetworkStatistics framework, loaded dy
 
 The helper requests up to 4 MiB on its own NetworkStatistics receive socket. Check the actual size with `--backend events --capabilities`. It does not modify system defaults. A system delivery GAP means macOS failed to deliver one or more statistics messages to a listener on this Mac. It cannot identify the listener, affected apps or number of missing connections. Reports keep these per-stage counters separate from helper pipe loss. Missing diagnostics or a low buffer limit cannot establish full coverage.
 
+### Optional dedicated tools on macOS
+
+The default watch ignores unrelated executables. For a dedicated native tool or Model Context Protocol (MCP) server, you can supply a small local JSON file with `--tool-map tools.json` for one watch. In **By process**, pick a Component to isolate its connections. The inspector shows the observed chain, such as OpenCode → Tool child bridge → MCP docs → destination. A mapped role is an inference from your declaration and the live parent chain. It cannot establish what request caused the traffic.
+
+```json
+[
+  {"app":"OpenCode","binary":"example-bridge","image":"11111111-1111-4111-8111-111111111111","kind":"tool","alias":"bridge"},
+  {"app":"OpenCode","binary":"example-server","image":"22222222-2222-4222-8222-222222222222","kind":"mcp","alias":"docs"}
+]
+```
+
+Replace the examples with the executable filename and its Mach-O UUID for the running architecture. Use only dedicated binaries you recognize. Keep aliases generic, up to 24 ASCII letters, numbers, underscores or hyphens, starting with a letter. Aliases appear in private reports and pins. Do not supply vendor configs, paths, commands or generic runtimes. Each filename and alias must be unique. The maximum is 32 entries and 16 KiB.
+
+This option requires Mac events and disables automatic fallback. The collector checks the current user's socket image, executable name and live process identities. A declared tool must have a recognized direct harness parent. A declared MCP server can also sit behind one matching declared tool. Other chains, missing or changed images, already exited parents and unsupported layouts can be missed. No process arguments, environment, project paths, executable filenames from the map or MCP messages go into reports. The UUID and parent relationship are evidence of the observed executable and its current ancestry, with no signature or protocol verification. Tool observations are ineligible for rule drafts and decisions. Other platforms do not support this option.
+
 ## Review and compare locally
 
 ```sh

@@ -13,13 +13,15 @@ import harnesswatch
 from verify_display import CLIENT
 
 
-def exercise(client, failure=False):
+def exercise(client, failure=False, tools=None):
     original = dashboard.Dashboard.__init__
     errors = []
     stages = []
     start = time.monotonic()
     ports = set()
     args = ["harnesswatch", "--dashboard", "--network-only", "--backend", "events", "--include-local"]
+    if tools:
+        args.extend(["--tool-map", str(tools)])
     if failure:
         args.extend(["--baseline", str(client.parent / "missing.jsonl")])
     else:
@@ -108,6 +110,22 @@ def exercise(client, failure=False):
                         ui.upgrade_box.invoke()
                         assert not ui.details
                         ui.upgrade_box.invoke()
+                        if tools:
+                            ui.selectors[0].current(0)
+                            box = ui.selectors[1]
+                            for component in ("MCP docs", "MCP docs via bridge"):
+                                assert component in box.cget("values")
+                                box.set(component)
+                                ui.refresh()
+                                assert len(ui.details) == 1 and ui.preview_button.instate(["disabled"])
+                                ui.show_preview()
+                                assert not ui.preview
+                                lines = ui.text.get("1.0", "end")
+                                assert "Rule preview unavailable" in lines
+                                assert ("Tool child bridge → MCP docs" in lines) == ("via" in component)
+                            stages.append("done")
+                            print("Direct and runner filters, preview disabled")
+                            return ui.close()
                         ui.preview_button.invoke()
                         preview = ui.preview
                         root.update_idletasks()
@@ -177,8 +195,13 @@ def exercise(client, failure=False):
     with patch.object(sys, "argv", args), patch.object(dashboard.Dashboard, "__init__", setup):
         with contextlib.ExitStack() as stack:
             clients = []
-            for _ in range(2):
-                proc = stack.enter_context(subprocess.Popen([client], stdin=subprocess.PIPE, stdout=subprocess.PIPE))
+            for i in range(2):
+                command = [client]
+                if tools:
+                    if i:
+                        command.append(client.parent / "canary-runner")
+                    command.append(client.parent / "canary-service")
+                proc = stack.enter_context(subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE))
                 stack.callback(proc.stdin.close)
                 clients.append(proc)
             result = harnesswatch.main()
