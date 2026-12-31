@@ -1006,6 +1006,42 @@ def baseline(path):
     return peers
 
 
+class Display:
+    """Group repeat sightings on the terminal only. Journal every event."""
+    def __init__(self, verbose):
+        self.verbose = verbose
+        self.peers = collections.OrderedDict()
+
+    def show(self, source, kind, app, fields, clock_ns):
+        if self.verbose or source not in ("sampled", "events"):
+            return True
+        if kind == "GAP":
+            self.peers.clear()
+        if kind in ("TRANSFER", "END", "CLOSED", "ATTEMPT", "CONNECTED"):
+            return False
+        if kind not in ("FIRST", "NEW", "KNOWN", "PEER"):
+            return True
+        owner = fields.get("subject", {})
+        key = (app, fields["ip"], fields["port"], fields["protocol"],
+               owner.get("component") or fields.get("component"))
+        identity = (owner.get("version"), owner.get("image"), owner.get("method"),
+                    tuple(owner.get("parents", ())), fields.get("interval"))
+        prior = self.peers.pop(key, None)
+        if kind != "FIRST":
+            # A newly observed peer is immediately followed by FIRST.
+            self.peers[key] = (clock_ns, None)
+            visible = True
+        else:
+            visible = (not prior or clock_ns - prior[0] >= 30_000_000_000
+                       or prior[1] not in (None, identity) or bool(fields.get("changes"))
+                       or bool(fields.get("counter_continuation"))
+                       or owner.get("method") not in ("kernel-path", "sampled kernel path"))
+            self.peers[key] = (clock_ns if visible else prior[0], identity)
+        if len(self.peers) > 4096:
+            self.peers.popitem(last=False)
+        return visible
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     mode = p.add_mutually_exclusive_group()
@@ -1085,6 +1121,7 @@ def main():
     snapshot_id = None
     source = "replay" if args.replay else "history" if args.scan else (
         "sampled" if args.backend == "sampled" else "events")
+    display = Display(args.verbose)
     output_lock = threading.RLock()
     closed = False
 
@@ -1120,7 +1157,7 @@ def main():
                 pipe = (extra["pipe_read_ns"] - extra["native_callback_ns"]) / 1e6
                 cli = (presented - extra["pipe_read_ns"]) / 1e6
                 visible += f" | ms age {age if age is not None else 'unknown'} pipe {pipe:.3f} CLI {cli:.3f}"
-        if args.verbose or kind not in ("TRANSFER", "END", "CLOSED"):
+        if display.show(source, kind, app, extra, received):
             print(f"{at}  {kind:<8} {app:<12}  {detail}{visible}", flush=True)
         if out and not out.failed:
             record = dict(schema=1, collector=reports.COLLECTOR, source=source, session=session,

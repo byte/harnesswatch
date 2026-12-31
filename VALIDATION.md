@@ -1,5 +1,9 @@
 # Platform validation
 
+## Compact terminal
+
+A two-second passive network-only macOS event watch after grouping showed all 12 PEER lines, nine additional FIRST lines and all four app totals. The private report retained 57 FIRST records. No gaps or unverified owners occurred during this comparison. Focused tests separately exercise the grouping deadline, a changed executable image, baseline alerts, different transports, gap recovery and verbose output. The privacy verifier explicitly selects verbose output when reconciling every FIRST against export counts.
+
 ## OpenCode CLI
 
 On Intel macOS, `python3 -Bu verify_display.py --attempts 100 --client opencode` observed 100/100 controlled TCP loopback connections with all 100 attempts, connected states and removals, no extras and no notices. Display p95 was 1.137 ms at 99.9 connections/s. This exercises the kernel path and the production collector with a controlled executable. It cannot establish vendor traffic or signing identity.

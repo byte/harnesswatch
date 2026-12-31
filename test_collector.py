@@ -19,6 +19,26 @@ class CollectorTests(unittest.TestCase):
         self.header = ",bytes_in,bytes_out,"
         self.good = "tcp4 10.0.0.1:12<->1.1.1.1:443,25,42,"
 
+    def test_compact_display_preserves_changes_evidence_and_gaps(self):
+        display = hw.Display(False)
+        peer = dict(ip="1.1.1.1", port=443, protocol="tcp4", component="cli")
+        first = dict(peer, subject=dict(component="cli", method="kernel-path", image="A"))
+
+        def show(kind, fields=first, clock=1):
+            return display.show("events", kind, "OpenCode", fields, clock)
+
+        self.assertTrue(show("NEW", peer))
+        self.assertFalse(show("FIRST"))
+        self.assertFalse(show("CONNECTED"))
+        self.assertTrue(show("FIRST", clock=30_000_000_001))
+        self.assertTrue(show("FIRST", dict(first, changes=["new"])))
+        self.assertTrue(show("FIRST", dict(first, protocol="udp4")))
+        self.assertTrue(show("FIRST", dict(first, subject=dict(first["subject"], image="B"))))
+        for kind in ("LOG", "UNKNOWN", "UNVERIFIED", "GAP"):
+            self.assertTrue(show(kind, {}))
+        self.assertTrue(show("FIRST"))
+        self.assertTrue(hw.Display(True).show("events", "TRANSFER", "OpenCode", {}, 0))
+
     def test_interrupt_after_broken_stream(self):
         def broken():
             yield self.header

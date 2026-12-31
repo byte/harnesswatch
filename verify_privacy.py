@@ -68,7 +68,7 @@ def check(folder):
         return result.stdout
 
     private, counts, pin = (folder / name for name in ("private", "counts", "pin"))
-    live = invoke("--backend", "events", "--network-only", "--seconds", "6", "--save", private)
+    live = invoke("--backend", "events", "--network-only", "--verbose", "--seconds", "6", "--save", private)
     if b"LIVE events" not in live or not live.count(b" FIRST "):
         raise RuntimeError("no independent live activity to evaluate")
     invoke("--review", private, "--pin", pin)
