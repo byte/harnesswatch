@@ -13,7 +13,7 @@ cd harnesswatch
 ./harnesswatch.py --backend events --fields
 ```
 
-**Wait for LIVE events before starting the task.** The collector subscribes to socket sources. Creation and removal callbacks can expose connections lasting much less than a second. Counter refreshes and health checks run about once per second. Independent local evidence scans start after readiness and repeat about every ten seconds. Control-C stops monitoring and prints totals.
+**Wait for LIVE events before starting the task.** The collector subscribes to socket sources. Creation and removal callbacks can expose connections lasting much less than a second. Counter refreshes and health checks run about once per second. Independent local evidence scans start after readiness and repeat about every ten seconds. After LIVE events, Control-C or the end of `--seconds` requests a final refresh. Collection continues through that refresh (usually about one extra second), then queued output drains before totals. Allow the output consumer to catch up. A second interrupt forces an incomplete stop. If the reader waits four seconds without a fresh update, the CLI warns and exits unsuccessfully.
 
 - `--prepare` is optional. It compiles the helper into an owner-only, ignored `.build` directory. The cache key includes the native source digest and architecture. Run it again when native code changes. Without a matching prepared build, each launch compiles into a private temporary directory.
 - `--backend events` requires the native provider. A failure to attach stops the watch with an unsuccessful exit. A heartbeat delay over five seconds warns while the reader keeps draining callbacks. The watch stops on exit or after 15 seconds without an initial heartbeat or 30 seconds without another heartbeat.

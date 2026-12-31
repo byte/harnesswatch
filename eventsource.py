@@ -80,7 +80,9 @@ def helper(test=False):
             build(binary)
         try:
             args = [binary] + (["--loopback-test"] if test else [])
-            proc = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+            # The CLI coordinates Ctrl+C and drains the pipe before terminating us.
+            proc = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                    start_new_session=True)
         except OSError as exc:
             raise Unavailable("could not execute the native helper") from exc
         try:
@@ -151,7 +153,8 @@ def buffered(events, capacity=4096):
         thread.join(timeout=1)
 
 
-def stream(proc, seconds=0):
+def stream(proc, seconds=0, stopping=None):
+    refresh_after = deadline = None
     pending = b""
     sequence = 0
     last = time.monotonic()
@@ -160,8 +163,15 @@ def stream(proc, seconds=0):
     armed = False
     while True:
         current = time.monotonic()
-        if stop and current >= stop:
-            return
+        if deadline is not None:
+            if current >= deadline:
+                raise Unavailable("final counter refresh timed out, coverage incomplete")
+        elif (stop and current >= stop) or (armed and stopping and stopping()):
+            if stopping is None:
+                return  # Direct probes have their own observation windows.
+            # Completion time alone could be from a refresh already in flight.
+            refresh_after = time.clock_gettime_ns(time.CLOCK_MONOTONIC)
+            deadline = current + 4
         if current - last > 5 and not delayed:
             # Continue draining callbacks if an update completion is late.
             # A blocked display or busy kernel must not turn lag into lost rows.
@@ -196,5 +206,8 @@ def stream(proc, seconds=0):
                     if seconds and not stop:
                         stop = last + seconds
                 yield item
+                if (refresh_after is not None and item["kind"] == "pulse"
+                        and item["refreshBeganNs"] >= refresh_after):
+                    return
             except (KeyError, TypeError, ValueError) as exc:
                 raise Unavailable("invalid native event frame") from exc

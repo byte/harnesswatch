@@ -20,8 +20,8 @@ def child(fault, path):
     else:
         original = engine.stream
 
-        def interrupted(process, seconds):
-            for row in original(process, seconds):
+        def interrupted(process, seconds, stopping):
+            for row in original(process, seconds, stopping):
                 yield row
                 if row["kind"] == "pulse":
                     # The actual child of this invocation, after a real heartbeat.

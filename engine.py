@@ -1,5 +1,7 @@
 """Explicit collector selection and runtime coverage reporting."""
+from contextlib import contextmanager
 import ipaddress
+import signal
 import threading
 import time
 
@@ -143,6 +145,26 @@ class Readers:
                 self.send("GAP", "Monitor", f"{thread.name} scan incomplete at stop")
 
 
+@contextmanager
+def interrupts(ready):
+    requested = False
+
+    def interrupt(signum, frame):
+        nonlocal requested
+        if not ready() or requested:
+            raise KeyboardInterrupt
+        requested = True
+
+    if threading.current_thread() is not threading.main_thread():
+        yield lambda: False
+        return
+    previous = signal.signal(signal.SIGINT, interrupt)
+    try:
+        yield lambda: requested
+    finally:
+        signal.signal(signal.SIGINT, previous)
+
+
 def watch(monitor, evidence, args, sampled, select_mode):
     if args.backend == "sampled":
         select_mode("sampled")
@@ -156,7 +178,8 @@ def watch(monitor, evidence, args, sampled, select_mode):
     last_offset = time.time() - start
     slow = set()
     try:
-        with helper() as process, buffered(stream(process, args.seconds)) as events:
+        with helper() as process, interrupts(lambda: ready) as stopping, \
+                buffered(stream(process, args.seconds, stopping)) as events:
             for row in events:
                 if row["kind"] in ("lag", "caught_up"):
                     slow_output = row["kind"] == "lag"
@@ -203,8 +226,9 @@ def watch(monitor, evidence, args, sampled, select_mode):
         select_mode("sampled")
         return sampled(monitor, evidence, args.seconds)
     except KeyboardInterrupt:
-        if not ready:
-            raise
+        if ready:
+            monitor.send("GAP", "Monitor", "Forced stop, final events may be missing")
+        raise
     finally:
         readers.close()
         if ready:

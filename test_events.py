@@ -349,6 +349,45 @@ class EventTests(unittest.TestCase):
             with self.assertRaisesRegex(engine.Unavailable, "exited"):
                 next(events)
 
+    def test_stop_ignores_queued_refresh_and_keeps_later_counters(self):
+        from types import SimpleNamespace
+        from eventsource import stream
+        import os
+        read, write = os.pipe()
+        with os.fdopen(read, "rb") as pipe, os.fdopen(write, "wb", buffering=0) as writer:
+            writer.write(b'{"seq":1,"kind":"pulse","sources":1,"refreshBeganNs":0}\n')
+            events = stream(SimpleNamespace(stdout=pipe), stopping=lambda: True)
+            self.assertEqual(next(events)["seq"], 1)
+            writer.write(b'{"seq":2,"kind":"pulse","sources":1,"refreshBeganNs":1}\n'
+                         b'{"seq":3,"kind":"flow","tx":9}\n'
+                         b'{"seq":4,"kind":"pulse","sources":1,"refreshBeganNs":3}\n'
+                         b'{"seq":5,"kind":"flow","tx":12}\n')
+            with patch("eventsource.time.clock_gettime_ns", return_value=2):
+                self.assertEqual([e["seq"] for e in events], [2, 3, 4])
+
+    def test_no_final_refresh_cannot_finish_cleanly(self):
+        from types import SimpleNamespace
+        from eventsource import stream
+        with patch("eventsource.select.select", side_effect=[([1], [], []), ([], [], [])]), \
+                patch("eventsource.os.read", return_value=b'{"seq":1,"kind":"pulse","sources":1}\n'), \
+                patch("eventsource.time.monotonic", side_effect=[0, 0, 0, 1, 6]):
+            events = stream(SimpleNamespace(stdout=SimpleNamespace(fileno=lambda: 1)),
+                            seconds=1, stopping=lambda: False)
+            self.assertEqual(next(events)["seq"], 1)
+            with self.assertRaisesRegex(engine.Unavailable, "final counter refresh"):
+                next(events)
+
+    def test_second_interrupt_forces_stop_and_restores_handler(self):
+        import signal
+        original = signal.getsignal(signal.SIGINT)
+        with self.assertRaises(KeyboardInterrupt), engine.interrupts(lambda: True) as stopping:
+            interrupt = signal.getsignal(signal.SIGINT)
+            interrupt(signal.SIGINT, None)
+            self.assertTrue(stopping())
+            interrupt(signal.SIGINT, None)
+            self.fail("second interrupt ignored")
+        self.assertIs(signal.getsignal(signal.SIGINT), original)
+
     def test_no_fallback_after_ready(self):
         from contextlib import nullcontext
         def broken(*args):

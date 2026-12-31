@@ -3,6 +3,7 @@
 #include <mach/mach_time.h>
 #include <fcntl.h>
 #include <errno.h>
+#include <time.h>
 #include <sys/event.h>
 #include <sys/proc.h>
 #include <sys/ioctl.h>
@@ -514,12 +515,14 @@ int main(int argc, char **argv) {
         dispatch_source_set_timer(timer,dispatch_time(DISPATCH_TIME_NOW,100*NSEC_PER_MSEC),
                                   NSEC_PER_SEC,50*NSEC_PER_MSEC);
         dispatch_source_set_event_handler(timer, ^{
+            uint64_t began = clock_gettime_nsec_np(CLOCK_MONOTONIC);
             update(mgr, ^{
                 initial = NO;
                 expireOwners();
                 if (!buffer) buffer = receiveBuffer();
                 emit(@{@"kind":@"pulse", @"sources":@(nextFlow), @"dropped":@(dropped),
-                       @"buffer":@(buffer), @"hostFailures":deliveryFailures(),
+                       @"refreshBeganNs":@(began), @"buffer":@(buffer),
+                       @"hostFailures":deliveryFailures(),
                        @"watchFailures":@(watchFailures), @"undescribed":@(noDescription)});
             });
         });

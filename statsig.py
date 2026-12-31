@@ -93,7 +93,7 @@ class Worker:
                     ["/usr/bin/sandbox-exec", "-p", PROFILE, sys.executable, "-IBS",
                      str(Path(__file__).resolve()), str(path), "--worker"],
                     stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                    bufsize=0)
+                    bufsize=0, start_new_session=True)
             proc = self.proc
         try:
             proc.stdin.write(f"{int(previous or 0)}\n".encode("ascii"))
