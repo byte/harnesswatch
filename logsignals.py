@@ -12,7 +12,12 @@ MARKERS = {
     "Claude": b"[umber-finch] worker forked",
     "Antigravity": b"Clearcut responded with HTTP code:",
     "Amp": b"Failed to send telemetry",
+    "OpenCode": b"Failed to fetch models.dev",
 }
+CATALOG_FAILURE = re.compile(
+    rb'^timestamp=\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z level=ERROR run=[A-Za-z0-9_-]{1,64} '
+    rb'message="Failed to fetch models\.dev" cause="Cause\(\[Fail\(HttpClientError: '
+    rb'Transport error \(GET https://models\.dev/api\.json\)')
 WORKER = re.compile(
     rb"^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d(?:[.,]\d{1,9})? "
     rb"\[(?:info|debug|warn|error)\] \[umber-finch\] worker forked(?=\s|$)", re.I)
@@ -60,6 +65,9 @@ def signals(app, raw, start, end):
                     counts[""] += 1
             except (ValueError, RecursionError):
                 skipped += 1
+        elif app == "OpenCode":
+            if CATALOG_FAILURE.match(line):
+                counts[""] += 1
         elif app == "Claude":
             if WORKER.match(line):
                 counts[""] += 1

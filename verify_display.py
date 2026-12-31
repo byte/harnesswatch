@@ -15,7 +15,7 @@ import threading
 import time
 
 
-# Name the disposable executable "amp" to exercise the normal kernel path
+# Give the disposable executable a selected CLI name to exercise the kernel path
 # classifier. It can only send a single fixed byte per request on loopback.
 CLIENT = r"""
 #include <arpa/inet.h>
@@ -45,9 +45,15 @@ int main(int argc, char **argv) {
     return 0;
 }
 """
-FIRST = re.compile(rb"\sFIRST\s+Amp\s+flow (\d+) \| tcp4 127\.0\.0\.1 port (\d+) "
-                   rb".*\| local port (\d+|unknown)")
-STATE = re.compile(rb"\s(END|CONNECTED|ATTEMPT)\s+Amp\s+flow (\d+) ")
+CLIENTS = {"amp": b"Amp", "opencode": b"OpenCode"}
+
+
+def patterns(name):
+    app = re.escape(CLIENTS[name])
+    first = re.compile(rb"\sFIRST\s+" + app + rb"\s+flow (\d+) \| tcp4 127\.0\.0\.1 port (\d+) "
+                       rb".*\| local port (\d+|unknown)")
+    state = re.compile(rb"\s(END|CONNECTED|ATTEMPT)\s+" + app + rb"\s+flow (\d+) ")
+    return first, state
 
 
 TIMINGS = re.compile(rb"\| ms age ([0-9.]+|unknown) pipe ([0-9.]+) CLI ([0-9.]+)")
@@ -83,7 +89,8 @@ def notice_category(line):
     return "other coverage notice"
 
 
-def measure(client, watch, n, refused, stall_output, with_evidence=False, chrome=False):
+def measure(client, watch, n, refused, stall_output, with_evidence=False, chrome=False, name="amp"):
+    first_pattern, state_pattern = patterns(name)
     seen = defaultdict(deque)
     # Only consider the exact local ports allocated by this receiver.
     targets = set()
@@ -111,7 +118,7 @@ def measure(client, watch, n, refused, stall_output, with_evidence=False, chrome
                 notices[notice_category(line)] += 1
             if b" Output caught up" in line:
                 notices["output recovered"] += 1
-            match = FIRST.search(line)
+            match = first_pattern.search(line)
             if match:
                 flow, port = int(match[1]), int(match[2])
                 if port in targets:
@@ -122,7 +129,7 @@ def measure(client, watch, n, refused, stall_output, with_evidence=False, chrome
                     if stall_output and not paused:
                         paused = True
                         time.sleep(2)
-            state = STATE.search(line)
+            state = state_pattern.search(line)
             if state:
                 states[int(state[2])].add(state[1])
 
@@ -229,9 +236,12 @@ def measure(client, watch, n, refused, stall_output, with_evidence=False, chrome
     return 1 if failed else 2 if notices else 0
 
 
-def run(n, refused, stall_output, with_evidence=False, chrome=False):
+def run(n, refused, stall_output, with_evidence=False, chrome=False, name="amp"):
+    if name not in CLIENTS:
+        raise ValueError("unknown controlled client")
+    print("Controlled loopback client", name, "| no vendor requests")
     with tempfile.TemporaryDirectory() as tmp:
-        binary = Path(tmp) / "amp"
+        binary = Path(tmp) / name
         subprocess.run(["/usr/bin/clang", "-x", "c", "-", "-o", binary],
                        input=CLIENT.encode(), check=True, timeout=60)
         cli = Path(__file__).resolve().with_name("harnesswatch.py")
@@ -244,7 +254,7 @@ def run(n, refused, stall_output, with_evidence=False, chrome=False):
                 args = [binary, "refused"] if refused else [binary]
                 with subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as child:
                     try:
-                        return measure(child, watch, n, refused, stall_output, with_evidence, chrome)
+                        return measure(child, watch, n, refused, stall_output, with_evidence, chrome, name)
                     finally:
                         if child.poll() is None:
                             child.kill()
@@ -267,10 +277,11 @@ if __name__ == "__main__":
                         help="opt in to the Chrome Default Claude cache check during the run")
     parser.add_argument("--stall-output", action="store_true",
                         help="stop reading the dedicated CLI pipe for two seconds")
+    parser.add_argument("--client", choices=CLIENTS, default="amp")
     args = parser.parse_args()
     if not 1 <= args.attempts <= 60000:
         parser.error("select 1..60000 attempts")
     if args.chrome_default and not args.with_evidence:
         parser.error("--chrome-default requires --with-evidence")
     raise SystemExit(run(args.attempts, args.refused, args.stall_output,
-                         args.with_evidence, args.chrome_default))
+                         args.with_evidence, args.chrome_default, args.client))

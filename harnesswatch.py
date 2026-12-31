@@ -24,7 +24,7 @@ import logsignals
 import reports
 import sift_fields
 
-APPS = ("Claude", "Codex", "Amp", "Antigravity")
+APPS = reports.APPS
 # Historical DNS correlations only. Do not use these as identities or an allowlist.
 HINTS = {
     ("Claude", "34.54.194.141"): "previous Sift address",
@@ -59,7 +59,8 @@ def classify(exe, replay=False):
         if f"/{bundle}.app/Contents/" in exe:
             return app
     name = exe.rsplit("/", 1)[-1]
-    cli = {"codex": "Codex", "amp": "Amp", "agy": "Antigravity", "claude": "Claude"}
+    cli = {"codex": "Codex", "amp": "Amp", "agy": "Antigravity", "claude": "Claude",
+           "opencode": "OpenCode"}
     if name in cli:
         return cli[name]
     if "/.local/share/claude/versions/" in exe:
@@ -198,7 +199,7 @@ class Monitor:
                           initial_received=self.initial_received.get(app), counter_scope="socket",
                           incomplete_counter_observations=breaks)
             else:
-                self.send("GAP", app, "No matched public sockets in sample")
+                self.send("STATUS", app, "No public sockets observed in this sample")
 
 
 def source_time(raw):
@@ -733,6 +734,8 @@ class Evidence:
             ("Claude", roots / "Claude/main.log", "Umber Finch worker started"),
             ("Antigravity", roots / "Antigravity/language_server.log", "Clearcut HTTP"),
             ("Amp", self.home / ".cache/amp/logs/cli.log", "telemetry send failed"),
+            ("OpenCode", self.home / ".local/share/opencode/log/opencode.log",
+             "Model catalog GET models.dev/api.json failed"),
         )
         for app, path, label in jobs:
             source = f"{app} log"
@@ -777,7 +780,8 @@ class Evidence:
             self.send("HISTORY" if historical else "LOG", app,
                       f"{label} {code} | {n} log records",
                       signal={"Amp": "telemetry-failure", "Claude": "finch-worker",
-                              "Antigravity": "clearcut-response"}[app],
+                              "Antigravity": "clearcut-response",
+                              "OpenCode": "catalog-fetch-failed"}[app],
                       response_status=int(code) if code else None, entries=n)
 
     def statsig(self):

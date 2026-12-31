@@ -58,6 +58,8 @@ class WindowsTests(unittest.TestCase):
         for value in ("AmpTool.exe", "ClaudeNotes.exe", "language_server.exe", "node.exe"):
             self.assertIsNone(win.identify(value))
         self.assertEqual(win.identify(r"C:\apps\CODEX.EXE"), "Codex")
+        self.assertEqual(win.identify(r"C:\apps\opencode.exe"), "OpenCode")
+        self.assertIsNone(win.identify("opencode-helper.exe"))
 
     def test_only_local_paths(self):
         for path in (r"\\server\share\file", r"\\?\C:\file", r"\\.\pipe\test",

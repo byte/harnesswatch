@@ -174,6 +174,7 @@ static NSString *family(NSString *exe) {
     if ([exe containsString:@"/ChatGPT.app/Contents/"] ||
         [exe containsString:@"/Codex.app/Contents/"] || [name isEqual:@"codex"]) return @"Codex";
     if ([name isEqual:@"amp"]) return @"Amp";
+    if ([name isEqual:@"opencode"]) return @"OpenCode";
     if ([exe containsString:@"/Antigravity.app/Contents/"] ||
         [exe containsString:@"/Antigravity IDE.app/Contents/"] ||
         [name isEqual:@"agy"] || ([name isEqual:@"language_server"] &&
@@ -307,7 +308,7 @@ static NSDictionary *retiredOwner(pid_t pid, uint64_t key, NSString *image) {
 static BOOL cliName(NSString *name) {
     return [name isKindOfClass:[NSString class]] &&
         ( [name isEqual:@"amp"] || [name isEqual:@"codex"] ||
-          [name isEqual:@"claude"] || [name isEqual:@"agy"] );
+          [name isEqual:@"claude"] || [name isEqual:@"agy"] || [name isEqual:@"opencode"] );
 }
 
 static BOOL exiting(ProcessSnapshot snapshot) {

@@ -161,6 +161,25 @@ class ReportTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "invalid report diagnostic"):
             list(diagnostics.describe(checks))
 
+    def test_opencode_pin_and_legacy_checks(self):
+        import diagnostics
+        for chrome in (False, True):
+            checks = diagnostics.Health(chrome).snapshot()
+            checks.pop("OpenCode log")
+            self.assertEqual(len(list(diagnostics.describe(checks))), len(checks))
+            diagnostics.validate_states({k: v["state"] for k, v in checks.items()})
+        first = dict(self.row, app="OpenCode")
+        event = dict(first, event="HISTORY", signal="catalog-fetch-failed", entries=7)
+        status = dict(self.row, event="STATUS", evidence_enabled=True)
+        self.file.write_text("".join(json.dumps(row) + "\n" for row in (first, event, status)))
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            reports.review(self.file, pin=self.pin)
+        self.assertIn("Model catalog GET models.dev/api.json failed", out.getvalue())
+        self.assertNotIn("CANARY", self.pin.read_text())
+        self.assertIn("OpenCode", self.pin.read_text())
+        with self.assertRaises(ValueError):
+            reports.valid_signal("OpenCode", "telemetry-failure")
+
     def test_snapshot_links_change_at_readiness_and_fallback(self):
         first = dict(self.row, event="STATUS", journal="row", collector=reports.COLLECTOR,
                      event_id=1, coverage=hw.engine.capabilities("events"), capabilities="events-1")

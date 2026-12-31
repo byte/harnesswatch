@@ -78,6 +78,11 @@ class PortableTests(unittest.TestCase):
         self.assertIsNone(linuxwatch.candidate("/bin/ClaudeNotes"))
         self.assertIsNone(linuxwatch.candidate("/tmp/language_server"))
         self.assertEqual(linuxwatch.candidate("/bin/agy"), "Antigravity")
+        self.assertEqual(linuxwatch.candidate("/bin/opencode"), "OpenCode")
+        self.assertEqual(hw.classify("/home/user/.opencode/bin/opencode"), "OpenCode")
+        self.assertIsNone(hw.classify("opencode-helper", replay=True))
+        self.assertEqual(hw.classify("opencode", replay=True), "OpenCode")
+        self.assertIsNone(hw.classify("/.opencode/bin/node"))
 
     def test_unavailable_and_refused(self):
         with patch.object(portable, "collect", return_value=portable.Snapshot()), \

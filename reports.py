@@ -16,7 +16,7 @@ import sift_fields
 
 
 COLLECTOR = "M1.1"
-APPS = ("Claude", "Codex", "Amp", "Antigravity")
+APPS = ("Claude", "Codex", "Amp", "Antigravity", "OpenCode")
 PROTOCOLS = ("tcp4", "tcp6", "udp4", "udp6")
 KINDS = ("FIRST", "ATTEMPT", "CONNECTED", "CLOSED", "END", "UNKNOWN",
          "TRANSFER", "PEER", "KNOWN", "NEW", "HISTORY", "CACHE", "MARKER",
@@ -38,6 +38,7 @@ SIGNALS = {
     "Amp": ("telemetry-failure",),
     "Codex": tuple(STATSIG.values()),
     "Antigravity": ("clearcut-response",),
+    "OpenCode": ("catalog-fetch-failed",),
 }
 
 
@@ -650,7 +651,8 @@ def signal_summary(row):
     for description, key_name in STATSIG.items():
         if key_name == signal:
             return description
-    return {"telemetry-failure": "Telemetry send failed",
+    return {"catalog-fetch-failed": "Model catalog GET models.dev/api.json failed",
+            "telemetry-failure": "Telemetry send failed",
             "finch-worker": "Umber Finch worker started",
             "finch-record": "Umber Finch record, delivery unverified",
             "summit-next": "Glistening Summit next trace",

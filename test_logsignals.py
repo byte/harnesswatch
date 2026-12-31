@@ -38,6 +38,16 @@ class LogSignalsTests(unittest.TestCase):
         ))
         self.assertEqual(self.check("Antigravity", raw), ({"503": 1, "200": 1}, 0))
 
+    def test_opencode_catalog_transport_failure_is_not_a_telemetry_mention(self):
+        line = (b'timestamp=2026-01-01T00:00:00.123Z level=ERROR run=abcdef12 '
+                b'message="Failed to fetch models.dev" cause="Cause([Fail(HttpClientError: '
+                b'Transport error (GET https://models.dev/api.json) CANARY"')
+        lines = [line, b"transcript " + line, line.replace(b"GET", b"POST"),
+                 line.replace(b"models.dev/", b"models.dev.invalid/"),
+                 line.replace(b"api.json", b"api.json?token=CANARY"),
+                 b'message="File read" file=telemetry.js', b""]
+        self.assertEqual(self.check("OpenCode", b"\n".join(lines)), ({"": 1}, 0))
+
     def test_worker_start_is_not_a_text_mention(self):
         header = b"2026-12-31 13:10:30.455 [info] "
         msg = b"[umber-finch] worker forked"

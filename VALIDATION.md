@@ -1,5 +1,11 @@
 # Platform validation
 
+## OpenCode CLI
+
+On Intel macOS, `python3 -Bu verify_display.py --attempts 100 --client opencode` observed 100/100 controlled TCP loopback connections with all 100 attempts, connected states and removals, no extras and no notices. Display p95 was 1.137 ms at 99.9 connections/s. This exercises the kernel path and the production collector with a controlled executable. It cannot establish vendor traffic or signing identity.
+
+Two passes over an installed OpenCode log yielded a single historical aggregate of seven model catalog GET failures and no duplicate signal. The bounded scan reported a skipped prefix. Tests cover embedded mentions, wrong method, lookalike hostname, query text, cross-app signal rejection and compatibility with diagnostic snapshots predating this detector. The log format is specific to those retained records. Positive native vendor traffic, current-version diagnostic coverage and non-macOS installations remain unqualified.
+
 ## M2 development matrix
 
 | Port | Verified here | Native qualification pending |

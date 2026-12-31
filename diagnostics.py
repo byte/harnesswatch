@@ -7,7 +7,7 @@ import time
 MARKERS = ("umber-finch.json", "umber-finch-2.json", "umber-finch-3.json")
 SOURCES = {
     "logs": {f"{app} log": (f"{app} log", f"{app} log records")
-             for app in ("Claude", "Antigravity", "Amp")},
+             for app in ("Claude", "Antigravity", "Amp", "OpenCode")},
     "statsig": {"Codex Statsig database": ("Codex Statsig database",)},
     "worker_markers": {"Claude marker check": MARKERS},
     "summit": {"Claude storage": ("Claude local storage", "Claude tables")},
@@ -18,6 +18,12 @@ SOURCES["chrome_pixels"] = {"Chrome Default Claude Sift": ("Chrome Default Claud
                                                          "Chrome Default Claude entries")}
 NAMES = tuple(name for sources in SOURCES.values() for name in sources)
 STATES = ("checked", "unavailable", "permission denied", "stale", "pending", "incomplete")
+
+
+# Older reports predate the OpenCode log. Accept both exact source sets
+# with or without the optional Chrome detector.
+SOURCE_SETS = tuple(set(names) - omit for names in (BASE, NAMES)
+                    for omit in (set(), {"OpenCode log"}))
 
 
 class Health:
@@ -90,7 +96,7 @@ def capability(rows):
 
 
 def validate_states(states):
-    if (not isinstance(states, dict) or set(states) not in (set(BASE), set(NAMES))
+    if (not isinstance(states, dict) or set(states) not in SOURCE_SETS
             or any(state not in STATES for state in states.values())):
         raise ValueError("invalid report diagnostic reference")
     return states
@@ -104,7 +110,7 @@ def changes(reference, states):
 
 def describe(rows):
     """Build review lines only from recognized sources, states and bounded ages."""
-    if not isinstance(rows, dict) or set(rows) not in (set(BASE), set(NAMES)):
+    if not isinstance(rows, dict) or set(rows) not in SOURCE_SETS:
         raise ValueError("invalid report diagnostic sources")
     for name in NAMES:
         if name not in rows:

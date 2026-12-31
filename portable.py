@@ -6,7 +6,7 @@ import time
 import engine
 
 NAMES = {"claude": "Claude", "codex": "Codex", "amp": "Amp",
-         "agy": "Antigravity", "antigravity": "Antigravity"}
+         "agy": "Antigravity", "antigravity": "Antigravity", "opencode": "OpenCode"}
 
 
 def public(address, port):
