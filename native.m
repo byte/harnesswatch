@@ -210,7 +210,7 @@ static NSDictionary *subject(NSDictionary *d) {
         if (app || hint) return @{@"app":@"unresolved", @"hint":hint ?: @"unknown"};
         return nil;
     }
-    if (bsd.pbi_uid != getuid()) return nil;
+    if (bsd.pbi_pid != pid || bsd.pbi_uid != getuid() || bsd.pbi_ruid != getuid()) return nil;
     NSString *component = @"cli";
     NSString *version = @"unknown";
     NSRange range = [path rangeOfString:@".app/Contents/"];

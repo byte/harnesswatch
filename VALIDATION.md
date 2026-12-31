@@ -4,9 +4,23 @@ These are local engineering results for the M1 CLI on macOS 14.7.8 (23H730), Int
 
 ## Running applications
 
-The prepared CLI ran for 32 seconds with local evidence enabled. On the final helper it reported 70 flows across Claude, Codex, Amp and Antigravity including startup inventory. Five independent lsof samples saw 11 distinct established public TCP peers by app, address and port. The event feed contained all 11. This session had no coverage notices. In an earlier run, a cache scan exceeded 15 seconds and recovered. The integration check also reviewed a private report, pinned a read-only baseline, exported counts, then compared a new session with a different workload.
+The prepared CLI ran for 32 seconds with local evidence enabled. On the earlier M1 helper it reported 70 flows across Claude, Codex, Amp and Antigravity including startup inventory. Five independent lsof samples saw 11 distinct established public TCP peers by app, address and port. The event feed contained all 11. This session had no coverage notices. In an earlier run, a cache scan exceeded 15 seconds and recovered. The integration check also reviewed a private report, pinned a read-only baseline, exported counts, then compared a new session with a different workload.
 
 The comparison used independent TCP socket data and the sampled adapter's process classifier. It cannot measure connections absent between lsof snapshots or certify that an app identified by a path is authentic. No prompts were submitted or intercepted.
+
+### Current-user verification
+
+Both feeds now require matching real and effective user IDs. A five-header sampled run observed 248 socket rows across the four families. A separate 32-second event watch with evidence and private reporting showed 76 flows including inventory, all 12 independently sampled public TCP peers, and no notices. Three further passive 18-second trials each used five lsof snapshots. Counts are per trial and include startup inventory.
+
+| Trial | TCP peers matched | Claude | Amp | Antigravity | Codex | New flows after inventory |
+|---|---:|---:|---:|---:|---:|---|
+| 1 | 9/9 | 1 | 1 | 3 | 4 | 13 Codex |
+| 2 | 9/9 | 1 | 1 | 3 | 4 | 19 Codex |
+| 3 | 10/10 | 1 | 1 | 3 | 5 | 3 Codex |
+
+Bundle versions observed were Claude 20.10192.1, Antigravity 2.43.1 and the shared ChatGPT host 26.1218.102019. Some Codex owners and the Amp owners had no version metadata. The trials ran during a separate loopback load test with public-peer filtering enabled. Shared host attribution remains inferred.
+
+Separately, three invocations each of `amp --version`, `codex --version`, `claude --version` and `agy --version` returned success. The local CLI versions were 0.0.1798718440, 0.180.0, 2.1.358 and 1.6.4 respectively. Direct-process TCP snapshots saw no established public peer during any invocation. Existing sessions continued running. These are inconclusive for CLI network behavior and do not cover cold desktop startup or interactive vendor tasks.
 
 ## Controlled transport checks
 
@@ -96,6 +110,19 @@ A 32-second app session with local evidence and private reporting recorded 78 FI
 
 On the active Codex WAL database, 20 incremental scans with a new restricted process each took 1.924 combined CPU seconds. Elapsed p50/p95/p99 was 98.76/113.18/113.57 ms. Reusing the restricted process with a fresh SQLite transaction per read took 0.110 combined CPU seconds for 20 scans and 0.57/0.97/91.71 ms including the first launch. This benchmark starts after a historical read. It measures incremental scan cost, not overall idle CPU. The regression suite checks committed WAL changes, byte-for-byte file preservation, process death, recovery and shutdown.
 
+### Simultaneous TCP source comparison
+
+The same real IPv4 loopback workload was observed through the raw one-second nettop feed and the event helper. The receiver verified one byte per socket at 50 attempts/s. Each group used 250 unique source ports. The raw comparison bypasses the public-only filter in the sampled CLI. The sampler's phase relative to the workload can change these results.
+
+| Median socket lifetime | Native matches | Sampled matches | Sampled misses |
+|---|---:|---:|---:|
+| 0.428 ms | 250 | 0 | 250 |
+| 12.690 ms | 250 | 0 | 250 |
+| 101.757 ms | 250 | 30 | 220 |
+| 1501.151 ms | 250 | 250 | 0 |
+
+The user-scoped build also matched all 6,000 activities and removals at approximately 100/s across the six transport cases, with no extras, sequence gaps or reported host failures. Callback p95 ranged from 0.975 to 1.710 ms. All 1,000 unconnected IPv6 UDP sends still lacked destinations.
+
 ### Real CLI display and deliberate backpressure
 
 Run these manually on a test Mac. They compile a temporary program named `amp` and start the ordinary verbose CLI in network-only mode with local addresses included. The temporary executable sends only a fixed byte to a loopback test listener. It does not use vendor software. Other monitors can see these test connections. The test consumes output in memory and prints aggregate results only.
@@ -124,7 +151,7 @@ For the Claude cache, five paired reads of 16,001 real entries found zero differ
 - A separate network-only run tracked 354 flows over 604.8 seconds while other loopback tests were active. The command used 84.38 user and 26.20 system CPU seconds and peaked at about 68 MiB RSS as reported by macOS time. This includes startup and compilation. It overlapped the deliberately short process test, and the older helper flagged 49 identity gaps. It was a busy workload, so the proposed idle CPU budget remains unverified.
 - A sampled fallback run recorded 847 socket rows over 16 headers. Across 12 first peers, p50/p95/p99 time from header receipt to notification dispatch was 168/173/173 ms. Header cadence was 996/1179/1179 ms. This omits connections entirely between samples. No sampled completeness claim follows.
 - Pausing a dedicated helper for 6.25 seconds produced a delayed-heartbeat notice and a recovery. The reader continues draining during the grace period and fails if an active source has no heartbeat for 30 seconds.
-- The local regression suite includes 64 tests for the CLI, source failure, process identity, flow state, counters, report permissions, baseline comparisons, cache and WAL evidence, privacy and replay.
+- The local regression suite includes 65 tests for the CLI, source failure, process identity, flow state, counters, report permissions, baseline comparisons, cache and WAL evidence, privacy and replay.
 
 ## Boundaries
 

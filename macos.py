@@ -84,6 +84,17 @@ def processes(classify, only=None):
     # are the start time in seconds and microseconds. Reject a changed ABI.
     info = (ctypes.c_uint64 * 17)()
     result = {}
+    uid = os.getuid()
+
+    def read_start(pid):
+        if lib.proc_pidinfo(pid, 3, ctypes.c_uint64(0), info, ctypes.sizeof(info)) != 136:
+            return None
+        # proc_bsdinfo contains PID followed by PPID and effective/real IDs.
+        actual, _, effective, _, real = struct.unpack_from("=5I", info, 12)
+        if actual != pid or effective != uid or real != uid:
+            return None
+        return info[-2] + info[-1] / 1e6
+
     for pid in pids:
         if pid <= 0 or lib.proc_pidpath(pid, path, len(path)) <= 0:
             continue
@@ -91,13 +102,12 @@ def processes(classify, only=None):
         app = classify(exe)
         if not app:
             continue
-        if lib.proc_pidinfo(pid, 3, ctypes.c_uint64(0), info, ctypes.sizeof(info)) != 136:
-            continue
-        start = info[-2] + info[-1] / 1e6
-        if start <= 0 or start > time.time():
+        start = read_start(pid)
+        if start is None or start <= 0 or start > time.time():
             continue
         before = path.value
-        if lib.proc_pidpath(pid, path, len(path)) <= 0 or path.value != before:
+        if (lib.proc_pidpath(pid, path, len(path)) <= 0 or path.value != before
+                or read_start(pid) != start):
             continue
         role = "CLI candidate"
         if ".app/Contents/" in exe:

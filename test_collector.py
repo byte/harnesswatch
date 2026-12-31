@@ -75,6 +75,29 @@ class CollectorTests(unittest.TestCase):
             index.run(stop)
         self.assertEqual([e[0] for e in self.events][:2], ["GAP", "RECOVER"])
 
+    def test_sampled_owner_rechecks_user_and_start_time(self):
+        import struct
+        with patch("macos.ctypes.CDLL") as library, patch("macos.os.getuid", return_value=501):
+            kernel = library.return_value
+
+            def path(pid, buf, size):
+                buf.value = b"/bin/amp"
+                return len(buf.value)
+
+            kernel.proc_pidpath.side_effect = path
+            for actual, uid, real, start in [(99, 502, 501, 1), (99, 501, 502, 1),
+                                             (100, 501, 501, 1), (99, 501, 501, 2)]:
+                frames = iter([(99, 501, 501, 1), (actual, uid, real, start)])
+
+                def info(pid, flavor, arg, buf, size):
+                    seen, effective, ruid, when = next(frames)
+                    struct.pack_into("=5I", buf, 12, seen, 1, effective, 1, ruid)
+                    buf[-2] = when
+                    return size
+
+                kernel.proc_pidinfo.side_effect = info
+                self.assertFalse(macos.processes(hw.classify, only=99))
+
     def test_kernel_path_over_label(self):
         # The kernel identifies Amp, despite a conflicting process display name.
         index = macos.Lifetimes(hw.classify, self.m.send)
