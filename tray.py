@@ -63,6 +63,12 @@ class MacMenu:
 def native(root):
     if sys.platform == "darwin":
         return MacMenu(root)
+    if sys.platform == "win32":
+        from windows_tray import WindowsTray
+        return WindowsTray()
+    if sys.platform == "linux":
+        from linux_tray import LinuxTray
+        return LinuxTray()
     raise RuntimeError("unsupported desktop")
 
 
