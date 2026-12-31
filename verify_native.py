@@ -1,6 +1,7 @@
 """Opt-in local transport validation. All generated traffic stays on loopback."""
 import argparse
 import collections
+from contextlib import ExitStack
 import math
 import os
 import socket
@@ -10,7 +11,7 @@ import time
 from eventsource import helper, stream
 
 
-def run(n, rate, only=None):
+def run(n, rate, only=None, concurrent=1):
     ready = threading.Event()
     errors = []
     observed = collections.defaultdict(list)
@@ -24,7 +25,9 @@ def run(n, rate, only=None):
     peak_load = 0
     ports = {}
     stopping = threading.Event()
-    first_seen = set()
+    # Sender IDs only. A short source can first arrive with its final
+    # counters or start at zero and receive additional updates before removal.
+    last_sent = {}
     unknown = collections.Counter()
     active = None
     received = collections.defaultdict(list)
@@ -51,17 +54,26 @@ def run(n, rate, only=None):
                         ready.set()
                     elif e["kind"] == "gap":
                         gaps[e["reason"]] += e.get("count", 1)
+                    elif e["kind"] in ("unverified", "owner_changed"):
+                        gaps[e["kind"]] += 1
                     elif e["kind"] == "end":
                         closed.add(e["id"])
                     elif e["kind"] == "flow":
+                        token = e["id"]
+                        if token in last_sent:
+                            previous = last_sent[token]
+                            if previous is not None and e["tx"] is not None and e["tx"] < previous:
+                                gaps["counter reset"] += 1
+                            last_sent[token] = e["tx"]
+                            continue
                         # Match both transport and address: ephemeral client
                         # ports can overlap a listener from a previous case.
                         label = ports.get((e["proto"], e["ip"], e["port"]))
                         if not e["port"] and e["proto"] == "UDP":
                             label = active
-                        if label is None or e["id"] in first_seen:
+                        if label is None:
                             continue
-                        first_seen.add(e["id"])
+                        last_sent[token] = e["tx"]
                         observed[label, e["local"]].append((e["id"], time.monotonic()))
                         if not e["port"]:
                             unknown[label] += 1
@@ -90,10 +102,12 @@ def run(n, rate, only=None):
                     ports[transport, host, addr[1]] = label
                     active = label
                     begin = deadline = time.monotonic()
-                    for i in range(n):
-                        if not thread.is_alive():
-                            raise RuntimeError(f"collector stopped during {label} at {i}: {errors}")
-                        with socket.socket(family, kind) as client:
+                    with ExitStack() as group:
+                        pending = []
+                        for i in range(n):
+                            if not thread.is_alive():
+                                raise RuntimeError(f"collector stopped during {label} at {i}: {errors}")
+                            client = group.enter_context(socket.socket(family, kind))
                             client.settimeout(2)
                             before = time.monotonic()
                             if mode == "sendto":
@@ -103,16 +117,23 @@ def run(n, rate, only=None):
                                 client.sendall(b"H")
                             if mode == "tcp":
                                 sock, remote = srv.accept()
-                                with sock:
-                                    if sock.recv(1) != b"H":
-                                        raise RuntimeError("receiver mismatch")
+                                group.enter_context(sock)
+                                sock.settimeout(2)
+                                data = sock.recv(1)
                             else:
-                                data, remote = srv.recvfrom(1)
-                                if data != b"H":
-                                    raise RuntimeError("receiver mismatch")
-                        received[label].append((remote[1], before, time.monotonic() - before))
-                        deadline = max(deadline + 1 / rate, time.monotonic() - 0.05)
-                        time.sleep(max(0, deadline - time.monotonic()))
+                                data, remote = srv.recvfrom(2)
+                            if data != b"H":
+                                raise RuntimeError("receiver mismatch")
+                            pending.append((remote[1], before))
+                            if len(pending) == concurrent or i + 1 == n:
+                                # Overlap real socket lifetimes, then exercise
+                                # removal bursts with one receiver-confirmed byte each.
+                                group.close()
+                                ended = time.monotonic()
+                                received[label].extend((p, t, ended - t) for p, t in pending)
+                                pending.clear()
+                            deadline = max(deadline + 1 / rate, time.monotonic() - 0.05)
+                            time.sleep(max(0, deadline - time.monotonic()))
                     print(label, "delivered", n, "per second",
                           round(n / (time.monotonic() - begin), 2), flush=True)
         final_send = time.monotonic()
@@ -134,7 +155,7 @@ def run(n, rate, only=None):
     failed = bool(gaps or errors)
     for label, items in received.items():
         latency, life = [], []
-        missing_close = 0
+        missing_close = wrong_bytes = 0
         for port, when, duration in items:
             life.append(duration)
             matches = observed[label, port]
@@ -142,11 +163,12 @@ def run(n, rate, only=None):
                 flow, seen = matches.pop(0)
                 latency.append(seen - when)
                 missing_close += flow not in closed
+                wrong_bytes += last_sent[flow] != 1
         extra = sum(len(v) for (group, _), v in observed.items() if group == label)
         print(label, "observed", len(latency), "without destination", unknown[label], "missing closure", missing_close,
-              "extra", extra, "p50/p95/p99 ms",
+              "extra", extra, "unreconciled byte counters", wrong_bytes, "p50/p95/p99 ms",
               [pct(latency, x) for x in (.50, .95, .99)], "socket lifetime p99 ms", pct(life, .99))
-        failed |= len(latency) != n or bool(extra or missing_close)
+        failed |= len(latency) != n or bool(extra or missing_close or wrong_bytes)
     print("gaps", dict(gaps), "errors", errors)
     print("peak 1-minute load", round(peak_load, 2), "max pulse interval s",
           round(longest_interval, 3), "system delivery failures", dict(system_failures))
@@ -163,7 +185,11 @@ if __name__ == "__main__":
     parser.add_argument("--per-case", type=int, default=1000)
     parser.add_argument("--rate", type=int, default=100)
     parser.add_argument("--only", choices=("tcp4", "udp4", "sendto4", "tcp6", "udp6", "sendto6"))
+    parser.add_argument("--concurrent", type=int, default=1,
+                        help="keep this many clients open per group before closing them together")
     args = parser.parse_args()
+    if not 1 <= args.concurrent <= 64:
+        parser.error("select 1..64 concurrent clients")
     if not 0 < args.per_case <= 10000 or not 0 < args.rate <= 1000:
         parser.error("select 1..10000 attempts per case and 1..1000 attempts per second")
-    raise SystemExit(run(args.per_case, args.rate, args.only))
+    raise SystemExit(run(args.per_case, args.rate, args.only, args.concurrent))

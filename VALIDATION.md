@@ -40,7 +40,13 @@ python3 -B verify_native.py --per-case 1000 --rate 100
 
 For the ten-minute workload, increase the per-case count to 10000. The receiver confirms a byte for every socket. The verifier matches attempted connections to the first native callback using the listener endpoint and caller's local port, then checks source removal. For IPv6 sends with an unknown destination it can match only the local port in this isolated workload. The monitor never fills an unknown address from the test fixture.
 
-Exit 0 indicates matching activity, closures and destinations. Exit 1 indicates missing/extra events, absent closures or collector failure. Exit 2 means activity and closures matched but destination information was incomplete or system-wide delivery failures were detected. The check reports that limitation deliberately.
+Exit 0 indicates matching activity, closures and destinations. Exit 1 indicates missing/extra events, absent closures, an unreconciled final sent counter or collector failure. Exit 2 means activity and closures matched but destination information was incomplete or system-wide delivery failures were detected. The check reports that limitation deliberately.
+
+### Overlapping connections and byte verification
+
+`python3 -B verify_native.py --per-case 1000 --rate 100 --concurrent 32` holds groups of sockets open and closes them together. The verifier compares each sender's final counter against one byte delivered to the receiver. The first sample may already include that byte. A separate immediate-close run used `--rate 1000` with the default group size of one.
+
+Each run delivered 6,000 bytes on 6,000 sockets across the six cases. Both matched every socket, removal and final byte count without duplicates or reported drops. With 32 overlapping sockets, p95 first-observation delay ranged from 1.368 to 297.208 ms, and p99 from 225.155 to 315.811 ms. Immediate closes at 999.67–999.96 sends/s had p95 delays of 0.409 to 0.639 ms and p99 of 0.496 to 2.968 ms. Each run returned 2 because the 1,000 unconnected IPv6 sends lacked peer metadata. These results measure socket counters in this workload and do not establish per-datagram destination coverage.
 
 ### Sustained run on the shared Mac
 
