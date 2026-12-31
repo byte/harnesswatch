@@ -38,6 +38,11 @@ class Tests(unittest.TestCase):
             "/Applications/Antigravity.app/Contents/Resources/bin/language_server": "Antigravity",
             "/Applications/Claude.app/Contents/MacOS/Claude": "Claude",
             "/usr/local/bin/language_server": None,
+            "/tmp/.gemini/antigravity/language_server": "Antigravity",
+            "/tmp/.gemini/antigravity/bin/language_server": "Antigravity",
+            "/tmp/.gemini/antigravity-notes/bin/language_server": None,
+            "/tmp/.gemini/antigravity/scratch/project/language_server": None,
+            "/tmp/.gemini/antigravity/bin/language_server_old": None,
             "/opt/amphetamine": None,
             "/opt/claude-demo": None,
         }

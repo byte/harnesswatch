@@ -124,6 +124,13 @@ class ReportTests(unittest.TestCase):
         self.assertEqual(entry["component"], "bundle")
         self.assertNotIn("function", entry)
 
+    def test_server_function_is_advisory_for_both_macos_bundle_sources(self):
+        for component in ("bundle", "bundle component", "shared-host", "cli"):
+            owner = dict(component=component, function="Language server")
+            expected = "Language server" if component in ("bundle", "bundle component") else None
+            self.assertEqual(reports.bundle_function(owner), expected)
+            self.assertIsNone(reports.bundle_function(dict(owner, function="server CANARY")))
+
     def test_review_matches_overlapping_sockets_and_keeps_initial_separate(self):
         first = dict(self.row, flow=1, first_sent=11, first_received=0)
         earlier = dict(first, flow=2, first_sent=19, time="2026-01-01T01:30:00+02:00")

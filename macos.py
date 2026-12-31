@@ -11,7 +11,7 @@ import subprocess
 import threading
 import time
 import tty
-from typing import NamedTuple
+from typing import NamedTuple, Optional
 
 
 # Darwin <sys/attr.h>. Request the returned mask, filename, type, modification
@@ -86,6 +86,7 @@ class Owner(NamedTuple):
     app: str
     start: float
     component: str
+    function: Optional[str] = None
 
 
 def processes(classify, only=None):
@@ -129,12 +130,15 @@ def processes(classify, only=None):
         if (lib.proc_pidpath(pid, path, len(path)) <= 0 or path.value != before
                 or read_start(pid) != start):
             continue
-        role = "CLI candidate"
+        role = "language server candidate" if exe.endswith("/language_server") else "CLI candidate"
+        function = None
         if ".app/Contents/" in exe:
             role = "bundle component"
+            if app == "Antigravity" and exe.endswith("/Antigravity.app/Contents/Resources/bin/language_server"):
+                function = "Language server"
         if "/ChatGPT.app/Contents/" in exe:
             role = "Codex helper" if os.path.basename(exe) in CODEX_HELPERS else "shared ChatGPT host"
-        result[pid] = Owner(app, start, role)
+        result[pid] = Owner(app, start, role, function)
     return result
 
 

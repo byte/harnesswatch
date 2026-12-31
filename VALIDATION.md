@@ -1,5 +1,13 @@
 # Platform validation
 
+## Antigravity language server attribution
+
+The installed Intel macOS 14.7.8 Antigravity bundle has a running executable at `Contents/Resources/bin/language_server`. Both macOS adapters now recognize that exact layout for the optional function label. The standalone path classifier previously accepted any directory beginning with the Antigravity prefix beneath `.gemini`. The narrower standalone cases are candidate layouts exercised with controlled clients only. Replay still cannot establish ownership from an imported path.
+
+`python3 -Bu verify_proxy.py` used 20 real loopback clients with a relay and independent downstream receiver. The event collector matched all 15 expected owners and the sampled process classifier matched every expected role. Both rejected the generic name, a prefix lookalike and a nested project. A misplaced binary in the bundle retained its bundle attribution without the function hint. The downstream relay was never assigned to a harness.
+
+`python3 -B -m unittest -q test_collector test_reports test_portable` passed 88 tests, including a function change on a reused sampled tuple. The macOS helper passed Clang syntax checking. The SQLite adapter fixture needed its own macOS write-denial sandbox and passed outside the enclosing workspace sandbox.
+
 ## Sampled UDP bindings in Coverage
 
 On a disconnected Ubuntu 24.04 x86-64 guest (6.8.0-31, loopback only), a disposable OpenCode-named Python process held 128 IPv4 and 128 IPv6 UDP sockets with no remote peer in procfs. Half of each group sent one byte to a loopback receiver. The two receivers confirmed all 128 sends. The other 128 sockets were idle. Default sampling returned no bindings. With local scope enabled the sampled collector, dashboard model and private review peak calculation agreed on 128 per family. After closing only the senders the latest counts fell to 64 each and both peaks remained 128. No peers, byte readings or network alerts were inferred.

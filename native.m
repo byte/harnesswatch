@@ -194,8 +194,8 @@ static NSString *family(NSString *exe) {
     if ([name isEqual:@"opencode"]) return @"OpenCode";
     if ([exe containsString:@"/Antigravity.app/Contents/"] ||
         [exe containsString:@"/Antigravity IDE.app/Contents/"] ||
-        [name isEqual:@"agy"] || ([name isEqual:@"language_server"] &&
-        [exe containsString:@"/.gemini/antigravity"])) return @"Antigravity";
+        [name isEqual:@"agy"] || [exe hasSuffix:@"/.gemini/antigravity/language_server"] ||
+        [exe hasSuffix:@"/.gemini/antigravity/bin/language_server"]) return @"Antigravity";
     return nil;
 }
 
@@ -350,6 +350,8 @@ static NSString *bundleFunction(NSString *path, NSRange range) {
         return @"";
     }
     if (![@[@"Claude", @"Codex", @"Antigravity", @"Antigravity IDE"] containsObject:bundle]) return @"";
+    if ([bundle isEqual:@"Antigravity"] && [relative isEqual:@"Resources/bin/language_server"])
+        return @"Language server";
     NSString *main = [bundle isEqual:@"Antigravity IDE"] ? @"Electron" : bundle;
     if ([relative isEqual:[@"MacOS/" stringByAppendingString:main]]) return @"Desktop";
     if (![relative hasPrefix:@"Frameworks/"]) return @"";
@@ -581,7 +583,8 @@ static NSDictionary *subject(NSDictionary *d, BOOL *excluded, HWImageWatch **wat
         *excluded = YES;
         return nil;
     }
-    NSString *component = @"cli";
+    NSString *component = [path.lastPathComponent isEqual:@"language_server"] ?
+        @"language server candidate" : @"cli";
     NSString *version = claudeVersion(path) ? path.lastPathComponent : @"unknown";
     NSRange range = [path rangeOfString:@".app/Contents/"];
     if (range.location != NSNotFound) {

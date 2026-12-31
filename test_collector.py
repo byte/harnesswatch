@@ -175,6 +175,22 @@ class CollectorTests(unittest.TestCase):
         self.assertEqual(self.events[0][:2], ("PEER", "Amp"))
         self.assertEqual(self.m.losses["unresolved"], 1)
 
+    def test_sampled_language_server_function_follows_owner_not_socket_name(self):
+        captured = []
+        monitor = hw.Monitor(lambda k, a, d, **f: captured.append((k, d, f)))
+        tracker = hw.engine.SampledFlows(monitor)
+        owners = iter([macos.Owner("Antigravity", 1, "bundle component", hint)
+                       for hint in ("Language server", "CANARY")])
+        rows = [self.header, "language_server.99", self.good] * 2
+        hw.parse_nettop(rows, monitor, lambda: {99: next(owners)}, tracker)
+        first, other = [(d, f) for k, d, f in captured if k == "FIRST"]
+        self.assertIn("inferred Language server", first[0])
+        self.assertEqual(first[1]["subject"]["function"], "Language server")
+        self.assertNotIn("function", other[1]["subject"])
+        self.assertNotIn("CANARY", str(captured))
+        self.assertNotEqual(first[1]["subject"]["process"], other[1]["subject"]["process"])
+        self.assertTrue(any(k == "END" and f["reason"] == "component changed" for k, _, f in captured))
+
     def test_sampled_local_scope_and_local_port(self):
         rows = [self.header, "amp.99", self.good,
                 "tcp6 ::1.51243<->::1.8080,1,2,",

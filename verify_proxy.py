@@ -31,13 +31,19 @@ def run(directory):
         (directory / "ClaudeNotes", None, None),
         (directory / "sh", None, None),
         (directory / "language_server", None, None),
+        (directory / ".gemini/antigravity-notes/bin/language_server", None, None),
+        (directory / ".gemini/antigravity/scratch/project/language_server", None, None),
+        (directory / ".gemini/antigravity/bin/language_server",
+         "language server candidate", "language server candidate"),
     )
     claude = directory / "Claude.app/Contents"
     helper_name = "Claude Helper (Renderer)"
     helper_path = claude / "Frameworks" / (helper_name + ".app") / "Contents/MacOS"
     codex = host.parent / "Frameworks/Codex Framework.framework/Versions/159.0/Helpers"
     aperitif = "Codex (Aperitif)"
+    server = directory / "Antigravity.app/Contents/Resources/bin/language_server"
     functions = {
+        server: "Language server",
         claude / "MacOS/Claude": "Desktop",
         helper_path / helper_name: "Bundled helper",
         codex / (aperitif + ".app") / "Contents/MacOS" / aperitif: "Bundled helper",
@@ -45,6 +51,8 @@ def run(directory):
         host.parent / "Frameworks/Sparkle.framework/Versions/B/Updater.app/Contents/MacOS/Updater": "Updater",
     }
     cases += (
+        (server, "bundle", "bundle component"),
+        (server.parent.parent / "other/language_server", "bundle", "bundle component"),
         (claude / "MacOS/Claude", "bundle", "bundle component"),
         (helper_path / helper_name, "bundle", "bundle component"),
         (helper_path / "Claude Helper (Renderer)Notes", "bundle", "bundle component"),
@@ -79,6 +87,8 @@ def run(directory):
             owner = processes(classify, only=pid).get(pid)
             if (owner.component if owner else None) != role:
                 failures["sampled role"] += 1
+            if (owner.function if owner else None) != ("Language server" if path == server else None):
+                failures["sampled server function"] += 1
 
         def relay_bytes():
             for client, lifetime, component, function in children:

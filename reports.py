@@ -349,6 +349,8 @@ def bundle_function(owner):
     value = owner.get("function")
     if owner.get("component") == "bundle" and value in ("Desktop", "Bundled CLI", "Bundled helper"):
         return value
+    if owner.get("component") in ("bundle", "bundle component") and value == "Language server":
+        return value
     if owner.get("component") == "shared-host" and value == "Updater":
         return value
 

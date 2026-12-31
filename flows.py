@@ -156,9 +156,10 @@ class SampledFlows:
         self.before = None
 
     def observe(self, stamp, app, pid, proto, local, peer, rx, tx, component, local_port=None,
-                socket_id=None, counter_layer=None):
+                socket_id=None, counter_layer=None, function=None):
         sock = (app, *peer), pid, proto, local
-        process = app, pid, component
+        hint = bundle_function(dict(component=component, function=function)) if function else None
+        process = app, pid, component, hint
         previous = self.active.get(sock)
         old = self.monitor.sockets.get(sock)
         reset = old is not None and any(
@@ -200,6 +201,9 @@ class SampledFlows:
                          process=self.processes[process], lifetime="process start time",
                          user_scope="current user",
                          role="shared" if component == "shared ChatGPT host" else "socket-owner")
+            if hint:
+                owner["function"] = hint
+                label += " | inferred " + hint
             self.monitor.send("FIRST", app, label, **fields, first_sent=tx, first_received=rx,
                               subject=owner, discontinuity=reset or replaced)
         elif old != (rx, tx):

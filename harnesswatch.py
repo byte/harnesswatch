@@ -72,7 +72,7 @@ def classify(exe, replay=False):
         return cli[name]
     if len(name) <= 31 and re.search(r"/\.local/share/claude/versions/[0-9]+\.[0-9]+\.[0-9]+\Z", exe):
         return "Claude"
-    if name == "language_server" and "/.gemini/antigravity" in exe:
+    if exe.endswith(("/.gemini/antigravity/language_server", "/.gemini/antigravity/bin/language_server")):
         return "Antigravity"
     if replay and name in REPLAY_NAMES:
         return REPLAY_NAMES[name]
@@ -366,6 +366,8 @@ def parse_nettop(stream, monitor, tick, samples=None):
                 app = getattr(owner, "app", owner)
                 token = (pid, getattr(owner, "start", None))
                 fields = {}
+                if samples and getattr(owner, "function", None):
+                    fields["function"] = owner.function
                 if samples and monitor.include_local:
                     # Keep a valid peer even if nettop omits the local address.
                     port = re.split(r"[.:]", local)[-1]
