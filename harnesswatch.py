@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Foreground macOS network and telemetry observer. No outbound requests."""
+"""Foreground network observer with optional macOS evidence checks. No outbound requests."""
 import argparse
 import collections
 import csv
@@ -1041,6 +1041,19 @@ def main():
         p.error("review is offline and accepts only --pin or --share")
     if args.include_local and (args.scan or args.replay or args.backend == "sampled"):
         p.error("--include-local requires live events")
+    adapter = None
+    if sys.platform != "darwin" and not (args.review or args.replay):
+        if sys.platform != "linux":
+            p.error("live monitoring unavailable on this platform")
+        if args.scan or args.prepare or args.fields or args.reveal_titles or args.chrome_default:
+            p.error("app diagnostics and native helper preparation require macOS")
+        if args.include_local or args.backend == "events":
+            p.error("this platform supports only sampled public sockets")
+        import portable as adapter
+        args.network_only = True
+        args.backend = "sampled"
+        if args.capabilities:
+            return adapter.probe(sys.platform)
     if args.prepare:
         from eventsource import prepare
         try:
@@ -1130,7 +1143,8 @@ def main():
         if sequence and source == mode:
             return
         source = mode
-        coverage = engine.capabilities(source, diagnostics=not args.network_only)
+        coverage = (adapter.Snapshot().coverage(sys.platform) if adapter else
+                    engine.capabilities(source, diagnostics=not args.network_only))
         emit("STATUS", "Monitor", f"Source {source}", coverage=coverage)
 
     try:
@@ -1167,7 +1181,10 @@ def main():
             emit("STATUS", "Monitor", "Starting live collector" +
                  (" | Chrome Default Claude cache enabled" if args.chrome_default else ""))
             try:
-                engine.watch(monitor, evidence, args, live, select_mode)
+                if adapter:
+                    adapter.watch(monitor, sys.platform, args.seconds, now)
+                else:
+                    engine.watch(monitor, evidence, args, live, select_mode)
             finally:
                 monitor.summary()
             return finish(monitor.result())

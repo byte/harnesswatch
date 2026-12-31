@@ -1,4 +1,14 @@
-# macOS event validation
+# Platform validation
+
+## M2 development matrix
+
+| Port | Verified here | Native qualification pending |
+|---|---|---|
+| Linux | Offline procfs trees and CLI integration on macOS. Covers lifetime changes, permission states, namespace separation, unknown bytes and report round trip. | Ubuntu LTS and Fedora, each actual app and helper, native dual-stack tables, independent traffic comparison, sampling misses and resource measurements. |
+
+The Linux adapter uses the [network namespace view](https://man7.org/linux/man-pages/man5/proc_pid_net.5.html) and the [procfs socket table format](https://docs.kernel.org/networking/proc_net_tcp.html). Queue lengths are excluded from transfer counts. The kernel documents these TCP tables as deprecated. A future diagnostics backend requires its own qualification. Run `python3 -B -m unittest -q test_portable` for offline checks.
+
+## macOS event validation
 
 These are local engineering results for the M1 CLI on macOS 14.7.8 (23H730), Intel Core i9-9880H, Python 3.14.4. The machine was shared with running development applications and concurrent workloads. Other macOS releases, Apple silicon, other operating systems and the full app-version matrix remain unqualified.
 

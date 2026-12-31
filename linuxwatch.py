@@ -1,0 +1,130 @@
+"""Linux same-user socket holders in the observer's network namespace."""
+import ipaddress
+import os
+from pathlib import Path
+import re
+import sys
+
+from portable import NAMES, Snapshot, public
+
+
+def endpoint(value, v6):
+    address, port = value.split(b":")
+    if len(address) != (32 if v6 else 8) or len(port) != 4:
+        raise ValueError
+    data = b"".join(int(address[i:i+8], 16).to_bytes(4, sys.byteorder)
+                    for i in range(0, len(address), 8))
+    return str(ipaddress.ip_address(data)), int(port, 16)
+
+
+def candidate(image):
+    app = NAMES.get(image.rsplit("/", 1)[-1])
+    if not app and re.fullmatch(r".*/\.local/share/claude/versions/\d+\.\d+\.\d+", image):
+        app = "Claude"
+    return app
+
+
+def identity(path, uid, namespace):
+    image = os.readlink(path / "exe")
+    app = candidate(image)
+    if not app:
+        return None
+    if os.readlink(path / "ns/net") != namespace:
+        return None
+    with (path / "status").open("rb") as stream:
+        ids = next((line.split()[1:] for line in stream if line.startswith(b"Uid:")), [])
+    if len(ids) != 4 or any(int(value) != uid for value in ids):
+        return None
+    # comm can contain spaces, newlines and parentheses. Field 22 follows
+    # the final closing parenthesis and the fields starting with state (3).
+    fields = (path / "stat").read_bytes().rsplit(b")", 1)[-1].split()
+    if len(fields) < 20:
+        raise ValueError
+    info = (path / "exe").stat()
+    return app, int(path.name), int(fields[19]), info.st_dev, info.st_ino, image
+
+
+def holders(root, uid, namespace, result):
+    sockets = {}
+    for entry in root.iterdir():
+        if not entry.name.isdecimal():
+            continue
+        try:
+            if entry.stat().st_uid != uid:
+                continue
+            owner = identity(entry, uid, namespace)
+            if not owner:
+                continue
+            for handle in (entry / "fd").iterdir():
+                try:
+                    target = os.readlink(handle)
+                except FileNotFoundError:
+                    continue
+                match = re.fullmatch(r"socket:\[(\d+)\]", target)
+                if match:
+                    sockets.setdefault(int(match[1]), {})[owner] = handle
+        except (FileNotFoundError, ProcessLookupError):
+            continue
+        except PermissionError:
+            result.denied += 1
+        except (OSError, ValueError):
+            result.unresolved += 1
+    return sockets
+
+
+def table(stream, proto, uid, sockets, namespace, result):
+    header = stream.readline().split()
+    if b"local_address" not in header or b"inode" not in header:
+        raise ValueError
+    v6 = proto.endswith("6")
+    for line in stream:
+        try:
+            fields = line.split()
+            if int(fields[7]) != uid:
+                continue
+            inode = int(fields[9])
+            if not inode or inode not in sockets:
+                continue
+            peer = public(*endpoint(fields[2], v6))
+            if not peer:
+                continue
+            local = endpoint(fields[1], v6), inode
+            owners = sockets[inode]
+            if len(owners) != 1:
+                result.unresolved += 1
+                continue
+            (before, handle), = owners.items()
+            if (os.readlink(handle) != f"socket:[{inode}]" or
+                    identity(handle.parent.parent, uid, namespace) != before):
+                result.unresolved += 1
+                continue
+            app, pid, started, device, image, _ = before
+            result.rows.add((app, (pid, started, device, image), proto, local,
+                             peer, "Linux executable candidate"))
+        except PermissionError:
+            result.denied += 1
+        except OSError:
+            result.unresolved += 1
+        except (ValueError, OverflowError, IndexError):
+            result.malformed += 1
+
+
+def snapshot(root=Path("/proc")):
+    uid = os.geteuid()
+    if os.getuid() != uid:
+        raise PermissionError
+    namespace = os.readlink(root / "self/ns/net")
+    result = Snapshot()
+    sockets = holders(root, uid, namespace, result)
+    for proto in ("tcp4", "tcp6", "udp4", "udp6"):
+        name = proto.removesuffix("4")
+        try:
+            with (root / "self/net" / name).open("rb") as stream:
+                table(stream, proto, uid, sockets, namespace, result)
+            status = "sampled"
+        except PermissionError:
+            status = "permission denied"
+        except (OSError, ValueError):
+            status = "unavailable"
+        result.protocols[proto] = status
+    return result

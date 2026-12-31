@@ -1,8 +1,22 @@
-# HarnessWatch for macOS
+# HarnessWatch
 
 HarnessWatch shows public network connections from Claude, Codex and ChatGPT, Amp CLI, and Google Antigravity. It also checks local caches and logs for evidence of telemetry. It runs in the foreground, makes no network requests of its own, and leaves app settings unchanged.
 
-## Quick start
+## Experimental Linux sampler
+
+Use Python 3.9+ as the same user as the harness. These development commands need no native helper.
+
+```sh
+python3 harnesswatch.py --capabilities
+python3 harnesswatch.py --seconds 30 --save session.jsonl
+python3 harnesswatch.py --review session.jsonl
+```
+
+Linux samples public TCP and connected UDP peers in the current network namespace. It matches socket inodes against the current user's file descriptors and rechecks process lifetime, executable, credentials and namespace. An executable name is a candidate, even if its owner is established. Generic interpreters and wrappers may be invisible. App identity, vendor sessions and native operation remain unqualified.
+
+The experimental sampler polls once per second. Short sockets, permission restrictions, process races and shared descriptors can leave gaps. It cannot establish direction, per-datagram recipients, byte totals or request fields. It never scans app files. Live events, local address inclusion and diagnostic options are refused. A proxy, VPN, resolver or VM can hide the final destination. Guest, container, WSL and remote workspace ownership are unsupported. Keep reports from different environments separate and avoid counting forwarded traffic twice.
+
+## macOS quick start
 
 Use macOS with Python 3.9+ and Apple's command line tools for native events. Run as the same user as the apps. No administrator privileges, proxy, certificates, background service or third-party Python packages are needed.
 

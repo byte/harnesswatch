@@ -102,7 +102,9 @@ class SampledFlows:
         process = app, pid, component
         previous = self.active.get(sock)
         old = self.monitor.sockets.get(sock)
-        reset = old is not None and (rx < old[0] or tx < old[1])
+        reset = old is not None and any(
+            value is not None and prior is not None and value < prior
+            for value, prior in zip((rx, tx), old))
         if previous and (reset or process != previous[2]):
             self.end(sock, "counters decreased" if reset else "component changed")
             self.monitor.discontinuities[app] += 1
@@ -118,7 +120,8 @@ class SampledFlows:
                              sampled_flow=flow)
         fields = dict(at=stamp, flow=flow, ip=peer[0], port=peer[1], protocol=proto,
                       sample=self.sample, interval=self.interval, direction=None,
-                      time_basis="sampled process timestamp", counter_scope="sampled tuple")
+                      time_basis="sample completion" if rx is tx is None else "sampled process timestamp",
+                      counter_scope="sampled tuple")
         label = f"sampled flow {flow} | {proto} {peer[0]} port {peer[1]}"
         if proto.startswith("udp"):
             fields.update(counter_scope="socket", peer_may_be_cached=True)
@@ -130,7 +133,7 @@ class SampledFlows:
                          role="shared" if component == "shared ChatGPT host" else "socket-owner")
             self.monitor.send("FIRST", app, label, **fields, first_sent=tx, first_received=rx,
                               subject=owner, discontinuity=reset)
-        elif old != (rx, tx):
+        elif old != (rx, tx) and None not in (*old, rx, tx):
             ds, dr = tx - old[1], rx - old[0]
             if proto.startswith("udp"):
                 udp_measurement(fields)

@@ -414,6 +414,8 @@ class CaptureHealth:
                                ("native pipe drops", "dropped native frames"),
                                ("owner discontinuity", "owner changes or revalidation failures"),
                                ("unresolved", "unresolved sampled rows"),
+                               ("access denied", "denied checks"),
+                               ("missing table", "missing table samples"),
                                ("late native heartbeat", "late heartbeats"),
                                ("malformed", "malformed rows")):
                 if key in losses:
