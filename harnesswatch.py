@@ -391,21 +391,40 @@ class Evidence:
         self.cache = {}
         self.tables = {}
         self.offsets = {}
-        self.markers = set()
-        self.gaps = set()
-        self.first = True
-        self.db_id = None
+        self.handles = {}
+        self.markers = {}
+        self.gaps = {}
+        self.ready = set()
+        self.db_id = self.db_identity = None
 
-    def gap(self, item):
-        if item not in self.gaps:
-            self.gaps.add(item)
+    def close(self):
+        for handle in self.handles.values():
+            handle.close()
+        self.handles.clear()
+
+    def __del__(self):
+        self.close()
+
+    def gap(self, item, source=None):
+        source = source or item
+        if source not in self.gaps:
+            self.gaps[source] = item
             self.send("GAP", "Monitor", item)
+
+    def recover(self, source):
+        historical = source not in self.ready or source in self.gaps
+        self.ready.add(source)
+        if source in self.gaps:
+            self.send("RECOVER", "Monitor", f"{source} readable again")
+            del self.gaps[source]
+        return historical
 
     def pixels(self):
         folder = self.claude / "Cache/Cache_Data"
         found = collections.Counter()
         latest = {}
         new = {}
+        incomplete = False
         try:
             with os.scandir(folder) as files:
                 for entry in files:
@@ -424,14 +443,19 @@ class Evidence:
                     except FileNotFoundError:
                         continue
                     except (OSError, ValueError):
-                        self.gap("Claude cache entry unreadable")
+                        incomplete = True
         except OSError:
-            self.gap("Claude desktop cache unavailable")
+            self.gap("Claude desktop cache unavailable", "Claude desktop cache")
             return
         self.cache = new
+        historical = self.recover("Claude desktop cache")
+        if incomplete:
+            self.gap("Claude cache entry unreadable", "Claude cache entries")
+        else:
+            self.recover("Claude cache entries")
         for (status, n, groups), count in found.items():
             when = dt.datetime.fromtimestamp(latest[status, n, groups]).astimezone()
-            self.send("HISTORY" if self.first else "CACHE", "Claude",
+            self.send("HISTORY" if historical else "CACHE", "Claude",
                       f"Sift | {status} | {count} entries | {n} fields | {groups}"
                       f" | newest file {when.isoformat(timespec='seconds')}",
                       evidence="sift", entries=count, fields=n, status=status)
@@ -447,112 +471,140 @@ class Evidence:
              rb'"message"\s*:\s*"Failed to send telemetry"', "telemetry send failed"),
         )
         for app, path, pattern, label in jobs:
+            source = f"{app} log"
             try:
-                with path.open("rb") as f:
-                    st = os.fstat(f.fileno())
-                    ino, off = self.offsets.get(path, (None, 0))
-                    if st.st_ino != ino or st.st_size < off:
-                        off = 0
-                    if st.st_size - off > 8_388_608:
-                        off = st.st_size - 8_388_608
-                        self.gap(f"{app} log scan limited to last 8 MiB")
-                    f.seek(off)
-                    raw = f.read(8_388_608)
-                    end = raw.rfind(b"\n") + 1
-                    self.offsets[path] = st.st_ino, off + end
-                    matches = collections.Counter(
-                        m[1].decode() if m.lastindex else "" for m in
-                        re.finditer(pattern, raw[:end], re.MULTILINE))
-                    for code, n in matches.items():
-                        self.send("HISTORY" if self.first else "LOG", app,
-                                  f"{label} {code} | {n} log records")
+                active = self.handles.get(path)
+                st = path.stat()
+                if active:
+                    old = os.fstat(active.fileno())
+                    if (old.st_dev, old.st_ino) != (st.st_dev, st.st_ino):
+                        self.read_log(active, path, app, pattern, label, False)
+                        active.close()
+                        del self.handles[path]
+                        self.offsets.pop(path, None)
+                        self.send("GAP", "Monitor", f"{app} log rotated, later old-file writes may be missed")
+                        active = None
+                if not active:
+                    active = path.open("rb", buffering=0)
+                    self.handles[path] = active
+                self.read_log(active, path, app, pattern, label,
+                              source not in self.ready or source in self.gaps)
+                self.recover(source)
             except OSError:
-                self.gap(f"{app} log unavailable")
+                self.gap(f"{app} log unavailable", source)
+
+    def read_log(self, handle, path, app, pattern, label, historical):
+        off = self.offsets.get(path, 0)
+        size = os.fstat(handle.fileno()).st_size
+        if size < off:
+            self.send("GAP", "Monitor", f"{app} log truncated, earlier records may be missing")
+            off, historical = 0, True
+        if size - off > 8_388_608:
+            off = size - 8_388_608
+            self.send("GAP", "Monitor", f"{app} log scan limited to last 8 MiB")
+        handle.seek(off)
+        raw = handle.read(8_388_608)
+        end = raw.rfind(b"\n") + 1
+        self.offsets[path] = off + end
+        matches = collections.Counter(
+            m[1].decode() if m.lastindex else "" for m in
+            re.finditer(pattern, raw[:end], re.MULTILINE))
+        for code, n in matches.items():
+            self.send("HISTORY" if historical else "LOG", app,
+                      f"{label} {code} | {n} log records")
 
     def statsig(self):
-        # immutable avoids creating SQLite sidecars. WAL-only changes can be delayed.
+        import statsig
         path = self.home / ".codex/logs_2.sqlite"
+        source = "Codex Statsig database"
         try:
-            sig = path.stat().st_mtime_ns
-            if self.db_id is not None and sig == self.db_sig:
-                return
-            db = sqlite3.connect(path.as_uri() + "?mode=ro&immutable=1", uri=True)
-            try:
-                top = db.execute("SELECT coalesce(max(id),0) FROM logs").fetchone()[0]
-                start = self.db_id or 0
-                if top < start:
-                    start = 0
-                # Match logger targets directly. Never inspect transcript excerpts
-                # or print query parameters from the diagnostic database.
-                rows = db.execute("""
-                    WITH signals AS (
-                      SELECT ts, CASE
-                        WHEN target = :adapter AND feedback_log_body LIKE
-                          'sending Statsig event logging request method=POST scheme="https" host="ab.chatgpt.com" path="/v1/rgstr"%'
-                          THEN 'Statsig POST ab.chatgpt.com/v1/rgstr'
-                        WHEN target = :adapter AND feedback_log_body LIKE
-                          'received Statsig event logging response status=202 %'
-                          THEN 'Statsig event response HTTP 202 (accepted)'
-                        WHEN target = :adapter AND feedback_log_body LIKE
-                          'received Statsig event logging response status=%'
-                          THEN 'Statsig event response (other status)'
-                        WHEN level='ERROR' AND instr(feedback_log_body,
-                          'Statsig network request failed')>0 THEN 'Statsig network request failed'
-                      END AS label
-                      FROM logs WHERE id>:lo AND id<=:hi AND target GLOB 'statsig_client::*'
-                    )
-                    SELECT label, count(*), datetime(max(ts),'unixepoch','localtime')
-                    FROM signals WHERE label IS NOT NULL GROUP BY label
-                    """, dict(lo=start, hi=top, adapter=
-                             "statsig_client::adapters::event_logging::http_event_logging_adapter"))
-                for label, count, latest in rows:
-                    self.send("HISTORY" if self.first else "LOG", "Codex",
-                              f"{label} | {count} records | latest {latest}")
-                self.db_id, self.db_sig = top, sig
-            finally:
-                db.close()
-        except (sqlite3.Error, OSError):
-            self.gap("Codex Statsig log database unavailable or incompatible")
+            st = path.stat()
+            identity = (st.st_dev, st.st_ino)
+            prior = self.db_id if self.db_identity == identity else None
+            top, rows = statsig.read(path, prior)
+            check = path.stat()
+            if (check.st_dev, check.st_ino) != identity:
+                raise ValueError("database replaced during read")
+        except (sqlite3.Error, subprocess.SubprocessError, OSError, ValueError):
+            self.gap(source + " unavailable, busy or unsafe to read. Freshness unknown", source)
+            return
+        historical = self.recover(source) or prior is None or top < prior
+        for label, count, latest in rows:
+            self.send("HISTORY" if historical else "LOG", "Codex",
+                      f"{label} | {count} records | latest {latest}")
+        self.db_id, self.db_identity = top, identity
+
 
     def summit(self):
         folder = self.claude / "Local Storage/leveldb"
+        source = "Claude local storage"
         try:
-            if not folder.is_dir():
-                self.gap("Claude local storage unavailable")
-                return
-            for path in folder.iterdir():
-                if path.suffix not in (".log", ".ldb") or path.is_symlink():
-                    continue
+            files = list(folder.iterdir())
+        except OSError:
+            self.gap("Claude local storage unavailable", source)
+            return
+        historical = self.recover(source)
+        incomplete = False
+        for path in files:
+            if path.suffix not in (".log", ".ldb") or path.is_symlink():
+                continue
+            try:
                 stat = path.stat()
-                sig = stat.st_mtime_ns, stat.st_size
+                sig = stat.st_ino, stat.st_mtime_ns, stat.st_size
                 if self.tables.get(path) == sig:
                     continue
                 if stat.st_size > 16_777_216:
-                    self.gap("Claude storage file over 16 MiB skipped")
+                    incomplete = True
                     continue
-                data = path.read_bytes()
+                with path.open("rb") as f:
+                    data = f.read(16_777_217)
+                if len(data) != stat.st_size:
+                    raise ValueError("changed during scan")
                 keys = table_keys(data) if path.suffix == ".ldb" else (data,)
-                for key in keys:
-                    for m in re.finditer(rb"cai_glistening_summit\.(next|last)", key):
-                        marker = m[1].decode()
-                        if marker not in self.markers:
-                            self.markers.add(marker)
-                            self.send("HISTORY" if self.first else "MARKER", "Claude",
-                                      f"Glistening Summit .{marker} trace | delivery unverified")
+                counts = collections.Counter(
+                    m[1].decode() for key in keys
+                    for m in re.finditer(rb"cai_glistening_summit\.(next|last)", key))
+                previous = self.markers.get(path, {})
+                for marker, count in counts.items():
+                    if count > previous.get(marker, 0):
+                        self.send("HISTORY" if historical else "MARKER", "Claude",
+                                  f"Glistening Summit .{marker} trace | delivery unverified")
+                self.markers[path] = counts
                 self.tables[path] = sig
-        except (OSError, ValueError, IndexError):
-            self.gap("Claude storage scan incomplete")
+            except (OSError, ValueError, IndexError):
+                incomplete = True
+        if incomplete:
+            self.gap("Claude storage scan incomplete (unreadable or over 16 MiB)", "Claude tables")
+        else:
+            self.recover("Claude tables")
+
+    def worker_markers(self):
+        for name in ("umber-finch.json", "umber-finch-2.json", "umber-finch-3.json"):
+            path = self.claude / name
+            try:
+                st = path.stat()
+            except FileNotFoundError:
+                self.markers.pop(path, None)
+                self.ready.add(name)
+                continue
+            except OSError:
+                self.gap(f"{name} unavailable", name)
+                continue
+            historical = self.recover(name)
+            sig = st.st_ino, st.st_mtime_ns, st.st_size
+            if self.markers.get(path) != sig:
+                self.markers[path] = sig
+                self.send("HISTORY" if historical else "MARKER", "Claude",
+                          f"Found {name} | delivery unverified")
 
     def poll(self):
-        self.pixels()
-        self.summit()
-        self.logs()
-        self.statsig()
-        for name in ("umber-finch.json", "umber-finch-2.json", "umber-finch-3.json"):
-            if name not in self.markers and (self.claude / name).is_file():
-                self.markers.add(name)
-                self.send("HISTORY" if self.first else "MARKER", "Claude", f"Found {name}")
-        self.first = False
+        for reader in (self.pixels, self.summit, self.logs, self.statsig, self.worker_markers):
+            try:
+                reader()
+            except (OSError, IndexError, ValueError, OverflowError, sqlite3.Error):
+                self.gap(f"{reader.__name__} scan failed", reader.__name__)
+            else:
+                self.recover(reader.__name__)
 
 
 def live(monitor, evidence, seconds):
@@ -713,8 +765,10 @@ def main():
         print(f"Monitor stopped ({reason}). Check access and input format.", file=sys.stderr)
         return 1
     finally:
-        if out:
-            out.close()
+        with output_lock:
+            if out:
+                out.close()
+                out = None
 
 
 if __name__ == "__main__":
