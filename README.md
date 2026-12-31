@@ -28,11 +28,24 @@ Linux samples public TCP and connected UDP peers in the current network namespac
 
 Linux also asks the local kernel for TCP data byte counts on those matched sockets. The first reading may include earlier traffic. Only comparable readings contribute to growth, and sent bytes include retransmissions. Check the TCP_INFO reading count for gaps. A blocked, stale or missing reading leaves bytes unknown. Closed or reused descriptors during lookup are reported as gaps. Busy UDP tables get one extra pass for previously held sockets missing from the first pass. Sampled UDP byte counts remain unavailable on both systems.
 
-Each experimental sampler polls once per second. Short sockets, permission restrictions, process races and shared descriptors can leave gaps. Neither sampler can establish direction, per-datagram recipients, complete byte totals or request fields. Neither scans app files. Both ports refuse app diagnostics. Add `--include-local` for a single watch to include loopback and LAN peers and record source ports when available. This can expose private addresses in terminal scrollback and saved reports. A proxy, VPN, resolver or VM can hide the final destination. Guest, container, WSL and remote workspace ownership are unsupported. Keep reports from different environments separate and avoid counting forwarded traffic twice.
+Each experimental sampler polls once per second. Short sockets, permission restrictions, process races and shared descriptors can leave gaps. Neither sampler can establish direction, per-datagram recipients, complete byte totals or request fields. Both ports default to network observation only. The optional OpenCode log reader below works alongside either collector. Add `--include-local` for a single watch to include loopback and LAN peers and record source ports when available. This can expose private addresses in terminal scrollback and saved reports. A proxy, VPN, resolver or VM can hide the final destination. Guest, container, WSL and remote workspace ownership are unsupported. Keep reports from different environments separate and avoid counting forwarded traffic twice.
 
 With `--include-local`, a separate status line counts bound UDP sockets without a visible peer by app and address family. Windows counts all matching UDP bindings. Linux counts sockets with no remote endpoint in its table. Counts appear when they change and private review shows peaks. An idle socket and a socket that just sent data can look identical. These counts add no peers, transfers or bytes to the totals.
 
 On Windows and Linux the sampler keeps reading while the terminal is slow. Up to three completed snapshots can wait for display. If a newer snapshot replaces an older one, the monitor reports the number skipped and starts a new coverage interval. A skipped snapshot can contain any number of connections. A three-second wait without a fresh sample warns, and a ten-second stall stops the watch with a failure. The last sample time, age and interval appear in private status records. A recovered reader starts a fresh interval.
+
+### Optional OpenCode CLI log
+
+On Linux or Windows add `--opencode-log` to a watch to check one file while monitoring all five families. The default macOS watch already includes OpenCode. On macOS the flag narrows local checks to just this log. For a one-time scan use the second command. On Windows replace `python3` with `py -3`.
+
+```sh
+python3 harnesswatch.py --opencode-log
+python3 harnesswatch.py --scan --opencode-log
+```
+
+The reader checks the [default CLI log](https://opencode.ai/docs/troubleshooting) at `~/.local/share/opencode/log/opencode.log` under the current home directory. It skips custom locations, archives, credentials and session databases. It groups model provider selections, failed model catalog requests and session sharing activity. HISTORY means retained evidence and LOG indicates newly detected records. Neither verifies a transmission. Only fixed signal categories, times and counts reach the evidence summary. Private reports can also include network peers.
+
+A watch rechecks roughly every ten seconds. Each read covers up to 8 MiB and reports skipped ranges, unreadable files and unrecognized formats. The scoped reader rejects symlinks and multiple hard links, checks ownership and requires a fixed NTFS drive on Windows. On POSIX it also refuses group or other writes to the log. A missing log leaves the live network watch running. A one-time scoped scan returns 1 when the check is unavailable. A successful read leaves version compatibility unqualified. Windows native testing and real Linux and Windows installations remain pending.
 
 ### Interrupted watches
 

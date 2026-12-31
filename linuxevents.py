@@ -268,7 +268,7 @@ def watch(monitor, seconds):
         caps = coverage(observed, ready, version)
         if failed:
             caps["collector"] = dict(status="unavailable", reason="Linux observation stopped unexpectedly")
-        monitor.send("STATUS", "Monitor", message, coverage=caps,
+        monitor.portable_status(message, coverage=caps,
                      interval=intervals.number, last_heartbeat=intervals.last, sleep_clock=sleep_clock,
                      losses=dict(monitor.losses), targets=attempts(), **({"active": None} if final or failed else {}))
 
@@ -279,6 +279,7 @@ def watch(monitor, seconds):
                 kind = item.pop("kind")
                 if kind in ("pulse", "ready"):
                     intervals.heartbeat(item)
+                    monitor.portable_tick()
                     sleep_clock = item.get("sleep_clock")
                 if kind == "ready":
                     ready = True

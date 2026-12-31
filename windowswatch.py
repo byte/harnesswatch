@@ -43,15 +43,18 @@ class Api:
             check(function(self.security, "GetTokenInformation", c.c_int, PTR, DWORD, PTR, DWORD, PTR)(
                 token, 1, info, len(info), c.byref(length)))  # TokenUser
             sid = PTR.from_buffer(info)
-            string = c.c_wchar_p()
-            check(function(self.security, "ConvertSidToStringSidW", c.c_int, PTR, PTR)(
-                sid, c.byref(string)))
-            try:
-                return string.value
-            finally:
-                self.free(string)
+            return self.sid_string(sid)
         finally:
             self.close(token)
+
+    def sid_string(self, sid):
+        string = c.c_wchar_p()
+        check(function(self.security, "ConvertSidToStringSidW", c.c_int, PTR, PTR)(
+            sid, c.byref(string)))
+        try:
+            return string.value
+        finally:
+            self.free(string)
 
 
 class Tables(Api):

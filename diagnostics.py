@@ -23,11 +23,12 @@ STATES = ("checked", "unavailable", "permission denied", "stale", "pending", "in
 # Older reports predate the OpenCode log. Accept both exact source sets
 # with or without the optional Chrome detector.
 SOURCE_SETS = tuple(set(names) - omit for names in (BASE, NAMES)
-                    for omit in (set(), {"OpenCode log"}))
+                    for omit in (set(), {"OpenCode log"})) + ({"OpenCode log"},)
 
 
 class Health:
-    def __init__(self, chrome_default=False):
+    def __init__(self, chrome_default=False, opencode_only=False):
+        self.sources = {"logs": {"OpenCode log": SOURCES["logs"]["OpenCode log"]}} if opencode_only else SOURCES
         self.chrome_default = chrome_default
         self.lock = threading.Lock()
         self.last = {}
@@ -39,7 +40,7 @@ class Health:
         def scan():
             started = time.monotonic()
             with self.lock:
-                for name in SOURCES[reader.__name__]:
+                for name in self.sources[reader.__name__]:
                     self.last[name] = started
             completed = False
             try:
@@ -48,7 +49,7 @@ class Health:
                 return result
             finally:
                 with self.lock:
-                    for name, keys in SOURCES[reader.__name__].items():
+                    for name, keys in self.sources[reader.__name__].items():
                         if not completed:
                             self.errors[name] = "incomplete"
                         elif any(key in denied for key in keys):
@@ -65,7 +66,7 @@ class Health:
         with self.lock:
             now = time.monotonic()
             result = {}
-            for reader, sources in SOURCES.items():
+            for reader, sources in self.sources.items():
                 if reader == "chrome_pixels" and not self.chrome_default:
                     continue
                 for name in sources:
@@ -92,6 +93,8 @@ def capability(rows):
     status = ("verified" if states == {"checked"} else
               "permission denied" if "permission denied" in states else
               "untested" if states == {"pending"} else "unavailable")
+    if status == "verified" and set(rows) == {"OpenCode log"}:
+        return dict(status="untested", reason=summary(rows) + " | version compatibility unqualified")
     return dict(status=status, reason=summary(rows))
 
 

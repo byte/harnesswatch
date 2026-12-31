@@ -1,6 +1,29 @@
-"""Read-only Darwin evidence access below the current user's home directory."""
+"""Read-only evidence access below the current user's home directory."""
 import os
 import stat
+
+
+def opencode_log(home):
+    """Revalidate the fixed default CLI log on every poll."""
+    if not home.is_absolute() or ".." in home.parts:
+        raise OSError("invalid home")
+    path = home / ".local/share/opencode/log/opencode.log"
+    if os.name == "nt":
+        import windowsfiles
+        return windowsfiles.open_file(path, binary=True, diagnostic=True)
+    if os.getuid() != os.geteuid():
+        raise PermissionError("different effective user")
+    root = type(home)(home.anchor)
+    expected = metadata(root, path)
+    handle = reader(root, path, expected)
+    try:
+        info = os.fstat(handle.fileno())
+        if info.st_nlink != 1 or info.st_mode & 0o022:
+            raise PermissionError("shared log")
+        return handle, (info.st_dev, info.st_ino)
+    except BaseException:
+        handle.close()
+        raise
 
 
 def directory(home, folder):

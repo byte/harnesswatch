@@ -93,7 +93,7 @@ def boundary(platform, include_local=False):
     counters = ("TCP data bytes where available, sends include retries" if platform == "linux"
                 else "TCP bytes only with existing EStats, includes retries")
     return (description(platform) + scope + udp + " | experimental 1s sampling, short flows may be missed"
-            f" | {counters} | current user only | no direction, payloads or app diagnostics"
+            f" | {counters} | current user only | no direction or payloads"
             " | proxies, VPNs, resolvers and guest boundaries can hide ownership"
             " | no WSL, VM, container or remote attribution")
 
@@ -222,7 +222,7 @@ def watch(monitor, platform, seconds, now):
             if recovered_udp:
                 label += f" | UDP rows recovered on reread {recovered_udp}"
             fields["active"] = len(flows.active)
-        monitor.send("STATUS", "Monitor", label, **fields)
+        monitor.portable_status(label, **fields)
 
     with engine.interrupts(lambda: previous is not None) as stopping, \
             snapshots(platform, monitor.include_local, seconds, now) as (read, stop):
@@ -248,6 +248,7 @@ def watch(monitor, platform, seconds, now):
                 status("Sampling stopped", True, True)
                 monitor.send("GAP", "Monitor", f"Socket sampling stopped ({exc})", **health())
                 raise
+            monitor.portable_tick()
             number, tick, completed, when, clock, gap, crossed, sleep_clock, sample = row
             dropped = number - sequence - 1
             sequence = number

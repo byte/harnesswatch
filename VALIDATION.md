@@ -18,6 +18,14 @@ The build also supports log and trace export to a configured OTLP endpoint. The 
 
 A separate full-file check matched both provider branches of the structured runtime-selection log. The normal bounded reader reported its skipped prefix, grouped the retained matches with diagnostic times and produced no duplicates on reread. Counts, dates and specific provider and model values from the installation are omitted here. `python3 -B -m unittest -q test_logsignals test_reports test_collector` passed 69 checks including split lines, malformed records, value minimization, pinning and private review. No live vendor request or header transmission was established.
 
+### Scoped OpenCode diagnostic checks
+
+The optional `--opencode-log` reader uses the [documented default path and log format](https://opencode.ai/docs/troubleshooting). It reopens the fixed path every sweep, rejects multiple hard links and checks the owner before reading. Only the last 8 MiB of new data can enter the parser. The Windows path uses [GetSecurityInfo](https://learn.microsoft.com/en-us/windows/win32/api/aclapi/nf-aclapi-getsecurityinfo) and [handle-based file information](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/ns-fileapi-by_handle_file_information) under the existing NTFS and reparse restrictions. It allows the writer to append or rotate the log. Windows tests here cover offline handle metadata, CRLF parsing without pread and no duplicate reader across an audit subscription restart. Native file access, sharing semantics, ACLs and vendor installs on Windows are untested.
+
+On Intel macOS, `python3 -B harnesswatch.py --scan --opencode-log` found the same three retained signal groups in the installed log and reported the skipped prefix. A three-second passive event watch with the same selection displayed ten FIRST rows, three historical groups, one warning and a completed check. It did not establish live OpenCode traffic.
+
+In the offline Ubuntu 24.04 guest, the sampler matched one held client and the event helper matched all 100 short connections to an independent loopback receiver. Both watches read a separate controlled OpenCode-format log. The event watch emitted one historical group and one later LOG group after an append. Saved reports and pins passed review without the test value. Vendor log compatibility is unqualified. The guest suite ran 74 tests including rotation and unsafe file cases. After additional refusal and restart cases, `python3 -B -W error::ResourceWarning -m unittest -q` ran 231 tests on the Mac. Each suite skipped only the Windows NTFS check.
+
 ## M2 development matrix
 
 | Port | Verified here | Native qualification pending |

@@ -304,7 +304,7 @@ def watch(monitor, seconds):
                       windows_block_audit=failure)
         if final or failed:
             fields.update(active=None, decisions=delivered)
-        monitor.send("STATUS", "Monitor", message, **fields)
+        monitor.portable_status(message, **fields)
 
     try:
         with engine.interrupts(lambda: ready) as stopping, engine.buffered(
@@ -313,6 +313,7 @@ def watch(monitor, seconds):
                 kind = item["kind"]
                 if kind in ("ready", "pulse"):
                     intervals.heartbeat(item)
+                    monitor.portable_tick()
                     sleep_clock = item.get("sleep_clock")
                 if kind == "ready":
                     ready, failure = True, item["failure"]

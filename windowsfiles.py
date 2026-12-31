@@ -61,8 +61,39 @@ def root_handle(api, anchor):
         raise
 
 
-def open_file(path, *, write=False, frozen=False, binary=False):
+class FileInfo(c.Structure):
+    # BY_HANDLE_FILE_INFORMATION. FILETIMEs use DWORD alignment.
+    _fields_ = [("attributes", DWORD), ("times", DWORD * 6), ("volume", DWORD),
+                ("size", DWORD * 2), ("links", DWORD), ("high", DWORD), ("low", DWORD)]
+
+
+def log_identity(api, handle):
+    owner, security = PTR(), PTR()
+    # SE_FILE_OBJECT, OWNER_SECURITY_INFORMATION. The owner SID is
+    # backed by the returned security descriptor until LocalFree.
+    query = function(api.security, "GetSecurityInfo", DWORD, PTR, DWORD, DWORD,
+                     PTR, PTR, PTR, PTR, PTR)
+    if query(handle, 1, 1, c.byref(owner), None, None, None, c.byref(security)):
+        raise PermissionError("log owner unavailable")
+    try:
+        if not owner or api.sid_string(owner) != api.sid:
+            raise PermissionError("foreign log")
+    finally:
+        api.free(security)
+    info = FileInfo()
+    check(function(api.kernel, "GetFileInformationByHandle", c.c_int, PTR, PTR)(
+        handle, c.byref(info)))
+    # Reject directories, devices, reparse points, offline files and aliases.
+    if (info.attributes & (0x10 | 0x40 | 0x400 | 0x1000) or info.links != 1
+            or not (info.high or info.low)):
+        raise OSError("unsupported log")
+    return info.volume, info.high, info.low
+
+
+def open_file(path, *, write=False, frozen=False, binary=False, diagnostic=False):
     import msvcrt
+    if diagnostic and (write or frozen or not binary):
+        raise ValueError("read-only log required")
     anchor, relative = parts(path, os.getcwd())
     api = Api()
     ntdll = c.WinDLL("ntdll")
@@ -82,23 +113,29 @@ def open_file(path, *, write=False, frozen=False, binary=False):
         attrs = Attributes(c.sizeof(Attributes), root, c.pointer(text), 0x1040, acl, None)
         # FILE_CREATE (exclusive) or FILE_OPEN. Non-directory, synchronous.
         result = create(c.byref(out), 0x120116 if write else 0x120089, c.byref(attrs),
-                        io, None, 0x80, 1, 2 if write else 1,
+                        io, None, 0x80, 7 if diagnostic else 1, 2 if write else 1,
                         0x60, None, 0)
         if result != 0:
             if result == -1073741771:  # STATUS_OBJECT_NAME_COLLISION
                 raise FileExistsError
+            if diagnostic and result in (-1073741790, -1073741757):  # denied or sharing violation
+                raise PermissionError("log access denied")
             raise OSError("report handle unavailable")
     finally:
         if acl:
             api.free(acl)
         api.close(root)
     try:
+        if diagnostic:
+            identity = log_identity(api, out)
         flags = os.O_BINARY | (os.O_WRONLY if write else os.O_RDONLY)
         fd = msvcrt.open_osfhandle(out.value, flags)
     except BaseException:
         api.close(out)
         raise
     try:
+        if diagnostic:
+            return os.fdopen(fd, "rb", buffering=0), identity
         if binary:
             return os.fdopen(fd, "wb" if write else "rb", buffering=0 if write else -1)
         if write:

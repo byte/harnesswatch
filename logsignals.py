@@ -15,6 +15,15 @@ MARKERS = {
     "Amp": b"Failed to send telemetry",
     "OpenCode": b' message="',
 }
+
+
+class UnknownLogFormat(ValueError):
+    pass
+
+
+OPENCODE_HEADER = re.compile(
+    rb'^timestamp=\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z level=[A-Z]{3,9} '
+    rb'run=[A-Za-z0-9_-]{1,64} message=', re.MULTILINE)
 CATALOG_FAILURE = re.compile(
     rb'^timestamp=\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z level=ERROR run=[A-Za-z0-9_-]{1,64} '
     rb'message="Failed to fetch models\.dev" cause="Cause\(\[Fail\(HttpClientError: '
@@ -107,7 +116,7 @@ def signals(app, raw, start, end, dates=None):
             except (ValueError, RecursionError):
                 skipped += 1
         elif app == "OpenCode":
-            signal = opencode_signal(line)
+            signal = opencode_signal(line.removesuffix(b"\r"))
             if signal:
                 # All recognizers require the same fixed-width UTC prefix.
                 stamp = line[10:34].decode("ascii")
@@ -130,17 +139,25 @@ def signals(app, raw, start, end, dates=None):
     return counts, skipped
 
 
+def read_at(handle, length, offset):
+    if hasattr(os, "pread"):
+        return os.pread(handle.fileno(), length, offset)
+    # Windows has no pread. Each unbuffered handle belongs to one reader.
+    handle.seek(offset)
+    return handle.read(length)
+
+
 def boundary(handle, offset, secret):
     # Compare only the last committed line boundary. Never retain a log
     # fragment on the reader or write the per-session comparison tag.
     start = max(0, offset - 128)
-    fragment = os.pread(handle.fileno(), offset - start, start)
+    fragment = read_at(handle, offset - start, start)
     if len(fragment) != offset - start:
         raise OSError("log changed during read")
     return hashlib.blake2s(fragment, key=secret, digest_size=16).digest()
 
 
-def read(handle, app, prior, secret, dates=None):
+def read(handle, app, prior, secret, dates=None, *, check_format=False):
     """Return the cursor, counts and explicit coverage exceptions."""
     offset, before = prior or (0, None)
     size = os.fstat(handle.fileno()).st_size
@@ -157,16 +174,18 @@ def read(handle, app, prior, secret, dates=None):
     # Discard a partial first line when entering at the 8 MiB tail. An
     # arbitrary suffix of a transcript must not become a standalone record.
     at = max(offset, size - READ_LIMIT)
-    partial = at > offset and os.pread(handle.fileno(), 1, at - 1) != b"\n"
+    partial = at > offset and read_at(handle, 1, at - 1) != b"\n"
     handle.seek(at)
     data = handle.read(size - at)
     if len(data) != size - at:
         raise OSError("short log read")
     end = data.rfind(b"\n") + 1
     start = data.find(b"\n") + 1 if partial else 0
+    if check_format and end > start and not OPENCODE_HEADER.search(data, start, end):
+        raise UnknownLogFormat
     counts, skipped = signals(app, data, start, end, dates)
     cursor = at + end if end else offset
     tag = boundary(handle, cursor, secret) if cursor else None
-    if end and os.pread(handle.fileno(), min(end, 128), cursor - min(end, 128)) != data[max(0, end-128):end]:
+    if end and read_at(handle, min(end, 128), cursor - min(end, 128)) != data[max(0, end-128):end]:
         raise OSError("log rewritten during read")
     return (cursor, tag), counts, reset, at - offset + start, skipped

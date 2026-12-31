@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Foreground network observer with optional macOS evidence checks. No outbound requests."""
+"""Foreground network observer with optional local evidence checks. No outbound requests."""
 import argparse
 import collections
 import csv
@@ -113,6 +113,37 @@ class Monitor:
         self.losses = collections.Counter()
         self.decisions = collections.Counter()
         self.linux = {}
+        self.portable_readers = None
+        self.log_late = False
+
+    def portable_status(self, message, **fields):
+        readers = self.portable_readers
+        if readers:
+            coverage = fields["coverage"]
+            ready = coverage["collector"]["status"] in ("sampled", "verified")
+            final = "active" in fields
+            if final:
+                readers.close()
+            checks = readers.evidence.health.snapshot(readers.unfinished)
+            coverage["diagnostics"] = diagnostics.capability(checks)
+            if readers.started is not None:
+                fields["diagnostic_reads"] = checks
+                message += " | " + diagnostics.summary(checks)
+            self.send("STATUS", "Monitor", message, **fields)
+            if ready and not final and readers.started is None:
+                readers.start()
+        else:
+            self.send("STATUS", "Monitor", message, **fields)
+
+    def portable_tick(self):
+        readers = self.portable_readers
+        if readers is None or readers.started is None:
+            return
+        late = time.monotonic() - readers.completed.get("logs", readers.started) > 15
+        if late != self.log_late:
+            self.log_late = late
+            self.send("GAP" if late else "RECOVER", "Monitor",
+                      "OpenCode log scan overdue" if late else "OpenCode log scan resumed")
 
     def loss(self, reason, count=1):
         self.losses[reason] += count
@@ -634,7 +665,9 @@ class PixelCache:
 
 class Evidence:
     """Track changes only while running. Historical records never count as live packets."""
-    def __init__(self, home, send, reveal=False, detailed=False, chrome_default=False):
+    def __init__(self, home, send, reveal=False, detailed=False, chrome_default=False, *, opencode_only=False):
+        self.opencode_only = opencode_only
+        self.log_identity = None
         self.reveal = reveal
         self.detailed = detailed
         self.home = home
@@ -650,7 +683,7 @@ class Evidence:
         self.markers = {}
         self.gaps = {}
         self.denied = set()
-        self.health = diagnostics.Health(chrome_default)
+        self.health = diagnostics.Health(chrome_default, opencode_only)
         self.ready = set()
         self.db_id = self.db_identity = None
         self.db_worker = None
@@ -761,7 +794,26 @@ class Evidence:
             return False
         state.progress = None
 
+    def opencode_log(self):
+        source = "OpenCode log"
+        try:
+            handle, identity = localfiles.opencode_log(self.home)
+            with handle:
+                if self.log_identity is not None and self.log_identity != identity:
+                    self.send("GAP", "Monitor", "OpenCode log rotated, earlier writes may be missing")
+                    self.offsets.pop(source, None)
+                historical = (self.log_identity != identity or source in self.gaps)
+                self.log_identity = identity
+                self.read_log(handle, source, "OpenCode", None, historical)
+                self.recover(source)
+        except logsignals.UnknownLogFormat:
+            self.gap("OpenCode log format unrecognized", source)
+        except (OSError, ValueError) as exc:
+            self.gap("OpenCode log unavailable", source, exc)
+
     def logs(self):
+        if self.opencode_only:
+            return self.opencode_log()
         roots = self.home / "Library/Logs"
         jobs = (
             ("Claude", roots / "Claude/main.log", "Umber Finch worker started"),
@@ -795,7 +847,7 @@ class Evidence:
     def read_log(self, handle, path, app, label, historical):
         dates = {}
         cursor, matches, reset, omitted, skipped = logsignals.read(
-            handle, app, self.offsets.get(path), self.log_secret, dates)
+            handle, app, self.offsets.get(path), self.log_secret, dates, check_format=self.opencode_only)
         self.offsets[path] = cursor
         if reset:
             self.send("GAP", "Monitor", f"{app} log {reset}, earlier records may be missing",
@@ -924,7 +976,8 @@ class Evidence:
                           f"Found {name} | delivery unverified", signal="finch-record")
 
     def readers(self):
-        readers = [self.logs, self.statsig, self.worker_markers, self.summit, self.pixels]
+        readers = [self.logs] if self.opencode_only else [
+            self.logs, self.statsig, self.worker_markers, self.summit, self.pixels]
         if self.chrome is not None:
             readers.append(self.chrome_pixels)
         return tuple(self.health.wrap(reader, self.gaps, self.denied) for reader in readers)
@@ -1098,6 +1151,8 @@ def main():
     p.add_argument("--baseline", type=Path, help="compare with Destinations.csv or a prior --save output")
     p.add_argument("--save", type=Path, help="create private JSONL event report (never overwrites)")
     p.add_argument("--fields", action="store_true", help="include known Sift parameter names")
+    p.add_argument("--opencode-log", action="store_true",
+                   help="check only the default OpenCode CLI log alongside network activity or with --scan")
     p.add_argument("--chrome-default", action="store_true",
                    help="also check Chrome Default cache for Claude Sift keys, always redact browser titles")
     p.add_argument("--reveal-titles", action="store_true",
@@ -1117,6 +1172,9 @@ def main():
     p.add_argument("--profile", default="unspecified", help="short network profile name")
     p.add_argument("--context", type=Path, help="offline, expiring peer annotations (JSONL)")
     args = p.parse_args()
+    if args.opencode_log and (args.network_only or args.replay or args.prepare or args.review
+                              or args.chrome_default or args.reveal_titles or args.fields or args.capabilities):
+        p.error("--opencode-log requires a watch or --scan without other evidence options")
     if args.chrome_default and (args.network_only or args.replay or args.prepare
                                 or args.review or args.capabilities):
         p.error("--chrome-default requires a live diagnostic watch or --scan")
@@ -1132,9 +1190,11 @@ def main():
     if sys.platform != "darwin" and not (args.review or args.replay):
         if sys.platform not in ("linux", "win32"):
             p.error("live monitoring unavailable on this platform")
-        if args.scan or args.prepare or args.fields or args.reveal_titles or args.chrome_default:
-            p.error("app diagnostics and native helper preparation require macOS")
-        args.network_only = True
+        if args.prepare or args.fields or args.reveal_titles or args.chrome_default:
+            p.error("desktop diagnostics and native helper preparation require macOS")
+        if args.scan and not args.opencode_log:
+            p.error("this platform supports --scan with --opencode-log only")
+        args.network_only = not args.opencode_log
         if args.backend == "events":
             if sys.platform == "linux":
                 import linuxevents as audit
@@ -1240,9 +1300,11 @@ def main():
         if sequence and source == mode:
             return
         source = mode
-        coverage = (audit.coverage() if audit else
-                    adapter.Snapshot().coverage(sys.platform) if adapter else
+        coverage = (audit.coverage() if audit and not args.scan else
+                    adapter.Snapshot().coverage(sys.platform) if adapter and not args.scan else
                     engine.capabilities(source, diagnostics=not args.network_only))
+        if args.opencode_log:
+            coverage["diagnostics"] = dict(status="untested", reason="OpenCode CLI log only")
         emit("STATUS", "Monitor", f"Source {source}", coverage=coverage)
 
     try:
@@ -1266,17 +1328,25 @@ def main():
             emit("STATUS", "Monitor", f"Replayed {monitor.observations:,} observations")
         else:
             evidence = None if args.network_only else Evidence(
-                Path.home(), emit, args.reveal_titles, args.fields, args.chrome_default)
+                Path.home(), emit, args.reveal_titles, args.fields, args.chrome_default,
+                opencode_only=args.opencode_log)
             if args.scan:
-                emit("STATUS", "Monitor", "Reading historical evidence locally")
+                emit("STATUS", "Monitor", "Reading historical evidence locally" +
+                     (" | OpenCode CLI log only" if args.opencode_log else ""))
                 evidence.poll()
                 checks = evidence.health.snapshot()
                 coverage = engine.capabilities("history")
                 coverage["diagnostics"] = diagnostics.capability(checks)
                 emit("STATUS", "Monitor", "Scan complete. Missing evidence cannot exclude activity. "
                      + diagnostics.summary(checks), coverage=coverage, diagnostic_reads=checks)
-                return finish(0)
+                result = finish(0)
+                if args.opencode_log and checks["OpenCode log"]["state"] != "checked":
+                    return 1
+                return result
+            if evidence and (audit or adapter):
+                monitor.portable_readers = engine.Readers(evidence, emit)
             emit("STATUS", "Monitor", "Starting live collector" +
+                 (" | OpenCode CLI log only" if args.opencode_log else "") +
                  (" | local peers included, downstream identity unknown" if args.include_local else "") +
                  (" | Chrome Default Claude cache enabled" if args.chrome_default else ""))
             try:
@@ -1287,6 +1357,8 @@ def main():
                 else:
                     engine.watch(monitor, evidence, args, live, select_mode)
             finally:
+                if monitor.portable_readers and not monitor.portable_readers.stop.is_set():
+                    monitor.portable_readers.close()
                 monitor.summary()
             return finish(monitor.result())
         monitor.summary()
