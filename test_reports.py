@@ -160,6 +160,40 @@ class ReportTests(unittest.TestCase):
         self.assertEqual(compare("events", "STATUS", "Monitor", {}), ["evidence coverage changed"])
         self.assertFalse(compare("events", "STATUS", "Monitor", {}))
 
+    def test_source_failure_diff_works_without_a_new_peer_and_preserves_pin(self):
+        import diagnostics
+        checks = diagnostics.Health().snapshot()
+        checks["Amp log"].update(state="checked", last_success_s=1.55)
+        status = dict(self.row, event="STATUS", evidence_enabled=True, diagnostic_reads=checks)
+        self.file.write_text(json.dumps(self.row) + "\n" + json.dumps(status) + "\n")
+        with contextlib.redirect_stdout(io.StringIO()):
+            reports.review(self.file, pin=self.pin)
+        original = self.pin.read_bytes()
+        self.assertNotIn(b"last_success_s", original)
+        args = SimpleNamespace(profile="work", workload="test", include_local=False,
+                               context=None, baseline=self.pin)
+        annotate = reports.Comparison(args).annotate
+        self.assertFalse(annotate("events", "STATUS", "Monitor", status))
+        checks["Amp log"]["state"] = "permission denied"
+        message = "Amp log check changed from checked to permission denied"
+        self.assertEqual(annotate("events", "STATUS", "Monitor", status), [message])
+        self.assertFalse(annotate("events", "STATUS", "Monitor", status))
+        self.file.write_text(json.dumps(status) + "\n")
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            reports.review(self.file)
+        self.assertIn(message, output.getvalue())
+        self.assertEqual(self.pin.read_bytes(), original)
+        status["reference_checks"]["Amp log"] = "CANARY"
+        self.file.write_text(json.dumps(status) + "\n")
+        with self.assertRaisesRegex(ValueError, "invalid report diagnostic reference"):
+            reports.review(self.file)
+        args.baseline = self.file
+        self.file.write_text(json.dumps(dict(event="SIGNALS", signals=[], enabled=True,
+                                             diagnostic_states=status["reference_checks"])))
+        with self.assertRaisesRegex(ValueError, "invalid report diagnostic reference"):
+            reports.Comparison(args)
+
     def test_known_sift_signal_can_gain_fields_without_new_peer(self):
         old = dict(categories=["GPU"], names=["fvch"], title_state="generic",
                    unmapped=0, empty=0)

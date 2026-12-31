@@ -81,6 +81,18 @@ def capability(rows):
     return dict(status=status, reason=summary(rows))
 
 
+def validate_states(states):
+    if (not isinstance(states, dict) or set(states) != set(NAMES)
+            or any(state not in STATES for state in states.values())):
+        raise ValueError("invalid report diagnostic reference")
+    return states
+
+
+def changes(reference, states):
+    return [f"{name} check changed from {reference[name]} to {states[name]}"
+            for name in NAMES if reference[name] != states[name]]
+
+
 def describe(rows):
     """Build review lines only from recognized sources, states and bounded ages."""
     if not isinstance(rows, dict) or set(rows) != set(NAMES):

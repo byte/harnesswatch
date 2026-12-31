@@ -225,6 +225,8 @@ class Comparison:
         self.evidence_enabled = not getattr(args, "network_only", False)
         self.reference_evidence = None
         self.reference_sift = None
+        self.reference_checks = None
+        self.last_checks = None
         if args.baseline and args.baseline.suffix.lower() != ".csv":
             for item in read(args.baseline):
                 if item.get("event") == "PIN":
@@ -235,6 +237,10 @@ class Comparison:
                     if self.reference_evidence is not None or type(item.get("enabled")) is not bool:
                         raise ValueError("invalid report signal reference")
                     self.reference_evidence = item["enabled"]
+                    if "diagnostic_states" in item:
+                        if not self.reference_evidence:
+                            raise ValueError("invalid report diagnostic reference")
+                        self.reference_checks = diagnostics.validate_states(item["diagnostic_states"])
                     for entry in item["signals"]:
                         if not isinstance(entry, list) or len(entry) != 2:
                             raise ValueError("invalid report signal")
@@ -252,6 +258,12 @@ class Comparison:
                     and "coverage" not in self.notified):
                 self.notified.add("coverage")
                 return ["evidence coverage changed"]
+            if self.reference_checks and self.evidence_enabled and "diagnostic_reads" in fields:
+                states = {k: v["state"] for k, v in fields["diagnostic_reads"].items()}
+                fields["reference_checks"] = self.reference_checks
+                if states != self.last_checks:
+                    self.last_checks = states
+                    return diagnostics.changes(self.reference_checks, states)
         if kind in ("HISTORY", "LOG", "CACHE", "MARKER") and fields.get("signal"):
             key_signal = valid_signal(app, fields["signal"])
             if key_signal == ("Claude", "sift-cache") and self.reference_sift is not None:
@@ -356,6 +368,7 @@ def review(path, pin=None, share=None):
     omitted = 0
     enabled = set()
     checks = ()
+    check_states = check_changes = None
     for row in read(path, preview=not (pin or share)):
         kind = row["event"]
         if kind not in KINDS:
@@ -371,6 +384,11 @@ def review(path, pin=None, share=None):
         sessions.add(row.get("session"))
         if kind == "STATUS" and "diagnostic_reads" in row:
             checks = tuple(diagnostics.describe(row["diagnostic_reads"]))
+            check_states = {k: v["state"] for k, v in row["diagnostic_reads"].items()}
+            check_changes = None
+            if "reference_checks" in row:
+                prior = diagnostics.validate_states(row["reference_checks"])
+                check_changes = diagnostics.changes(prior, check_states)
         if kind == "STATUS" and "evidence_enabled" in row:
             if type(row["evidence_enabled"]) is not bool:
                 raise ValueError("invalid report evidence setting")
@@ -455,6 +473,8 @@ def review(path, pin=None, share=None):
         print("Last local checks | ages at capture, not signal delivery times")
         for line in checks:
             print(" ", line)
+        for change in check_changes or ():
+            print("  vs reference |", change)
     if summaries:
         print("Local evidence | no peer attribution | counts are records, not requests")
     for (kind, app, summary), number in sorted(summaries.items()):
@@ -484,6 +504,8 @@ def review(path, pin=None, share=None):
             if enabled:
                 reference = dict(schema=1, event="SIGNALS", enabled=True in enabled,
                                  signals=sorted(signals))
+                if check_states and reference["enabled"]:
+                    reference["diagnostic_states"] = check_states
                 if sift and not incomplete_sift:
                     reference["sift_indicators"] = sorted(sift)
                 print(json.dumps(reference), file=f)
