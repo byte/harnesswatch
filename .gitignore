@@ -1,0 +1,14 @@
+# Local traffic observations, baselines and audit reports
+*.jsonl
+*.csv
+*.log
+*.pcap
+*.pcapng
+*-audit.md
+
+# Local development and packaging
+__pycache__/
+*.py[cod]
+.venv/
+.DS_Store
+HarnessWatch.zip

@@ -1,0 +1,174 @@
+import io
+import json
+import os
+from pathlib import Path
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import unittest
+
+import harnesswatch as hw
+
+
+def pixel(host=b"s-cdn.anthropic.com", status=b"200", extra=b""):
+    key = (b"1/0/https://" + host + b"/images/12.gif?bk=SECRET&v=122&ui=PRIVATE"
+           b"&u=https%3A%2F%2Fclaude.ai%2Fnew&cf=CANARY" + extra)
+    meta = b"HTTP/1.1 " + status + b"\0Sift Science, Inc."
+    return (hw.CACHE_MAGIC + bytes(4) + len(key).to_bytes(4, "little") + bytes(8)
+            + key + b"GIF89a\x01\x00\x01\x00" + meta + bytes(32)
+            + bytes.fromhex("d8410d97456ffaf4") + bytes(8)
+            + len(meta).to_bytes(4, "little") + bytes(4))
+
+
+class Tests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.home = Path(tmp.name)
+        self.events = []
+        self.emit = lambda *a, **kw: self.events.append((a, kw))
+        self.evidence = hw.Evidence(self.home, self.emit)
+
+    def test_name_and_bundle_matching(self):
+        examples = {
+            "/Applications/ChatGPT.app/Contents/Frameworks/Codex (Aperitif)": "Codex",
+            "/Users/example/.amp/bin/amp": "Amp",
+            "/Applications/Antigravity.app/Contents/Resources/bin/language_server": "Antigravity",
+            "/Applications/Claude.app/Contents/MacOS/Claude": "Claude",
+            "/usr/local/bin/language_server": None,
+            "/opt/amphetamine": None,
+            "/opt/claude-demo": None,
+        }
+        for path, expected in examples.items():
+            self.assertEqual(hw.classify(path), expected)
+
+    def test_ipv6_and_private_peers(self):
+        self.assertEqual(hw.remote("2606:4700:4700::1111.443"), ("2606:4700:4700::1111", 443))
+        self.assertEqual(hw.remote("[2606:4700:4700::1111]:443")[1], 443)
+        for addr in ["127.0.0.1:443", "[::1]:123", "192.168.1.1:1", "224.0.0.1:443",
+                     "[::ffff:127.0.0.1]:443", "fe80::1%en0.443"]:
+            self.assertIsNone(hw.remote(addr))
+
+    def test_first_counter_and_counter_reset(self):
+        m = hw.Monitor(self.emit, {("Claude", "34.54.194.141", 443)})
+        sample = (",bytes_out,state,bytes_in,\n"
+                  "Claude Helper.22,0,,0,\n"
+                  "tcp4 10.0.0.2:7<->34.54.194.141:443,{},Established,22,\n"
+                  "udp4 10.0.0.2:9<->8.8.8.8:443,2,,22,\n"
+                  "tcp4 127.0.0.1:1<->127.0.0.1:2,50,,20,\n"
+                  "NotClaude.67,0,,0,\n"
+                  "tcp4 10.0.0.2:8<->1.1.1.1:443,90,,10,\n")
+        hw.parse_nettop(io.StringIO("".join(sample.format(i) for i in (9, 9, 11, 1))),
+                        m, lambda: {22: "Claude"})
+        self.assertEqual(m.observations, 8)
+        self.assertEqual(m.initial["Claude"], 12)
+        self.assertEqual(m.traffic["Claude"], 2)
+        self.assertEqual([args[0] for args, _ in self.events], ["KNOWN", "NEW"])
+
+    def test_header_only_is_a_failure(self):
+        with self.assertRaises(ValueError):
+            hw.parse_nettop(io.StringIO(",state,bytes_in,bytes_out,\n"),
+                            hw.Monitor(self.emit), lambda: {})
+
+    def test_pixel_refuses_mentions_and_incomplete_entries(self):
+        self.assertIsNone(hw.sift(io.BytesIO(pixel(b"not-s-cdn.anthropic.com"))))
+        self.assertIsNone(hw.sift(io.BytesIO(b"some web page " + pixel())))
+        self.assertIsNone(hw.sift(io.BytesIO(pixel()[:-10])))
+        self.assertEqual(hw.sift(io.BytesIO(pixel(status=b"403")))[0], "pixel key only")
+
+    def test_history_then_new_pixel_is_redacted(self):
+        folder = self.evidence.claude / "Cache/Cache_Data"
+        folder.mkdir(parents=True)
+        (folder / "first_0").write_bytes(pixel())
+        self.evidence.poll()
+        self.evidence.poll()
+        (folder / "next_0").write_bytes(pixel(extra=b"&rf=HIDDEN"))
+        self.evidence.poll()
+        events = [args for args, kw in self.events if kw.get("evidence") == "sift"]
+        self.assertEqual([e[0] for e in events], ["HISTORY", "CACHE"])
+        self.assertIn("HTTP 200", events[0][2])
+        self.assertIn("referrer", events[1][2])
+        self.assertNotRegex(str(self.events), "SECRET|CANARY|PRIVATE|HIDDEN|https://")
+
+    def test_incremental_logs_and_rotation(self):
+        log = self.home / "Library/Logs/Antigravity/language_server.log"
+        log.parent.mkdir(parents=True)
+        record = "client.go:93] Clearcut responded with HTTP code: 503"
+        log.write_text(record)
+        self.evidence.logs()
+        self.assertNotIn("Clearcut", str(self.events))
+        with log.open("a") as f:
+            f.write(" PRIVATE\n")
+        self.evidence.logs()
+        self.evidence.logs()
+        log.rename(log.with_suffix(".old"))
+        log.write_text(record + "\n")
+        self.evidence.logs()
+        self.assertEqual(str(self.events).count("Clearcut HTTP 503"), 2)
+        self.assertNotIn("PRIVATE", str(self.events))
+
+    def test_adapter_logs_and_transcript_are_distinct(self):
+        db = self.home / ".codex/logs_2.sqlite"
+        db.parent.mkdir()
+        con = sqlite3.connect(db)
+        self.addCleanup(con.close)
+        con.execute("create table logs(id integer primary key,ts,target,level,feedback_log_body)")
+        adapter = "statsig_client::adapters::event_logging::http_event_logging_adapter"
+        response = "received Statsig event logging response status=202 body_size=16 SECRET"
+        post = 'sending Statsig event logging request method=POST scheme="https" host="ab.chatgpt.com" path="/v1/rgstr" PRIVATE'
+        con.executemany("insert into logs(ts,target,level,feedback_log_body) values(1,?,'DEBUG',?)",
+                        [(adapter, post), (adapter, response), ("transcript", response)])
+        con.commit()
+        self.evidence.statsig()
+        self.evidence.statsig()
+        self.assertEqual(len(self.events), 2)
+        self.assertIn("HTTP 202 (accepted) | 1 records", str(self.events))
+        self.assertNotRegex(str(self.events), "SECRET|PRIVATE")
+
+    def test_marker_trace_is_not_delivery(self):
+        folder = self.evidence.claude / "Local Storage/leveldb"
+        folder.mkdir(parents=True)
+        (folder / "old.log").write_bytes(b"cai_glistening_summit.next SECRET")
+        self.evidence.summit()
+        self.evidence.summit()
+        self.assertEqual(len(self.events), 1)
+        self.assertIn("delivery unverified", str(self.events))
+        self.assertNotIn("SECRET", str(self.events))
+        (folder / "old.ldb").write_bytes(b"not a database")
+        self.evidence.summit()
+        self.assertIn("GAP", str(self.events))
+
+    def test_snappy_copy_and_bad_backreference(self):
+        self.assertEqual(hw.snappy(bytes([6, 4, 65, 66, 1, 2])), b"ABABAB")
+        with self.assertRaises(ValueError):
+            hw.snappy(bytes([6, 4, 65, 66, 1, 9]))
+
+    def test_amp_failure_and_umber_finch(self):
+        amp = self.home / ".cache/amp/logs/cli.log"
+        amp.parent.mkdir(parents=True)
+        amp.write_text('{"message":"Failed to send telemetry","detail":"PRIVATE"}\n')
+        claude = self.home / "Library/Logs/Claude/main.log"
+        claude.parent.mkdir(parents=True)
+        claude.write_text("2026-12-31 13:10:30 [info] [umber-finch] worker forked\n")
+        self.evidence.logs()
+        self.assertIn("telemetry send failed", str(self.events))
+        self.assertIn("worker started", str(self.events))
+        self.assertNotIn("PRIVATE", str(self.events))
+
+    def test_cli_baseline_private_no_overwrite(self):
+        src = self.home / "sample"
+        src.write_text(json.dumps(["2026-12-31T14:00:00", "amp.21", "tcp4",
+                                   "9999", "34.54.147.251", "443", 11, 41]) + "\n")
+        dest = self.home / "output.jsonl"
+        cmd = [sys.executable, "-B", hw.__file__, "--replay", str(src), "--save", str(dest)]
+        subprocess.run(cmd, check=True, capture_output=True)
+        self.assertEqual(os.stat(dest).st_mode & 0o777, 0o600)
+        self.assertEqual(hw.baseline(dest), {("Amp", "34.54.147.251", 443)})
+        original = dest.read_bytes()
+        self.assertNotEqual(subprocess.run(cmd, capture_output=True).returncode, 0)
+        self.assertEqual(dest.read_bytes(), original)
+
+
+if __name__ == "__main__":
+    unittest.main()

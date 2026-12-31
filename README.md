@@ -1,0 +1,66 @@
+# HarnessWatch for macOS
+
+HarnessWatch shows public network connections from Claude, Codex and ChatGPT, Amp CLI, and Google Antigravity. It also checks local caches and logs for evidence of telemetry. It runs in the foreground, makes no network requests of its own, and leaves app settings unchanged.
+
+## Quick start
+
+Use macOS with Python 3.9+ and the built-in `nettop` and `ps` tools. Run as the same Mac user as the apps. No third-party Python packages, proxy, certificates or administrator privileges are required.
+
+```sh
+git clone https://github.com/byte/harnesswatch.git
+cd harnesswatch
+./harnesswatch.py
+```
+
+You can also double-click **Watch AI traffic.command** in Finder. Wait for “Watching public sockets” before launching the app you want to observe. The initial local evidence scan can take several seconds. Press **Control-C** to stop and see totals. A sandbox that restricts process visibility can prevent live monitoring.
+
+On the first run, destinations appear as **PEER**. To spot changes, save a sample while your apps are active, then use that file as the baseline for the next run.
+
+```sh
+./harnesswatch.py --seconds 60 --save my-run.jsonl
+./harnesswatch.py --baseline my-run.jsonl
+```
+
+The Finder launcher optionally reads a local `Destinations.csv` with columns `app,remote_ip,port`. Use the app labels `Claude`, `Codex`, `Amp` and `Antigravity`. No personal baseline is included.
+
+## Reading the output
+
+| Label | Meaning |
+|---|---|
+| NEW | First observation of an app, public IP and port combination absent from your baseline. Cloud addresses can rotate. |
+| KNOWN | The combination appears in the baseline. This does not establish safety. |
+| PEER | First sighting in this run without a baseline. |
+| HISTORY | Evidence already on disk when the watcher started. |
+| CACHE | A new or changed Claude cache file matching a Sift pixel key. A matching GIF, HTTP 200 and Sift certificate are stronger evidence than an address alone. |
+| LOG | Newly visible log records. Database writes may appear late. HTTP 202 means accepted for processing. A 503 is an error response. |
+| MARKER | A local trace of a device check. This alone cannot establish delivery. |
+| GAP | A source is unavailable, has limited coverage, or lacks matched sockets. Silence never proves no activity. |
+
+The IP hints are historical DNS matches and may be stale. The script does no active DNS lookups. A new IP does not mean a new recipient. A new request to an old IP can carry different data. The watcher prints each app/IP/port once per run. Local evidence is checked independently, including for known destinations.
+
+## Other ways to run
+
+```sh
+# Check retained evidence once, without monitoring network traffic.
+./harnesswatch.py --scan
+
+# Watch only network counters for about one minute.
+./harnesswatch.py --network-only --seconds 60
+
+# Run the offline test suite.
+python3 -B -m unittest -v test_harnesswatch
+```
+
+Saved event reports contain times, app labels, remote addresses, ports, counters and evidence summaries. They omit raw URLs, query values, account identifiers, prompts, full process arguments and raw log lines. Treat them as private. They are created with owner-only access and cannot overwrite a previous report. The baseline never updates itself.
+
+For offline replay, use `./harnesswatch.py --replay recording.jsonl` with an existing socket recording. Each line must be a JSON array in the form `[timestamp, "process.pid", protocol, local_port, remote_ip, remote_port, bytes_in, bytes_out]`, with an ISO 8601 timestamp and a protocol such as `tcp4`. Files created by `--save` are event summaries for use with `--baseline`.
+
+## Detection coverage
+
+- **Claude Desktop** checks the main Chromium Cache_Data for Sift GIF requests, main.log for Umber Finch worker starts, and the app directory for three Umber Finch records. It looks for Glistening Summit next/last markers in LevelDB table keys and raw write logs. Those can include deleted or historical traces. Tables over 16 MiB are skipped. A loader in a JavaScript bundle is not an activation signal.
+- **Codex** checks the local logs_2.sqlite Statsig adapter for event POSTs, response statuses and network errors. The database is opened read-only without creating SQLite sidecars. Records still in the write-ahead log may be delayed or missed. HTTP status counts describe log records and may include duplicates.
+- **Amp** checks the current CLI log for telemetry send failures. It cannot read live encrypted fingerprint headers. A connection to Amp proves neither fingerprinting nor its absence.
+- **Antigravity** checks the desktop language server log for Clearcut response statuses. It cannot infer the contents or account settings from network traffic.
+- **All four** use numeric nettop samples about once per second, cross-referenced with process IDs and executable paths. Public remote sockets only. App bundle helpers and named CLI executables are included. Generic interpreters, proxies, subprocesses, other browsers, private network services and short connections can escape attribution. A process with the same executable name could be misidentified. Process metadata for unrelated programs is filtered in memory. TCP/UDP counters alone do not prove who initiated a connection.
+- **Totals** separate increases observed after a socket appeared from the initial sent counters. Initial values may predate observation or repeat across replay windows. Do not add these categories to estimate an exact upload. Ports, IPs and byte counts cannot reveal TLS payloads.
+- **Limits** include log rotation, format changes, incomplete cache retention, process churn and polling gaps. Only current logs are monitored, with an 8 MiB per-read cap. The watcher issues terminal messages only. It does not block connections, start at login or run when closed.
