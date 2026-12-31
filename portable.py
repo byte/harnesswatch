@@ -69,7 +69,8 @@ def collect(platform):
 
 
 def boundary(platform):
-    return (description(platform) + " | experimental 1s sampling, short flows may be missed"
+    udp = " | UDP destinations unavailable" if platform == "win32" else " | no per-datagram peers"
+    return (description(platform) + udp + " | experimental 1s sampling, short flows may be missed"
             " | current user only | no bytes, direction, payloads or app diagnostics"
             " | proxies, VPNs, resolvers and guest boundaries can hide ownership"
             " | no WSL, VM, container or remote attribution")

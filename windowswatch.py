@@ -1,0 +1,170 @@
+"""Windows owner-PID TCP tables. Bind native functions only on Windows."""
+import ctypes as c
+import ipaddress
+import struct
+
+from portable import NAMES, Snapshot, public
+
+
+DWORD = c.c_uint32
+PTR = c.c_void_p
+
+
+def function(lib, name, result, *arguments):
+    call = getattr(lib, name)
+    call.argtypes = arguments
+    call.restype = result
+    return call
+
+
+def check(success):
+    if not success:
+        raise c.WinError(c.get_last_error())
+
+
+class Api:
+    def __init__(self):
+        self.kernel = c.WinDLL("kernel32", use_last_error=True)
+        self.security = c.WinDLL("advapi32", use_last_error=True)
+        self.close = function(self.kernel, "CloseHandle", c.c_int, PTR)
+        self.free = function(self.kernel, "LocalFree", PTR, PTR)
+        self.sid = self.user(PTR(-1))  # GetCurrentProcess pseudo-handle
+
+    def user(self, process):
+        token = PTR()
+        check(function(self.security, "OpenProcessToken", c.c_int, PTR, DWORD, PTR)(
+            process, 8, c.byref(token)))  # TOKEN_QUERY
+        try:
+            info = c.create_string_buffer(1024)
+            length = DWORD()
+            check(function(self.security, "GetTokenInformation", c.c_int, PTR, DWORD, PTR, DWORD, PTR)(
+                token, 1, info, len(info), c.byref(length)))  # TokenUser
+            sid = PTR.from_buffer(info)
+            string = c.c_wchar_p()
+            check(function(self.security, "ConvertSidToStringSidW", c.c_int, PTR, PTR)(
+                sid, c.byref(string)))
+            try:
+                return string.value
+            finally:
+                self.free(string)
+        finally:
+            self.close(token)
+
+
+class Tables(Api):
+    def __init__(self):
+        super().__init__()
+        self.tcp = function(c.WinDLL("iphlpapi", use_last_error=True), "GetExtendedTcpTable",
+                            DWORD, PTR, PTR, c.c_int, DWORD, DWORD, DWORD)
+        self.open = function(self.kernel, "OpenProcess", PTR, DWORD, c.c_int, DWORD)
+        self.times = function(self.kernel, "GetProcessTimes", c.c_int, PTR, PTR, PTR, PTR, PTR)
+        self.image = function(self.kernel, "QueryFullProcessImageNameW", c.c_int, PTR, DWORD, PTR, PTR)
+        self.clock = function(self.kernel, "GetSystemTimePreciseAsFileTime", None, PTR)
+        self.wait = function(self.kernel, "WaitForSingleObject", DWORD, PTR, DWORD)
+
+    def timestamp(self):
+        value = c.c_uint64()
+        self.clock(c.byref(value))
+        return value.value
+
+    def read(self, v6):
+        size = DWORD()
+        data = None
+        for _ in range(4):
+            # TCP_TABLE_OWNER_PID_CONNECTIONS excludes listeners.
+            error = self.tcp(data, c.byref(size), False, 23 if v6 else 2, 4, 0)
+            if error == 0 and data is not None:
+                return data.raw
+            if error != 122 or not 4 <= size.value <= 16 * 1024 * 1024:
+                raise c.WinError(error)
+            data = c.create_string_buffer(size.value)
+        raise OSError("unstable TCP table")
+
+    def owner(self, pid, before):
+        # PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE
+        process = self.open(0x101000, False, pid)
+        check(process)
+        try:
+            if self.user(process) != self.sid:
+                return None
+            created, exited, kernel, user = (c.c_uint64() for _ in range(4))
+            check(self.times(process, c.byref(created), c.byref(exited),
+                             c.byref(kernel), c.byref(user)))
+            if not 0 < created.value < before or exited.value:
+                raise ProcessLookupError
+            image = c.create_unicode_buffer(32768)
+            size = DWORD(len(image))
+            check(self.image(process, 0, image, c.byref(size)))
+            if self.wait(process, 0) != 258:  # WAIT_TIMEOUT means still running
+                raise ProcessLookupError
+            shared = image.value.lower().endswith("\\chatgpt.exe")
+            return identify(image.value), created.value, shared
+        finally:
+            self.close(process)
+
+
+def identify(path):
+    name = path.rsplit("\\", 1)[-1].lower()
+    if not name.endswith(".exe"):
+        return None
+    return NAMES.get(name[:-4]) or {"chatgpt.exe": "Codex"}.get(name)
+
+
+def rows(data, v6):
+    # MIB_TCP[6]ROW_OWNER_PID uses DWORD alignment. Port values occupy
+    # the first two bytes of a DWORD in network order.
+    stride = 56 if v6 else 24
+    if len(data) < 4:
+        raise ValueError
+    count, = struct.unpack_from("<I", data)
+    if count > (len(data) - 4) // stride:
+        raise ValueError
+    for start in range(4, 4 + count * stride, stride):
+        row = data[start:start + stride]
+        if v6:
+            local, remote = row[:16], row[24:40]
+            port, target = 20, 44
+            state, pid = struct.unpack_from("<II", row, 48)
+        else:
+            local, remote = row[4:8], row[12:16]
+            port, target = 8, 16
+            state, = struct.unpack_from("<I", row)
+            pid, = struct.unpack_from("<I", row, 20)
+        if not pid or state in (1, 2, 11, 12):  # closed, listen, time-wait, delete
+            continue
+        peer = public(remote, int.from_bytes(row[target:target+2], "big"))
+        if peer:
+            yield pid, (str(ipaddress.ip_address(local)), int.from_bytes(row[port:port+2], "big")), peer
+
+
+def snapshot(api=None):
+    api = api or Tables()
+    result = Snapshot()
+    for proto in ("tcp4", "tcp6"):
+        v6 = proto == "tcp6"
+        try:
+            before = api.timestamp()
+            data = api.read(v6)
+            owners = {}
+            for pid, local, peer in rows(data, v6):
+                if pid not in owners:
+                    try:
+                        owners[pid] = api.owner(pid, before)
+                    except PermissionError:
+                        result.denied += 1
+                        owners[pid] = None
+                    except OSError:
+                        result.unresolved += 1
+                        owners[pid] = None
+                match = owners[pid]
+                if match and match[0]:
+                    app, created, shared = match
+                    component = "shared ChatGPT host" if shared else "Windows executable candidate"
+                    result.rows.add((app, (pid, created), proto, local, peer, component))
+            status = "sampled"
+        except PermissionError:
+            status = "permission denied"
+        except (OSError, ValueError):
+            status = "unavailable"
+        result.protocols[proto] = status
+    return result

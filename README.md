@@ -2,7 +2,7 @@
 
 HarnessWatch shows public network connections from Claude, Codex and ChatGPT, Amp CLI, and Google Antigravity. It also checks local caches and logs for evidence of telemetry. It runs in the foreground, makes no network requests of its own, and leaves app settings unchanged.
 
-## Experimental Linux sampler
+## Experimental Linux and Windows samplers
 
 Use Python 3.9+ as the same user as the harness. These development commands need no native helper.
 
@@ -12,9 +12,19 @@ python3 harnesswatch.py --seconds 30 --save session.jsonl
 python3 harnesswatch.py --review session.jsonl
 ```
 
+On Windows, use Python 3.9+ from a regular user session. Start with console output. File operations require a fixed local NTFS drive. The Windows implementation requests protected current-user access at creation, exclusive new names and refusal of reparse points. Native ACL and junction testing is still pending. Avoid sensitive reports until qualified.
+
+```powershell
+py -3 harnesswatch.py --capabilities
+py -3 harnesswatch.py --seconds 30
+py -3 harnesswatch.py --review session.jsonl
+```
+
+Windows samples public IPv4 and IPv6 TCP peers. The adapter compares the process token user with the observer, rejects processes starting after table collection began and checks liveness after reading the executable path. A shared ChatGPT process remains a shared host. UDP remote addresses are unavailable with this adapter.
+
 Linux samples public TCP and connected UDP peers in the current network namespace. It matches socket inodes against the current user's file descriptors and rechecks process lifetime, executable, credentials and namespace. An executable name is a candidate, even if its owner is established. Generic interpreters and wrappers may be invisible. App identity, vendor sessions and native operation remain unqualified.
 
-The experimental sampler polls once per second. Short sockets, permission restrictions, process races and shared descriptors can leave gaps. It cannot establish direction, per-datagram recipients, byte totals or request fields. It never scans app files. Live events, local address inclusion and diagnostic options are refused. A proxy, VPN, resolver or VM can hide the final destination. Guest, container, WSL and remote workspace ownership are unsupported. Keep reports from different environments separate and avoid counting forwarded traffic twice.
+Each experimental sampler polls once per second. Short sockets, permission restrictions, process races and shared descriptors can leave gaps. It cannot establish direction, per-datagram recipients, byte totals or request fields. It never scans app files. Live events, local address inclusion and diagnostic options are refused. A proxy, VPN, resolver or VM can hide the final destination. Guest, container, WSL and remote workspace ownership are unsupported. Keep reports from different environments separate and avoid counting forwarded traffic twice.
 
 ## macOS quick start
 
@@ -67,7 +77,7 @@ A write failure, full queue or oversized row retires the report with a warning. 
 
 Private review separates first socket readings from later measured growth in both directions. TCP readings are grouped by peer. UDP readings are grouped by app, address family and whether an address was available. A reported UDP socket address may be cached even when subsequent datagrams went elsewhere. A first reading can include earlier activity and repeat after a gap. An unknown value means there was no usable reading for that field. A measured zero is shown as zero. Continued UDP sockets skip duplicate initial counters and changes spanning peers appear separately by app. Older sampled and replay reports can contain only the first peer sighting. The breakdown stays out of pins and counts exports.
 
-Review lists first and last observation times, address, port, transport, sightings, known parent families, identity evidence, app version and destination context. Use short non-sensitive labels for profile and workload. A pinned reference is created read-only (0400) from a single live report. It includes known image and version, collector, profile, workload and scope. Create a new name for each revision. Select an older reference to roll back. Pinning never creates a rule or changes trust. The owner can still remove or change a local file.
+Review lists first and last observation times, address, port, transport, sightings, known parent families, identity evidence, app version and destination context. Use short non-sensitive labels for profile and workload. A pinned reference is created read-only (0400 on POSIX) from a single live report. It includes known image and version, collector, profile, workload and scope. Create a new name for each revision. Select an older reference to roll back. Pinning never creates a rule or changes trust. The owner can still remove or change a local file.
 
 Report, annotation, replay and baseline inputs must be regular files. Use the original location if a shortcut or symlink is refused. Directory traversal uses open directory handles and the reader verifies that the file it opened matches the one it checked. CSV baselines also accept an optional UTF-8 byte-order mark.
 

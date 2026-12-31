@@ -1,0 +1,83 @@
+"""Offline Windows ABI and policy cases plus a native-only filesystem check."""
+from pathlib import Path
+import os
+import struct
+import tempfile
+import unittest
+
+import windowsfiles
+import windowswatch as win
+
+
+class WindowsTests(unittest.TestCase):
+    v4 = struct.pack("<II4s4s4s4sI", 1, 5, b"\x7f\0\0\1", b"\x40\0\0\0",
+                     b"\x01"*4, b"\x01\xbb\0\0", 33)
+    v6 = struct.pack("<I16sI4s16sI4sII", 1, bytes(15)+b"\1", 0, b"\x40\0\0\0",
+                     bytes.fromhex("26064700470000000000000000001111"), 0, b"\x01\xbb\0\0", 5, 33)
+
+    def test_network_byte_order_and_lengths(self):
+        self.assertEqual(list(win.rows(self.v4, False)),
+                         [(33, ("127.0.0.1", 16384), ("1.1.1.1", 443))])
+        self.assertEqual(list(win.rows(self.v6, True)),
+                         [(33, ("::1", 16384), ("2606:4700:4700::1111", 443))])
+        for data, v6 in ((self.v4, False), (self.v6, True)):
+            for length in range(len(data)):
+                with self.assertRaises(ValueError):
+                    list(win.rows(data[:length], v6))
+
+    def test_portable_coverage_and_refusal(self):
+        class Tables:
+            def timestamp(inner):
+                return 123
+
+            def read(inner, v6):
+                return self.v6 if v6 else self.v4
+
+            def owner(inner, pid, before):
+                self.assertEqual((pid, before), (33, 123))
+                if isinstance(inner.answer, Exception):
+                    raise inner.answer
+                return inner.answer
+
+        api = Tables()
+        for answer in (None, PermissionError(), ProcessLookupError(), (None, 1, False)):
+            api.answer = answer
+            sample = win.snapshot(api)
+            self.assertFalse(sample.rows)
+            self.assertEqual(sample.denied, 2 if isinstance(answer, PermissionError) else 0)
+            self.assertEqual(sample.unresolved, 2 if isinstance(answer, ProcessLookupError) else 0)
+        api.answer = ("Codex", 22, True)
+        sample = win.snapshot(api)
+        self.assertEqual(len(sample.rows), 2)
+        self.assertEqual({r[-1] for r in sample.rows}, {"shared ChatGPT host"})
+        caps = sample.coverage("win32")
+        for feature in ("udp4", "udp6", "bytes", "direction", "deny", "inspection"):
+            self.assertEqual(caps[feature]["status"], "unavailable")
+
+    def test_exact_process_names(self):
+        for value in ("AmpTool.exe", "ClaudeNotes.exe", "language_server.exe", "node.exe"):
+            self.assertIsNone(win.identify(value))
+        self.assertEqual(win.identify(r"C:\apps\CODEX.EXE"), "Codex")
+
+    def test_only_local_paths(self):
+        for path in (r"\\server\share\file", r"\\?\C:\file", r"\\.\pipe\test",
+                     r"C:\x\..\escape", r"C:file", r"C:\dir\file:stream", "bad."):
+            with self.assertRaises(ValueError):
+                windowsfiles.parts(path, r"C:\data")
+        self.assertEqual(windowsfiles.parts("report", r"C:\data"), ("C:\\", r"data\report"))
+
+    @unittest.skipUnless(os.name == "nt", "requires Windows and local NTFS")
+    def test_windows_native_reports(self):
+        import reports
+        with tempfile.TemporaryDirectory() as d:
+            for frozen in (False, True):
+                path = Path(d) / str(frozen)
+                with reports.private_file(path, frozen=frozen) as stream:
+                    stream.write("data")
+                with self.assertRaises(FileExistsError):
+                    reports.private_file(path)
+                with reports.regular_input(path) as stream:
+                    self.assertEqual(stream.read(), b"data")
+                if frozen:
+                    with self.assertRaises(PermissionError):
+                        path.open("ab")

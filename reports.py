@@ -78,6 +78,9 @@ def parent_handle(path):
 
 def regular_input(path, binary=True):
     """Read the verified inode, never a replacement link, device or FIFO."""
+    if sys.platform == "win32":
+        from windowsfiles import open_file
+        return open_file(path, binary=binary)
     with parent_handle(path) as (directory, name):
         expected = os.stat(name, dir_fd=directory, follow_symlinks=False)
         if not stat.S_ISREG(expected.st_mode):
@@ -97,6 +100,9 @@ def regular_input(path, binary=True):
 
 
 def private_file(path, frozen=False, binary=False):
+    if sys.platform == "win32":
+        from windowsfiles import open_file
+        return open_file(path, write=True, frozen=frozen, binary=binary)
     with parent_handle(path) as (directory, name):
         fd = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
                      0o400 if frozen else 0o600, dir_fd=directory)

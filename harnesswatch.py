@@ -1043,7 +1043,7 @@ def main():
         p.error("--include-local requires live events")
     adapter = None
     if sys.platform != "darwin" and not (args.review or args.replay):
-        if sys.platform != "linux":
+        if sys.platform not in ("linux", "win32"):
             p.error("live monitoring unavailable on this platform")
         if args.scan or args.prepare or args.fields or args.reveal_titles or args.chrome_default:
             p.error("app diagnostics and native helper preparation require macOS")
