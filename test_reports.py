@@ -424,6 +424,44 @@ class ReportTests(unittest.TestCase):
             diff = compare.annotate("events", "FIRST", "Claude", fields)
             self.assertEqual("image changed" in diff, expected)
 
+    def test_cli_reads_one_baseline_snapshot_and_matches_legacy_rows(self):
+        recording = self.dir / "replay"
+        recording.write_text(json.dumps(["2026-01-02T00:00:00Z", "Claude.1", "tcp4", 42,
+                                         "1.1.1.1", 443, 0, 1]) + "\n")
+        for event in ("PIN", "FIRST"):
+            self.file.write_text(json.dumps(dict(self.row, event=event)) + "\n")
+            args = ["hw", "--replay", str(recording), "--baseline", str(self.file)]
+            with contextlib.redirect_stdout(io.StringIO()) as output, patch("sys.argv", args), \
+                    patch("reports.read", wraps=reports.read) as read:
+                self.assertEqual(hw.main(), 0)
+            read.assert_called_once_with(self.file)
+            self.assertIn("KNOWN", output.getvalue())
+
+    def test_index_preserves_variants_and_never_reparses_unrelated_peers(self):
+        first = dict(self.row, event="PIN", component="bundle", version="4", image="one")
+        second = dict(first, version="5", image="two")
+        rows = [first, second, dict(first, port=8443, app="Amp"),
+                dict(first, ip="2.2.2.2", port=8080)]
+        self.pin.write_text("".join(json.dumps(r) + "\n" for r in rows))
+        args = SimpleNamespace(profile="work", workload="test", include_local=False,
+                               context=None, baseline=self.pin)
+        comparison = reports.Comparison(args)
+        peer = reports.key(first)
+        index = comparison.pinned
+        values = reports.attributes(first)
+        with patch("reports.key", side_effect=AssertionError("unexpected full scan")):
+            self.assertFalse(index.compare(peer, values))
+            crossed = reports.attributes(dict(first, version="5"))
+            self.assertEqual(index.compare(peer, crossed), ["new combination of known attributes"])
+            self.assertEqual(index.compare(("Claude", "3.3.3.3", 8443, "tcp4"), values),
+                             ["new address", "new port"])
+            self.assertEqual(index.compare(("Claude", "3.3.3.3", 8080, "tcp4"), values),
+                             ["new address"])
+            self.assertEqual(index.compare(("Claude", "1.1.1.1", 8080, "tcp4"), values),
+                             ["new port"])
+            self.assertEqual(index.compare(("Codex", "1.1.1.1", 443, "tcp4"), values),
+                             ["first app"])
+
     def test_context_diffs(self):
         prior = dict(self.row, host="old.example", operator="old", purpose="telemetry",
                      component="bundle", version="4")

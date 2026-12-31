@@ -229,32 +229,56 @@ def current(annotation, now):
     return {}
 
 
-def changes(pinned, peer, current_row):
-    matches = [r for r in pinned if r["app"] == peer[0]]
-    same = [r for r in matches if key(r) == peer]
-    if not same:
-        if not matches:
-            return ["first app"]
+def attributes(row):
+    return tuple(row.get(field) for field in ATTRIBUTES)
+
+
+class PinIndex:
+    """Index only the dimensions used for comparison, never report prose."""
+    def __init__(self):
+        self.addresses = set()
+        self.ports = {}
+        self.endpoints = set()
+        self.variants = {}
+
+    def add(self, row):
+        peer = key(row)
+        app, address, port, _ = peer
+        values = attributes(row)
+        for value in values:
+            if value is not None:
+                label(value)
+        self.addresses.add((app, address))
+        self.ports.setdefault(app, set()).add(port)
+        self.endpoints.add(peer[:3])
+        self.variants.setdefault(peer, set()).add(values)
+        return peer
+
+    def compare(self, peer, values):
+        app, address, port, _ = peer
+        same = self.variants.get(peer)
+        if same is None:
+            if app not in self.ports:
+                return ["first app"]
+            if (app, address) not in self.addresses:
+                return ["new address"] + ([] if port in self.ports[app] else ["new port"])
+            return ["new transport" if peer[:3] in self.endpoints else "new port"]
+        if values in same:
+            return []
+        # Compare only variants at this peer. Do not assemble an apparently
+        # familiar executable/version combination from different sightings.
         result = []
-        if not any(r["ip"] == peer[1] for r in matches):
-            result.append("new address")
-        if not any(r["port"] == peer[2] and r["ip"] == peer[1] for r in matches):
-            if "new address" not in result or not any(r["port"] == peer[2] for r in matches):
-                result.append("new port")
-        if not result:
-            result.append("new transport")
-        return result
-    result = []
-    for k in ATTRIBUTES:
-        before = {item.get(k) for item in same}
-        if current_row.get(k) not in before:
-            result.append(k + (" unavailable" if current_row.get(k) is None else " changed"))
-    # Values from unrelated reference rows cannot establish that a particular
-    # combination (for example this image at this version) has been seen.
-    if not result and not any(all(r.get(k) == current_row.get(k) for k in ATTRIBUTES)
-                              for r in same):
-        result.append("new combination of known attributes")
-    return result
+        for i, (field, value) in enumerate(zip(ATTRIBUTES, values)):
+            if all(previous[i] != value for previous in same):
+                result.append(field + (" unavailable" if value is None else " changed"))
+        return result or ["new combination of known attributes"]
+
+
+def changes(pinned, peer, current_row):
+    index = PinIndex()
+    for row in pinned:
+        index.add(row)
+    return index.compare(peer, attributes(current_row))
 
 
 class Comparison:
@@ -263,7 +287,8 @@ class Comparison:
         self.workload = label(args.workload)
         self.scope = "local-and-public" if args.include_local else "public"
         self.entries = read_context(args.context)
-        self.pinned = []
+        self.pinned = PinIndex()
+        self.peers = set()
         self.notified = set()
         self.signals = set()
         self.evidence_enabled = not getattr(args, "network_only", False)
@@ -274,9 +299,8 @@ class Comparison:
         if args.baseline and args.baseline.suffix.lower() != ".csv":
             for item in read(args.baseline):
                 if item.get("event") == "PIN":
-                    key(item)
                     item["image"] = image_id(item.get("image"))
-                    self.pinned.append(item)
+                    self.peers.add(self.pinned.add(item)[:3])
                 elif item.get("event") == "SIGNALS":
                     if self.reference_evidence is not None or type(item.get("enabled")) is not bool:
                         raise ValueError("invalid report signal reference")
@@ -294,6 +318,10 @@ class Comparison:
                             if not self.reference_evidence or ("Claude", signal) not in self.signals:
                                 raise ValueError("invalid report Sift reference")
                             self.reference_sift[signal] = sift_fields.validated_indicators(item[field])
+                elif "ip" in item:
+                    # Legacy event journals retain the app/address/port
+                    # comparison, without promoting them to reference pins.
+                    self.peers.add((item["app"], item["ip"], int(item["port"])))
 
     def annotate(self, source, kind, app, fields):
         fields.update(profile=self.profile, workload=self.workload, scope=self.scope)
@@ -341,18 +369,19 @@ class Comparison:
                                      method=context.get("method", "numeric socket only"),
                                      confidence=context.get("confidence", "unknown"),
                                      expires=context.get("expires"), observed=now.isoformat())
-        if not self.pinned or (source == "events" and kind != "FIRST"):
+        if not self.pinned.variants or (source == "events" and kind != "FIRST"):
             return []
         identity = fields.get("subject", {})
         row = dict(context, profile=self.profile, workload=self.workload, scope=self.scope,
                    source=source, component=identity.get("component", fields.get("component")),
                    image=image_id(identity.get("image")), version=identity.get("version"))
-        result = changes(self.pinned, peer, row)
-        token = (peer, tuple(row.get(k) for k in ATTRIBUTES))
-        if result and token not in self.notified:
+        token = peer, attributes(row)
+        if token in self.notified:
+            return []
+        result = self.pinned.compare(*token)
+        if result:
             self.notified.add(token)
-            return result
-        return []
+        return result
 
 
 class EvidenceTimes:

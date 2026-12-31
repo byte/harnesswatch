@@ -1113,7 +1113,11 @@ def main():
             reports.review(args.review, args.pin, args.share)
             return 0
         comparison = reports.Comparison(args)
-        ref = baseline(args.baseline) if args.baseline else None
+        ref = None
+        if args.baseline:
+            ref = baseline(args.baseline) if args.baseline.suffix.lower() == ".csv" else comparison.peers
+            if not ref:
+                raise ValueError("empty baseline")
         if args.save:
             out = reports.Journal(args.save)
         monitor = Monitor(emit, ref)

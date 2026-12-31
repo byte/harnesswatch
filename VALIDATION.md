@@ -371,6 +371,12 @@ Regressions cover reversed cache batches, unrelated files, older reports with on
 
 `python3 -Bu verify_privacy.py` passed six denied outbound controls, 68 real first sightings in the IP-restricted CLI, private pinning, counts export, overwrite refusal and malformed replay. Its separate audited diagnostic scan found eight historical groups with no notices. Regression cases cover simultaneous flows, reversed order and time zones, unknown and zero readings, UDP re-use, interrupted intervals, invalid counters and contradictory peer identity.
 
+## Baseline size and live comparison
+
+A controlled 10,000-row JSONL reference used one app, distinct numeric destinations and one version per peer. Over 40 repeated exact matches, process CPU time for `Comparison.annotate` fell from 107,738/119,948 µs to 84.5/322 µs at p50/p95. Parsing and preparing the reference increased from 418 to 1,381 ms. This is a synthetic lookup benchmark. The structural regression checks that comparison does not reparse other peers, and a CLI check verifies a single JSONL read with both legacy and pinned reports.
+
+With a disposable 10,000-row reference and `--include-local --network-only --verbose --save`, a real loopback receiver confirmed 1,000 TCP connections at 100/s. All 1,000 FIRST, ATTEMPT, CONNECTED and END events matched with no extras. All 1,000 private FIRST records indicated a new address and port. At peak one-minute load 28.70, attempt to stdout p50/p95/p99 was 25.446/591.187/650.515 ms. Callback to pipe was 0.442/1.978/9.731 ms and pipe to CLI was 16.347/564.654/578.248 ms. One output delay recovered. The run failed p95. This combined workload cannot isolate file write time.
+
 ## Watchdog and queued events
 
 A sustained retry started on f6ab529 with app diagnostics enabled, overlapping a separate optional cache scan during part of the run. The CLI exited 1 with a heartbeat timeout after 40,034 confirmed loopback connections. It showed 37,986 FIRST and END events, 37,952 attempts and 37,946 connected states. There were 2,048 unmatched connections, no extras, two system delivery warnings and three heartbeat delays. The driver achieved 92.82/s with peak one-minute load 272.88. This run failed both coverage and timing.
