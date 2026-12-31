@@ -40,6 +40,7 @@ STATSIG = {
 SIFT_KEYS = {"sift-cache": "sift_indicators", "sift-chrome": "chrome_sift_indicators"}
 OPENCODE = {
     "catalog-fetch-failed": "Model catalog GET models.dev/api.json failed",
+    "upgrade-reported": "Installer reported upgrade success | running version and download source unknown",
     "runtime-opencode-prefix": ("Selected provider ID starting with opencode | possible project, "
                                 "session, request and client headers | send unverified"),
     "runtime-other-provider": ("Selected other model provider | possible session and parent "

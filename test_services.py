@@ -55,7 +55,7 @@ class ServiceTests(unittest.TestCase):
         self.write(ENTRY)
         index = services.load(self.path, TODAY)
         for signal, purpose in (("share-sync", "sync"), ("catalog-fetch-failed", "updates"),
-                                ("runtime-other-provider", "inference")):
+                                ("runtime-other-provider", "inference"), ("upgrade-reported", "updates")):
             notes = services.describe(index, "OpenCode", signal=signal, today=TODAY)
             self.assertIn(purpose, notes[0])
             self.assertEqual(len(notes), 2 if signal == "catalog-fetch-failed" else 1)

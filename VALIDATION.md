@@ -1,5 +1,13 @@
 # Platform validation
 
+## OpenCode installer records
+
+The installed 1.18.30 CLI logs `upgraded` after a zero installer exit and before invoking a version check. Its automatic update path can check the latest version without emitting this record. The unquoted message was invisible to the earlier quoted-message prefilter. The new signal has an updates purpose with no inferred endpoint. It cannot establish a running version, network delivery or tracing state.
+
+On Intel macOS 14.7.8 an Aqua watch with `--dashboard --opencode-log --backend events --save` searched Evidence for “upgrade”. One history group contained all 14 matching records independently counted in the current 8 MiB tail. The inspector showed the date range, purpose and source uncertainty. Private review reproduced the result. No installer output fields were present. The temporary report was discarded. This short watch recorded 51 network first sightings, none for OpenCode. No vendor process was launched. The skipped log prefix, other installations and live vendor upgrades remain unqualified.
+
+`python3 -B -W error::ResourceWarning -m unittest -q test_opencode test_logsignals test_services test_reports test_dashboard test_pin_review` passed 112 tests. Coverage includes split records, unquoted messages, hidden installer data, embedded mentions, invalid times, lookalike fields and no catalog host attribution.
+
 ## Counts-only export preview
 
 On Intel macOS 14.7.8, `uv run --offline --python 3.13 python -Bu verify_baselines.py --selective --desktop` opened the Aqua review window at 740 × 540. Three live network-only watches used a disposable Amp-named client and a TCP loopback receiver. With a row selected and a filter active, the preview matched an independent tally of every event in the second watch. The 0600 file matched the preview plus a newline. Cancellation skipped the file picker, a collision preserved the pin, and a failed write kept the selection and hid the path. The verifier drove real controls and workers with scripted dialog answers and file choices. Native dialog rendering and other operating systems remain unverified.

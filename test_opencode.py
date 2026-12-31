@@ -44,6 +44,34 @@ class LogTests(unittest.TestCase):
         self.assertEqual(set(checks), {"OpenCode log"})
         return checks["OpenCode log"]["state"]
 
+    def test_unquoted_upgrade_is_a_local_installer_result(self):
+        prefix = LINE.split(b"message=")[0]
+        record = prefix + b'message=upgraded method=curl target=99.98.97 stdout="CANARY" stderr=""\r\n'
+        self.log.write_bytes(record + record[:-1])
+        self.reader.poll()
+        with self.log.open("ab") as f:
+            f.write(b"\n")
+        self.reader.poll()
+        self.reader.poll()
+        rows = [row for row in self.seen if row[1] == "OpenCode"]
+        self.assertEqual([(kind, fields["signal"], fields["entries"]) for kind, _, _, fields in rows],
+                         [("HISTORY", "upgrade-reported", 1), ("LOG", "upgrade-reported", 1)])
+        for _, _, text, fields in rows:
+            self.assertIn("download source unknown", text)
+            self.assertEqual(fields["earliest_record"], "2026-01-01T00:00:00.123Z")
+        for private in ("CANARY", "99.98.97", "curl", "abcdef12"):
+            self.assertNotIn(private, str(self.seen))
+
+    def test_upgrade_lookalikes_do_not_trigger(self):
+        record = LINE.split(b"message=")[0] + b'message=upgraded method=brew target=1.2.3 stdout="" stderr=""\n'
+        lines = [record.replace(a, b) for a, b in (
+            (b"INFO", b"WARN"), (b"abcdef12", b"x"), (b"brew", b"unknown"),
+            (b"upgraded", b"upgraded-other"), (b"1.2.3", b"1.2.3-suffix"),
+            (b"stdout=", b"output="), (b"message=", b"message=other message="))]
+        lines += [b"transcript " + record, record.replace(b"2026-01-", b"2026-99-")]
+        data = b"".join(lines)
+        self.assertEqual(logsignals.signals("OpenCode", data, 0, len(data)), ({}, 1))
+
     def test_reopen_partial_rotation_and_recovery(self):
         self.reader.poll()
         self.assertEqual(self.state(), "checked")

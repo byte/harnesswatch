@@ -13,7 +13,7 @@ MARKERS = {
     "Claude": b"[umber-finch] worker forked",
     "Antigravity": b"Clearcut responded with HTTP code:",
     "Amp": b"Failed to send telemetry",
-    "OpenCode": b' message="',
+    "OpenCode": b" message=",
 }
 
 
@@ -28,6 +28,12 @@ CATALOG_FAILURE = re.compile(
     rb'^timestamp=\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z level=ERROR run=[A-Za-z0-9_-]{1,64} '
     rb'message="Failed to fetch models\.dev" cause="Cause\(\[Fail\(HttpClientError: '
     rb'Transport error \(GET https://models\.dev/api\.json\)')
+# Installation.upgrade in 1.18.30 logs a single unquoted word after a
+# successful installer exit. Do not parse stdout or infer a download host.
+UPGRADED = re.compile(
+    rb'^timestamp=\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z level=INFO run=[a-f0-9]{8} '
+    rb'message=upgraded method=(?:curl|npm|pnpm|bun|brew|choco|scoop) '
+    rb'target=[0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6} stdout=')
 # The runtime selection log precedes the request. Match the structured
 # prefix only. Never retain provider, model, session or project values.
 RUNTIME = re.compile(
@@ -50,6 +56,8 @@ SHARE_HTTP = re.compile(rb" shareID=[A-Za-z0-9_-]{1,128} status=[45]\d\d(?= |$)"
 
 
 def opencode_signal(line):
+    if UPGRADED.match(line):
+        return "upgrade-reported"
     if CATALOG_FAILURE.match(line):
         return "catalog-fetch-failed"
     runtime = RUNTIME.match(line)
@@ -103,6 +111,8 @@ def signals(app, raw, start, end, dates=None):
         if finish == -1:
             break
         start = finish + 1
+        if app == "OpenCode" and not raw.startswith((b' message="', b" message=upgraded "), hit):
+            continue
         if finish - begin > RECORD_LIMIT:
             skipped += 1
             continue

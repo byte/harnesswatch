@@ -22,6 +22,7 @@ SIGNALS = {
     "runtime-opencode-prefix": ("inference", None),
     "runtime-other-provider": ("inference", None),
     "catalog-fetch-failed": ("updates", "models.dev"),
+    "upgrade-reported": ("updates", None),
     **{name: ("sync", None) for name in reports.OPENCODE if name.startswith("share-")},
 }
 
