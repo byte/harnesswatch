@@ -891,12 +891,25 @@ def main():
             visible += " | unverified annotation " + ", ".join(labels)
         if args.verbose or kind not in ("TRANSFER", "END", "CLOSED"):
             print(f"{at}  {kind:<8} {app:<12}  {detail}{visible}", flush=True)
-        if out:
+        if out and not out.failed:
             record = dict(schema=1, collector="M1", source=source, session=session,
                           event_id=sequence, time=at, observed=now(), received_ns=received,
                           clock_ns=time.monotonic_ns(),
                           capabilities=source + "-1", event=kind, app=app, detail=detail, **extra)
-            print(json.dumps(record), file=out, flush=True)
+            record.setdefault("journal", "row")
+            out.write(record)
+
+    def finish(status):
+        nonlocal closed, out
+        with output_lock:
+            closed = True
+            if out:
+                if not status and not out.failed:
+                    write("STATUS", "Monitor", "Report finished", None, journal="end")
+                out.close()
+                status = status or int(out.failed)
+                out = None
+        return status
 
     def select_mode(mode):
         nonlocal source
@@ -911,7 +924,7 @@ def main():
         comparison = reports.Comparison(args)
         ref = baseline(args.baseline) if args.baseline else None
         if args.save:
-            out = reports.private_file(args.save)
+            out = reports.Journal(args.save)
         monitor = Monitor(emit, ref)
         if source != "sampled":
             select_mode(source)
@@ -925,15 +938,15 @@ def main():
                 emit("STATUS", "Monitor", "Reading historical evidence locally")
                 evidence.poll()
                 emit("STATUS", "Monitor", "Scan complete. Missing evidence cannot exclude activity.")
-                return 0
+                return finish(0)
             emit("STATUS", "Monitor", "Starting live collector")
             try:
                 engine.watch(monitor, evidence, args, live, select_mode)
             finally:
                 monitor.summary()
-            return monitor.result()
+            return finish(monitor.result())
         monitor.summary()
-        return monitor.result()
+        return finish(monitor.result())
     except KeyboardInterrupt:
         return 130
     except engine.Unavailable:

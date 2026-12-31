@@ -37,7 +37,7 @@ def valid_signal(app, name):
     return app, name
 
 
-def private_file(path, frozen=False):
+def private_file(path, frozen=False, binary=False):
     # Traverse using directory handles. Refuse user-controlled symlink parents,
     # leaf links and existing files, including hard links.
     path = Path(os.path.abspath(path))
@@ -57,12 +57,56 @@ def private_file(path, frozen=False):
                      0o400 if frozen else 0o600, dir_fd=directory)
     finally:
         os.close(directory)
+    if binary:
+        return os.fdopen(fd, "wb", buffering=0)
     return os.fdopen(fd, "w", encoding="utf-8")
 
 
-def read(path):
+class Journal:
+    """Write complete rows or retire this session's exclusive output handle."""
+    def __init__(self, path):
+        self.file = private_file(path, binary=True)
+        self.offset = self.last = 0
+        self.failed = False
+
+    def write(self, record):
+        if self.failed:
+            return
+        data = (json.dumps(record) + "\n").encode("utf-8")
+        try:
+            if self.file.write(data) != len(data):
+                raise OSError("short report write")
+        except OSError:
+            # Only this freshly created file, never reopen by name. Keep the
+            # completed prefix readable if the filesystem still permits it.
+            try:
+                os.ftruncate(self.file.fileno(), self.offset)
+            except OSError:
+                pass
+            self.fail()
+        else:
+            self.offset += len(data)
+            self.last = record["event_id"]
+
+    def fail(self):
+        self.failed = True
+        print(f"GAP       Monitor       Report incomplete. Last successful write was event "
+              f"{self.last}. Check free space and start a new report.", flush=True)
+
+    def close(self):
+        try:
+            self.file.close()
+        except OSError:
+            if not self.failed:
+                self.fail()
+
+
+def read(path, preview=False):
     if path.is_symlink() or not path.is_file():
         raise ValueError("invalid report file")
+    tracking = finished = False
+    session = None
+    number = 0
     with path.open("rb") as f:
         while True:
             line = f.readline(65537)
@@ -73,7 +117,23 @@ def read(path):
             item = json.loads(line)
             if not isinstance(item, dict) or item.get("schema", 1) != 1:
                 raise ValueError("invalid report schema")
+            number += 1
+            if number == 1:
+                tracking = "journal" in item
+                session = item.get("session")
+            if tracking or "journal" in item:
+                if (not tracking or finished or not session or item.get("session") != session
+                        or type(item.get("event_id")) is not int or item["event_id"] != number
+                        or item.get("journal") not in ("row", "end")):
+                    raise ValueError("invalid report sequence")
+                finished = item["journal"] == "end"
+                if finished and item.get("event") != "STATUS":
+                    raise ValueError("invalid report ending")
             yield item
+    if tracking and not finished:
+        if not preview:
+            raise ValueError("invalid report ending, incomplete session")
+        print("GAP       Monitor       Incomplete session. Preview only.")
 
 
 def label(value):
@@ -210,7 +270,7 @@ def review(path, pin=None, share=None):
     sources = set()
     signals = set()
     enabled = set()
-    for row in read(path):
+    for row in read(path, preview=not (pin or share)):
         kind = row["event"]
         if kind not in KINDS:
             raise ValueError("invalid report event")

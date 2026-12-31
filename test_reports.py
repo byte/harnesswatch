@@ -6,6 +6,7 @@ from pathlib import Path
 import tempfile
 from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
 import reports
 import harnesswatch as hw
@@ -24,6 +25,51 @@ class ReportTests(unittest.TestCase):
                         subject=dict(component="bundle", version="4", image="abcdef"),
                         detail="CANARY", destination=dict(host="service.example", operator="old"))
         self.file.write_text(json.dumps(self.row) + "\n")
+
+    def test_partial_session_previews_only_and_rejects_sequence_damage(self):
+        first = dict(self.row, journal="row", event_id=1)
+        end = dict(first, event="STATUS", journal="end", event_id=2)
+        self.file.write_text(json.dumps(first) + "\n")
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            reports.review(self.file)
+        self.assertIn("Incomplete session", output.getvalue())
+        for action in ("pin", "share"):
+            with self.assertRaisesRegex(ValueError, "incomplete session"):
+                reports.review(self.file, **{action: self.pin})
+            self.assertFalse(self.pin.exists())
+        with self.assertRaisesRegex(ValueError, "incomplete session"):
+            hw.baseline(self.file)
+        for rows in ([first, end, end], [first, dict(end, session="other")],
+                     [first, dict(end, event_id=3)], [first, self.row], [end]):
+            self.file.write_text("".join(json.dumps(row) + "\n" for row in rows))
+            with self.assertRaisesRegex(ValueError, "invalid report"):
+                list(reports.read(self.file))
+
+    def test_write_or_close_failure_is_reported_once_without_raw_errors(self):
+        for fault in ("short", "write", "close"):
+            with self.subTest(fault=fault), patch.object(reports, "private_file") as create:
+                f = create.return_value
+                f.write.side_effect = lambda data: len(data)
+                ledger = reports.Journal(self.pin)
+                ledger.write(dict(self.row, event_id=1))
+                if fault == "short":
+                    f.write.side_effect = lambda data: 7
+                elif fault == "write":
+                    f.write.side_effect = OSError("CANARY")
+                f.close.side_effect = OSError("CANARY")
+                output = io.StringIO()
+                with contextlib.redirect_stdout(output), patch.object(reports.os, "ftruncate") as trim:
+                    if fault != "close":
+                        ledger.write(dict(self.row, event_id=2))
+                        ledger.write(dict(self.row, event_id=3))
+                        trim.assert_called_once_with(f.fileno(), len(f.write.call_args_list[0].args[0]))
+                        self.assertEqual(f.write.call_count, 2)
+                    ledger.close()
+                self.assertTrue(ledger.failed)
+                self.assertEqual(output.getvalue().count("GAP"), 1)
+                self.assertIn("event 1", output.getvalue())
+                self.assertNotIn("CANARY", output.getvalue())
 
     def test_pin_and_compare(self):
         with contextlib.redirect_stdout(io.StringIO()):
