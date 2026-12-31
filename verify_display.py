@@ -66,6 +66,13 @@ def notice_category(line):
         (b"System delivery counters unavailable", "kernel counters unavailable"),
         (b"OS removed a source", "incomplete source"),
         (b"Event heartbeat delayed", "late heartbeat"),
+        (b"event heartbeat did not recover", "heartbeat timeout"),
+        (b"event provider exited", "provider exit"),
+        (b"no observable kernel socket sources", "no kernel sources"),
+        (b"invalid native event frame", "invalid frame"),
+        (b"event frame exceeds limit", "oversize frame"),
+        (b"final counter refresh timed out", "refresh timeout"),
+        (b"starting a new coverage interval", "interval reset"),
         (b"sequence", "sequence gap"),
         (b"native pipe drops", "pipe drop"),
         (b"unverified owner", "owner unavailable"),
@@ -122,13 +129,14 @@ def measure(client, watch, n, refused, stall_output, with_evidence=False, chrome
     reader = threading.Thread(target=consume, daemon=True)
     reader.start()
     if not ready.wait(15):
-        raise RuntimeError("no live CLI readiness")
+        print("No live CLI readiness | exit", watch.poll(), "| notices", dict(notices))
+        return 1
     expected = []
     load = []
     start = time.monotonic()
     for i in range(n):
         if watch.poll() is not None or not reader.is_alive():
-            raise RuntimeError("watch stopped")
+            break
         with socket.socket() as server:
             server.settimeout(3)
             server.bind(("127.0.0.1", 0))
@@ -161,13 +169,22 @@ def measure(client, watch, n, refused, stall_output, with_evidence=False, chrome
             print("confirmed attempts", i + 1, flush=True)
     duration = time.monotonic() - start
     # Keep the client alive to isolate the display path from the exit race.
-    time.sleep(3)
-    watch.send_signal(signal.SIGINT)
-    if watch.wait(timeout=6):
-        raise RuntimeError("watch failed to stop cleanly")
+    if len(expected) == n:
+        time.sleep(3)
+    premature = watch.poll() is not None or not reader.is_alive() or len(expected) != n
+    if not premature:
+        watch.send_signal(signal.SIGINT)
+    try:
+        code = watch.wait(timeout=6)
+    except subprocess.TimeoutExpired:
+        print("Watch stop timeout | confirmed", len(expected), "of", n, "| notices", dict(notices))
+        return 1
     reader.join(2)
     if reader.is_alive():
-        raise RuntimeError("display reader did not drain")
+        print("Reader did not drain | confirmed", len(expected), "of", n, "| exit", code)
+        return 1
+    if premature or code:
+        print("Incomplete watch | exit", code, "| premature", premature, "| target", n)
     latencies = []
     stages = defaultdict(list)
     events = Counter()
@@ -181,12 +198,13 @@ def measure(client, watch, n, refused, stall_output, with_evidence=False, chrome
             events.update(states[flow])
     latencies.sort()
     extra = sum(len(rows) for rows in seen.values())
-    print("refused" if refused else "received", n, "displayed", len(latencies),
+    print("refused" if refused else "received", len(expected), "displayed", len(latencies),
           "extra", extra, "states", {k.decode(): v for k, v in events.items()},
           "notices across all applications", dict(notices))
     if evidence:
         print("local evidence (aggregate only)", dict(evidence))
-    print("rate", round(n / duration, 2), "peak 1-minute load", round(max(load), 2))
+    if load:
+        print("rate", round(len(expected) / duration, 2), "peak 1-minute load", round(max(load), 2))
     if chrome and not evidence["chrome enabled"]:
         print("Requested Chrome check was not enabled.")
         return 1
@@ -201,9 +219,9 @@ def measure(client, watch, n, refused, stall_output, with_evidence=False, chrome
         times.sort()
         print(name, len(times), "p50/p95/p99 ms",
               [times[math.ceil(len(times) * p) - 1] for p in (.5, .95, .99)])
-    failed = (len(latencies) != n or len(stages["pipe to CLI"]) != n or extra or events[b"END"] != n or
+    failed = (premature or code or len(latencies) != n or len(stages["pipe to CLI"]) != n or extra or events[b"END"] != n or
               (refused and events[b"CONNECTED"]) or values[1] > 500 or values[2] > 2000)
-    if events[b"ATTEMPT"] != n or (not refused and events[b"CONNECTED"] != n):
+    if events[b"ATTEMPT"] != len(latencies) or (not refused and events[b"CONNECTED"] != len(latencies)):
         notices["partial TCP state metadata"] += 1
         print("Some confirmed client outcomes lacked corresponding TCP state metadata.")
     if stall_output:

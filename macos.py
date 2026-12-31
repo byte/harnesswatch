@@ -147,10 +147,18 @@ class Lifetimes:
         self.lock = threading.Condition()
         self.failed = False
         self.deadline = 0.0
+        self.generation = 0
+
+    def reset(self):
+        with self.lock:
+            self.generation += 1
+            self.frames.clear()
 
     def run(self, stop):
         last = None
         while not stop.is_set():
+            with self.lock:
+                generation = self.generation
             when = time.time()
             try:
                 frame = processes(self.classify)
@@ -160,6 +168,8 @@ class Lifetimes:
                 self.failed = True
             else:
                 with self.lock:
+                    if self.generation != generation:
+                        continue
                     self.frames.append((when, frame))
                     self.lock.notify_all()
                 if self.failed:

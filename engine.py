@@ -7,7 +7,7 @@ import time
 
 import diagnostics
 from eventsource import buffered, helper, stream, Unavailable
-from flows import Flows
+from flows import Continuity, Flows
 
 
 def capabilities(mode, observed=(), ready=False, diagnostics=True):
@@ -195,7 +195,6 @@ def watch(monitor, evidence, args, sampled, select_mode):
     start = last_health = time.monotonic()
     last_pulse = None
     observed = set()
-    last_offset = time.time() - start
     slow = set()
     try:
         with helper() as process, interrupts(lambda: ready) as stopping, \
@@ -210,10 +209,6 @@ def watch(monitor, evidence, args, sampled, select_mode):
                 observed.update(observed_features(row))
                 if row["kind"] == "pulse":
                     current = time.monotonic()
-                    offset = time.time() - current
-                    if abs(offset - last_offset) > 3:
-                        flows.reset("clock jump or resume")
-                    last_offset = offset
                     last_pulse = row["at"]
                     ages = readers.health()
                     late = {k for k, age in ages.items()

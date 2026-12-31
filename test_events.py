@@ -244,6 +244,36 @@ class EventTests(unittest.TestCase):
         self.assertEqual(self.m.traffic["Amp"], 0)
         self.assertEqual(self.m.initial["Amp"], 11)
 
+    def test_resume_before_pulse_expires_owners_and_udp_counters(self):
+        def event(at, uptime, tx):
+            return dict(row(at=at, tx=tx, proto="UDP"), uptimeMs=uptime,
+                        callbackNs=at * 10**9, spanMs=0.01)
+        self.f.accept(event(10, 9000, 1))
+        self.f.accept(event(12, 11000, 5))
+        self.f.accept(event(19, 12000, 20))
+        self.f.accept(event(20, 13000, 23))
+        self.assertEqual(self.m.traffic["Amp"], 7)
+        first = [d for k, d in self.events if k == "FIRST"]
+        self.assertEqual([d["interval"] for d in first], [1, 2])
+        self.assertNotEqual(first[0]["subject"]["process"], first[1]["subject"]["process"])
+        gap, = [d for k, d in self.events if k == "GAP"]
+        self.assertEqual((gap["interrupted"], gap["sleep_change_ms"]), (1, 6000))
+        self.assertIsNone(gap["missing_flows"])
+
+    def test_clock_jump_clears_inventory_and_uncertain_samples_are_isolated(self):
+        def event(at, sec, span=0, initial=False):
+            return dict(row(at=at, initial=initial), uptimeMs=sec * 1000,
+                        callbackNs=sec * 10**9, spanMs=span)
+        self.f.accept(event(31, 3, initial=True))
+        self.f.accept(event(20, 4))
+        self.assertFalse(self.f.inventory)
+        self.assertEqual(self.events[0][1]["wall_shift_ms"], -12000)
+        self.f.accept(event(21, 5, span=400))
+        self.f.accept(event(22, 6))
+        self.f.accept(event(23, 7))
+        self.assertEqual(self.f.interval, 4)
+        self.assertEqual(self.kinds().count("FIRST"), 3)
+
     def test_loss_starts_new_interval_and_never_bridges_counters(self):
         self.f.accept(row(tx=10))
         self.f.accept(dict(kind="gap", reason="sequence", count=3))
@@ -353,6 +383,19 @@ class EventTests(unittest.TestCase):
         self.assertEqual(notice_category(b" GAP ... PRIVATE"), "other coverage notice")
         self.assertEqual(notice_category(b" GAP ... macOS socket event delivery failed"),
                          "kernel delivery")
+
+    def test_failed_watch_returns_partial_counts_without_raw_lines(self):
+        from types import SimpleNamespace
+        from verify_display import measure
+        lines = [b" LIVE events |\n", b" GAP Monitor event heartbeat did not recover PRIVATE\n"]
+        watch = SimpleNamespace(stdout=lines, poll=lambda: 1, wait=lambda timeout: 1)
+        with redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(measure(None, watch, 50, False, False), 1)
+        result = out.getvalue()
+        self.assertIn("Incomplete watch | exit 1", result)
+        self.assertIn("received 0 displayed 0", result)
+        self.assertIn("heartbeat timeout", result)
+        self.assertNotIn("PRIVATE", result)
 
     def test_buffer_shutdown_releases_blocked_producer(self):
         from eventsource import buffered

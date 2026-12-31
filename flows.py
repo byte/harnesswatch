@@ -16,6 +16,37 @@ def byte_count(value):
     return "unknown" if value is None else f"{value} B"
 
 
+class Continuity:
+    """Compare adjacent clock samples in delivery order, independently of UI lag."""
+    def __init__(self):
+        self.previous = None
+
+    def check(self, wall, continuous_ms, uptime_ms, span_ms):
+        previous = self.previous
+        sleep = continuous_ms - uptime_ms
+        offset = wall * 1000 - continuous_ms
+        self.previous = wall, sleep, offset, span_ms
+        if previous is None and span_ms < 250:
+            return None
+        before, old_sleep, old_offset, old_span = previous or self.previous
+        uncertainty = span_ms + old_span
+        elapsed = sleep - old_sleep
+        shift = offset - old_offset
+        if max(span_ms, old_span) >= 250:
+            # Isolate an event if the clock reads themselves were interrupted.
+            reason = "clock sample uncertain"
+        elif abs(elapsed) > 250 + uncertainty:
+            reason = "possible sleep or resume"
+        elif abs(shift) > 3000 + uncertainty:
+            reason = "wall clock jump"
+        else:
+            return None
+        return dict(reason=reason, previous_time=before if previous else None,
+                    next_time=wall, clock_uncertainty_ms=round(uncertainty, 3),
+                    sleep_change_ms=round(elapsed), wall_shift_ms=round(shift),
+                    missing_flows=None)
+
+
 class Flows:
     def __init__(self, monitor, include_local=False):
         self.monitor = monitor
@@ -37,12 +68,13 @@ class Flows:
         self.diagnostics = None
         self.late_flows = 0
         self.interval = 1
+        self.clock = Continuity()
 
-    def reset(self, reason):
+    def reset(self, reason, **details):
         # Do not bridge counters or parent associations across missing data.
         self.interval += 1
         self.monitor.send("GAP", "Monitor", reason + ", starting a new coverage interval",
-                          interval=self.interval, interrupted=len(self.active))
+                          interval=self.interval, interrupted=len(self.active), **details)
         self.active.clear()
         self.udp_previous.clear()
         self.inventory.clear()
@@ -130,6 +162,10 @@ class Flows:
                     parents=chain, root=chain[-1] if chain else None)
 
     def accept(self, e):
+        if "uptimeMs" in e:
+            gap = self.clock.check(e["at"], e["callbackNs"] / 1e6, e["uptimeMs"], e["spanMs"])
+            if gap:
+                self.reset(**gap)
         # Initial descriptions can contain placeholder zeros. Keep the final
         # counters from the initial update, never charge them as live growth.
         if e["kind"] == "flow" and e["initial"]:
@@ -309,7 +345,8 @@ class Flows:
             age = e.get("ageMs")
             fields["socket_age_ms"] = age
             if "callbackNs" in e and "pipeNs" in e:
-                fields.update(native_callback_ns=e["callbackNs"], pipe_read_ns=e["pipeNs"])
+                fields.update(native_callback_ns=e["callbackNs"], pipe_read_ns=e["pipeNs"],
+                              clock_sample_span_ms=e.get("spanMs"))
             if self.include_local:
                 fields["local_port"] = e.get("local") or None
             if not e["initial"] and age is not None and age >= 500:

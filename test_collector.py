@@ -91,6 +91,21 @@ class CollectorTests(unittest.TestCase):
             fresh.assert_called_with(hw.classify, only=99)
             self.assertIsNone(index.lookup(99, 6, False))
 
+    def test_reset_during_snapshot_drops_pre_resume_frames(self):
+        index = macos.Lifetimes(hw.classify, self.m.send)
+        old = macos.Owner("Claude", 1, "bundle component")
+        index.frames.append((4, {99: old}))
+        stop = threading.Event()
+
+        def snapshot(classify):
+            index.reset()
+            stop.set()
+            return {99: old}
+
+        with patch("macos.processes", side_effect=snapshot):
+            index.run(stop)
+        self.assertFalse(index.frames)
+
     def test_snapshot_retry(self):
         index = macos.Lifetimes(hw.classify, self.m.send)
         stop = threading.Event()

@@ -121,8 +121,14 @@ static dispatch_semaphore_t slots;
 static void emit(NSDictionary *row) {
     NSMutableDictionary *msg = [row mutableCopy];
     msg[@"seq"] = @(++sequence);
+    // Compare clocks on the producer, even when earlier events are queued.
+    uint64_t start = clock_gettime_nsec_np(CLOCK_MONOTONIC);
+    double uptimeMs = mach_absolute_time() * (double)timebase.numer / timebase.denom / 1e6;
     msg[@"at"] = @([[NSDate date] timeIntervalSince1970]);
-    msg[@"callbackNs"] = @(clock_gettime_nsec_np(CLOCK_MONOTONIC));
+    uint64_t end = clock_gettime_nsec_np(CLOCK_MONOTONIC);
+    msg[@"callbackNs"] = @(end);
+    msg[@"uptimeMs"] = @(uptimeMs);
+    msg[@"spanMs"] = @((end - start) / 1e6);
     NSData *data = [NSJSONSerialization dataWithJSONObject:msg options:0 error:NULL];
     if (!data || data.length >= 4096) { dropped++; return; }
     NSMutableData *line = [data mutableCopy];

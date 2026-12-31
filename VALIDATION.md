@@ -353,6 +353,16 @@ Run `python3 -B verify_recovery.py` after preparing the helper. On the test Mac 
 
 A healthy 32-second session recorded 83 flows across all four apps and matched all 14 public TCP peers independently sampled with lsof. Private report, read-only pin and counts export had modes 0600, 0400 and 0600. The next watch reported both workload and evidence coverage changes.
 
+## Clock discontinuity and interrupted load checks
+
+The helper brackets each clock sample before queuing an event. Tests cover an update before the next heartbeat, backwards wall time, a long clock read and an in-flight process snapshot. No power or system clock settings changed. In the IPv4 fault case of `verify_udp.py`, the receiver got real 5, 7 and 11 byte datagrams. Only the uptime reading changed by six seconds from the second update onward. The monitor started interval 2 before counting that update. First readings were 5 and 12 bytes, with only 11 bytes of later growth. This tests interval handling. Physical sleep remains unverified.
+
+Under severe scheduling pressure an earlier invocation stopped at the first normal IPv4 case. A repeat reconciled all three datagrams and removal with 5 initial bytes and 18 growth, but failed on a late heartbeat. The sampled adapter separately reached readiness and summary with three notices in a five-header run.
+
+An attempted 60,000-connection display run on the previous helper stopped after the 40,000 milestone and before the next one. The verifier discarded the terminal status. Load exceeded 300 near the failure, but the cause and number of missed events are unknown. The updated verifier reports an early exit and reconciles the confirmed subset when the watch stops. Its regression checks that raw notices remain private.
+
+With the new helper, `python3 -Bu verify_display.py --attempts 1000 --with-evidence` reached 99.99 attempts/s at a peak one-minute load of 224.12. FIRST, ATTEMPT and END matched 1,000/1,000 with zero extras. CONNECTED matched 998. The CLI reported five system delivery notices across listeners and one incomplete evidence scan at stop. Attempt to stdout p50/p95/p99 was 4.835/585.135/594.062 ms. Socket age was 1.653/254.652/282.918 ms, callback to pipe 0.458/32.261/68.803 ms and pipe to CLI 1.894/327.415/399.244 ms. Exit 1 reflects the p95 miss.
+
 ## Additional runtime checks
 
 - In a separate load run the event engine handled 60,000 connected IPv4 UDP flows to a local receiver over 63.74 seconds, about 941/s. All first sightings and removals matched, with no sequence gaps or active entries left behind. The longest observed heartbeat interval was 1.23 seconds. This fell short of sustaining 1,000/s.
@@ -361,7 +371,7 @@ A healthy 32-second session recorded 83 flows across all four apps and matched a
 - A separate network-only run tracked 354 flows over 604.8 seconds while other loopback tests were active. The command used 84.38 user and 26.20 system CPU seconds and peaked at about 68 MiB RSS as reported by macOS time. This includes startup and compilation. It overlapped the deliberately short process test, and the older helper flagged 49 identity gaps. It was a busy workload, so the proposed idle CPU budget remains unverified.
 - A sampled fallback run recorded 847 socket rows over 16 headers. Across 12 first peers, p50/p95/p99 time from header receipt to notification dispatch was 168/173/173 ms. Header cadence was 996/1179/1179 ms. This omits connections entirely between samples. No sampled completeness claim follows.
 - Pausing a dedicated helper for 6.25 seconds produced a delayed-heartbeat notice and a recovery. The reader continues draining during the grace period and fails if an active source has no heartbeat for 30 seconds.
-- The local regression suite includes 120 tests for the CLI, source failure, process identity, flow state, counters, report permissions, baseline comparisons, cache and WAL evidence, privacy and replay.
+- The local regression suite includes 124 tests for the CLI, source failure, process identity, flow state, counters, report permissions, baseline comparisons, cache and WAL evidence, privacy and replay.
 
 ## Boundaries
 

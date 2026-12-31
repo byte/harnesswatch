@@ -881,6 +881,8 @@ def live(monitor, evidence, seconds):
     stale = False
     headers = 0
     index = Lifetimes(classify, monitor.send)
+    clock = engine.Continuity()
+    interval = 1
     worker = threading.Thread(target=index.run, args=(stop,), daemon=True)
     readers = engine.Readers(evidence, monitor.send)
 
@@ -896,8 +898,19 @@ def live(monitor, evidence, seconds):
             raise ValueError("process collector stopped")
 
     def tick():
-        nonlocal last_header, last_status, stale, headers
+        nonlocal last_header, last_status, stale, headers, interval
+        before = time.clock_gettime_ns(time.CLOCK_MONOTONIC)
         last_header = time.monotonic()
+        wall = time.time()
+        after = time.clock_gettime_ns(time.CLOCK_MONOTONIC)
+        gap = clock.check(wall, after / 1e6, last_header * 1000, (after - before) / 1e6)
+        if gap:
+            interval += 1
+            index.reset()
+            monitor.sockets.clear()
+            monitor.recent.clear()
+            monitor.send("GAP", "Monitor", gap.pop("reason") + ", starting a new coverage interval",
+                         interval=interval, **gap)
         headers += 1
         if stale:
             monitor.send("RECOVER", "Monitor", "Socket sampling resumed")
@@ -938,7 +951,7 @@ def live(monitor, evidence, seconds):
         if not completed or not usable:
             snapshot["coverage"]["collector"] = dict(status="unavailable", reason="incomplete sample")
         monitor.send("STATUS", "Monitor", f"{monitor.observations:,} socket observations in "
-                     f"{time.monotonic()-start:.1f}s{suffix}", **snapshot)
+                     f"{time.monotonic()-start:.1f}s{suffix}", interval=interval, **snapshot)
     if not headers or not monitor.process_rows or not index.frames or index.failed:
         raise ValueError("incomplete live coverage, check process and nettop access")
 
