@@ -319,6 +319,15 @@ class EventTests(unittest.TestCase):
         self.assertEqual(self.kinds().count("END"), 1)
         self.assertNotIn("ip", self.events[-1][1])
 
+    def test_helper_key_changes_with_compiler_flags(self):
+        import eventsource
+        with patch("eventsource.os.uname", create=True) as system:
+            system.return_value.machine = "x86_64"
+            key = eventsource.artifact()
+            with patch.object(eventsource, "BUILD_FLAGS", ("-O0",)):
+                self.assertNotEqual(key, eventsource.artifact())
+            self.assertEqual(key, eventsource.artifact())
+
     def test_cached_helper_permissions_and_symlinks(self):
         from eventsource import usable
         from pathlib import Path

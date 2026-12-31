@@ -148,7 +148,7 @@ static void emit(NSDictionary *row) {
     });
 }
 
-static NSString *endpoint(NSData *data, int *port) {
+static NSString *endpoint(NSData *data, int *port, BOOL needAddress) {
     if (![data isKindOfClass:[NSData class]] || data.length < sizeof(struct sockaddr)) return nil;
     const struct sockaddr *sa = data.bytes;
     char buf[INET6_ADDRSTRLEN];
@@ -162,7 +162,7 @@ static NSString *endpoint(NSData *data, int *port) {
         *port = ntohs(v6->sin6_port);
         ip = &v6->sin6_addr;
     } else return nil;
-    if (!inet_ntop(sa->sa_family, ip, buf, sizeof(buf))) return nil;
+    if (!needAddress || !inet_ntop(sa->sa_family, ip, buf, sizeof(buf))) return nil;
     return @(buf);
 }
 
@@ -584,8 +584,8 @@ static void watch(Ref src) {
             }
             if (!owner) return;
             int port=0, local=0;
-            NSString *ip = endpoint(d[@"remoteAddress"], &port);
-            endpoint(d[@"localAddress"], &local);
+            NSString *ip = endpoint(d[@"remoteAddress"], &port, YES);
+            endpoint(d[@"localAddress"], &local, NO);
             BOOL unknown = !ip || !port;
             if (unknown && (![d[@"provider"] isEqual:@"UDP"] ||
                 ![d[@"txBytes"] unsignedLongLongValue])) return;
@@ -598,7 +598,14 @@ static void watch(Ref src) {
                 return;
             }
             NSString *proto = d[@"provider"];
-            if (![@[@"TCP",@"UDP"] containsObject:proto]) return;
+            if (![proto isEqual:@"TCP"] && ![proto isEqual:@"UDP"]) return;
+            uint64_t key = [d[@"uniqueProcessID"] unsignedLongLongValue];
+            BOOL changed = key && key != [owner[@"process"] unsignedLongLongValue];
+            NSString *state = d[@"TCPState"] ?: @"";
+            id rx = d[@"rxBytes"] ?: [NSNull null], tx = d[@"txBytes"] ?: [NSNull null];
+            NSNumber *attempts = d[@"connectAttempts"] ?: @0;
+            NSNumber *established = d[@"connectSuccesses"] ?: @0;
+            ip = ip ?: @"";
             if (!age) {
                 uint64_t birth = [d[@"startAbsoluteTime"] unsignedLongLongValue];
                 uint64_t current = mach_continuous_time();
@@ -607,28 +614,31 @@ static void watch(Ref src) {
                     age = @(ms);
                 }
             }
+            id reportedAge = age ?: [NSNull null];
+            // The one-second refresh repeats most sockets. Compare every
+            // variable field before allocating a new event dictionary.
+            if (last && !changed && last[@"ageMs"] == reportedAge && [last[@"initial"] boolValue] == initial &&
+                [last[@"rx"] isEqual:rx] && [last[@"tx"] isEqual:tx] &&
+                [last[@"state"] isEqual:state] && [last[@"proto"] isEqual:proto] &&
+                [last[@"attempts"] isEqual:attempts] && [last[@"established"] isEqual:established] &&
+                [last[@"port"] intValue] == port && [last[@"local"] intValue] == local &&
+                [last[@"ip"] isEqual:ip]) return;
             NSDictionary *row = @{@"kind":@"flow", @"id":@(token), @"owner":owner,
-                @"ageMs":age ?: [NSNull null],
-                @"ip":ip ?: @"", @"port":@(port), @"local":@(local), @"proto":proto,
-                @"state":d[@"TCPState"] ?: @"", @"rx":d[@"rxBytes"] ?: [NSNull null],
-                @"tx":d[@"txBytes"] ?: [NSNull null], @"attempts":d[@"connectAttempts"] ?: @0,
-                @"established":d[@"connectSuccesses"] ?: @0,
-                @"initial":@(initial)};
-            if (![row isEqual:last]) {
-                uint64_t key = [d[@"uniqueProcessID"] unsignedLongLongValue];
-                if ((key && key != [owner[@"process"] unsignedLongLongValue]) ||
-                    ![identity unchanged]) {
-                    // The next bytes may span two images. Never carry them
-                    // forward or reassign this socket using its original UUID.
-                    emit(@{@"kind":@"owner_changed", @"id":@(token),
-                           @"process":owner[@"process"], @"image":owner[@"image"]});
-                    last = owner = nil;
-                    identity = nil;
-                    return;
-                }
-                emit(row);
-                last = row;
+                @"ageMs":reportedAge,
+                @"ip":ip, @"port":@(port), @"local":@(local), @"proto":proto,
+                @"state":state, @"rx":rx, @"tx":tx, @"attempts":attempts,
+                @"established":established, @"initial":@(initial)};
+            if (changed || ![identity unchanged]) {
+                // The next bytes may span two images. Never carry them
+                // forward or reassign this socket using its original UUID.
+                emit(@{@"kind":@"owner_changed", @"id":@(token),
+                       @"process":owner[@"process"], @"image":owner[@"image"]});
+                last = owner = nil;
+                identity = nil;
+                return;
             }
+            emit(row);
+            last = row;
         }
     };
     onDesc(src, record);

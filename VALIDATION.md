@@ -1,5 +1,13 @@
 # Platform validation
 
+## One-second native refresh
+
+On Intel macOS 14.7.8, Core i9-9880H, the optimized build kept the same refresh and delivery schedule. An offline comparison against 5ae4dfa used a temporary callback harness with a fixed owner and stubbed writer. Median CPU for three batches of 100,000 identical UDP callbacks went from 277.62 to 140.91 ms. Varying the birth time availability, inventory flag, counts, state, attempts, successes, transport, peer or local port produced one row per change. A changed process lifetime alone also produced a discontinuity on the new build. These are synthetic callback costs only.
+
+- `python3 -Bu verify_native.py --per-case 200 --rate 100` matched all 1,200 real loopback sends and source removals with correct final byte counts. Attempt-to-reader p99 was 0.808–1.190 ms across six groups. No extra flows, pipe gaps or host delivery failures. All 200 IPv6 unconnected sends lacked destinations, so the result remains partial. The longest heartbeat interval was 1.033 seconds.
+- `verify_udp.py` reconciled 5, 7 and 11 bytes on alternating receivers for both families, including a separate IPv4 injected clock gap. `verify_exec.py` counted all 13 control bytes and withheld the final ten after each executable change, with one ownership gap per change.
+- `uv run --offline --python 3.13 python -Bu verify_idle.py --seconds 25 --with-evidence` covered 25.032 seconds, 25 intervals, two children and peak one-minute load 2.70. Combined CPU was 6.950% of one core, 14.625% in the first 10.012 seconds and 1.834% thereafter. Interval CPU p50/p95/p99 was 1.557/37.259/40.281%, combined RSS 110.152/110.387/110.387 MiB. 65 retained flows, no unresolved or omitted flows, eight checked sources and one truncated log history notice (exit 2). This short diagnostic still exceeds the idle CPU target. It cannot establish a whole-app speedup or qualify the ten-minute budget.
+
 ## Address changes for a labeled host
 
 On Intel macOS 14.7.8, `python3 -Bu verify_baselines.py --rotation` exercised two actual event watches. A disposable Amp-named client sent one byte to IPv4 loopback, then a second build sent one to IPv6 loopback on the same TCP port. Each receiver checked its byte. The host name, operator and purpose were controlled annotations. Live output in the journal and offline selective review both distinguished the new address, previous host label, different operator and different purpose. The original pin was byte-for-byte unchanged. This exercises annotated comparisons across address families, without establishing a DNS record or an actual operator change.

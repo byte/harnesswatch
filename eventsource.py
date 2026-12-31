@@ -18,9 +18,13 @@ class Unavailable(RuntimeError):
     pass
 
 
+BUILD_FLAGS = ("-O2", "-fobjc-arc", "-framework", "Foundation")
+
+
 def artifact():
     source = Path(__file__).resolve().with_name("native.m")
-    identity = hashlib.sha256(source.read_bytes() + os.uname().machine.encode()).hexdigest()[:24]
+    recipe = "\0".join((os.uname().machine, *BUILD_FLAGS)).encode()
+    identity = hashlib.sha256(source.read_bytes() + recipe).hexdigest()[:24]
     return source.parent / ".build" / ("events-" + identity)
 
 
@@ -40,7 +44,7 @@ def build(binary):
     try:
         subprocess.run(["/usr/bin/xcode-select", "-p"], capture_output=True,
                        check=True, timeout=5)
-        subprocess.run(["/usr/bin/clang", "-fobjc-arc", "-framework", "Foundation",
+        subprocess.run(["/usr/bin/clang", *BUILD_FLAGS,
                         str(Path(__file__).resolve().with_name("native.m")), "-o", str(binary)],
                        capture_output=True, check=True, timeout=60)
         binary.chmod(0o500)
