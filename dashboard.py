@@ -730,6 +730,17 @@ class Dashboard:
             self.root.destroy()
             return
         status = self.session.status()
+        state, age, source = status["state"], status["age"], status["source"]
+        if self.launcher.poll(state):
+            self.quick()
+        elif self.controls and self.controls.window.winfo_viewable():
+            self.controls.update()
+        # Keep health, controls, capture and recording live. Avoid copying
+        # thousands of peer groups under the collector lock for a hidden table.
+        if self.root.state() in ("iconic", "withdrawn"):
+            self.version = -1
+            self.root.after(250, self.tick)
+            return
         if self.version != status["revision"]:
             self.version = status["revision"]
             self.snapshot = self.session.snapshot(self.grouped())
@@ -737,11 +748,6 @@ class Dashboard:
         elif (self.grouped() and self.selectors[5].current() > 0
               and time.monotonic() - self.filters_at >= 1):
             self.refresh()
-        state, age, source = status["state"], status["age"], status["source"]
-        if self.launcher.poll(state):
-            self.quick()
-        elif self.controls and self.controls.window.winfo_viewable():
-            self.controls.update()
         self.badge.configure(text=f"{state}  ·  {source or 'attaching'}",
                              fg=MINT if state == "Live" else "#ffd593")
         if status["ended"] is not None and not self.worker.is_alive():

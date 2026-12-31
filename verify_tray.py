@@ -70,13 +70,14 @@ def exercise(client, fallback):
                         assert proc.stdout.read(1) == b"S"
                 stages.append("sent")
             elif stages[-1:] == ["sent"]:
-                peers = [p for p in ui.snapshot["peers"] if p.key == ("OpenCode", "127.0.0.1", port, "tcp4")]
+                peers = [p for p in ui.session.snapshot()["peers"] if p.key == ("OpenCode", "127.0.0.1", port, "tcp4")]
                 if peers and peers[0].flows == expected:
                     panel = ui.controls
                     assert "127.0.0.1" not in panel.changes.cget("text")
                     print("Confirmed flows", peers[0].flows, "panel", panel.window.winfo_geometry())
+                    assert root.state() == "iconic" and not any(p.key == peers[0].key for p in ui.snapshot["peers"])
                     panel.inbox.invoke()
-                    assert ui.view == "Inbox"
+                    assert ui.view == "Inbox" and any(p.key == peers[0].key for p in ui.snapshot["peers"])
                     ui.choose("OpenCode")
                     ui.quick()
                     panel.pause.invoke()

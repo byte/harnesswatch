@@ -1,5 +1,9 @@
 # Platform validation
 
+## Minimized monitoring
+
+On Intel macOS, `uv run --offline --python 3.13 python -Bu verify_tray.py` confirmed that the minimized dashboard's table snapshot stayed unchanged while the live session recorded 100 receiver-confirmed TCP connections from a disposable OpenCode-named process. Invoking Inbox restored the latest peers. The status item, mute, pause, restart, shutdown and unavailable-tray fallback passed. This verifies the avoided refresh and continued capture. It does not measure combined ten-minute CPU or prove the idle target.
+
 ## Inbox navigation
 
 On Intel macOS with Aqua Tk, `uv run --offline --python 3.13 python -Bu verify_dashboard.py` exercised Return on a destination alert after 100 receiver-confirmed one-byte sends. The dashboard isolated the two observed process groups at that exact test address, port and transport. The test also covered return to Inbox, pause, restart and missing baseline. `python3 -B -W error::ResourceWarning -m unittest -q test_inbox test_dashboard` passed 21 tests, including fixture checks for the exact new-record evidence group, historical lookalikes, evicted evidence, redaction and the coverage target. No browser profile was read in this test.
