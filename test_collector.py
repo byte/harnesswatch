@@ -133,7 +133,7 @@ class CollectorTests(unittest.TestCase):
             yield "12:34:00," + self.good
             raise ValueError("nettop stopped unexpectedly")
         output = io.StringIO()
-        with patch.object(sys, "argv", ["hw", "--network-only"]), \
+        with patch.object(sys, "argv", ["hw", "--network-only", "--backend", "sampled"]), \
                 patch("macos.feed", failed), patch("macos.processes", return_value={}), \
                 patch.object(macos.Lifetimes, "begin_sample"), \
                 patch.object(macos.Lifetimes, "lookup", return_value="Claude"), \

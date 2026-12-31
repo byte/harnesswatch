@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 """Foreground macOS network and telemetry observer. No outbound requests."""
 import argparse
+import uuid
+
+import engine
 import collections
 import csv
 import datetime as dt
@@ -101,9 +104,9 @@ class Monitor:
         self.received = collections.Counter()
         self.losses = collections.Counter()
 
-    def loss(self, reason):
-        self.losses[reason] += 1
-        if self.losses[reason] == 1:
+    def loss(self, reason, count=1):
+        self.losses[reason] += count
+        if self.losses[reason] == count:
             self.send("GAP", "Monitor", f"{reason} rows detected, coverage incomplete")
 
     def result(self):
@@ -119,11 +122,12 @@ class Monitor:
         self.recent.add(sock)
         # The first counter includes bytes sent before observation. Preserve
         # it separately, including sockets whose values never change.
-        if old is None or tx < old[1]:
-            self.initial[app] += tx
-        else:
-            self.traffic[app] += tx - old[1]
-        if old and rx >= old[0]:
+        if tx is not None:
+            if old is None or old[1] is None or tx < old[1]:
+                self.initial[app] += tx
+            else:
+                self.traffic[app] += tx - old[1]
+        if old and rx is not None and old[0] is not None and rx >= old[0]:
             self.received[app] += rx - old[0]
         if key in self.seen:
             return
@@ -131,7 +135,8 @@ class Monitor:
         status = "PEER" if self.baseline is None else (
             "KNOWN" if key in self.baseline else "NEW")
         hint = HINTS.get((app, ip)) if port == 443 else None
-        msg = f"{ip} port {port} {proto} | first sent counter {tx:,} B"
+        value = "unknown" if tx is None else f"{tx:,} B"
+        msg = f"{ip} port {port} {proto} | first sent counter {value}"
         if component:
             msg += f" | {component} (inferred)"
         if hint:
@@ -681,25 +686,7 @@ def live(monitor, evidence, seconds):
     headers = 0
     index = Lifetimes(classify, monitor.send)
     worker = threading.Thread(target=index.run, args=(stop,), daemon=True)
-    scanners = []
-
-    def scan(reader):
-        # Independent cadence keeps a large Chromium cache from delaying log reads.
-        failed = False
-        while not stop.is_set():
-            before = time.monotonic()
-            try:
-                reader()
-            except Exception as exc:
-                if not failed:
-                    monitor.send("GAP", "Monitor", f"{reader.__name__} failed ({type(exc).__name__})")
-                failed = True
-            else:
-                if failed:
-                    monitor.send("RECOVER", "Monitor", f"{reader.__name__} resumed")
-                failed = False
-            if stop.wait(max(1, 10 - (time.monotonic() - before))):
-                return
+    readers = engine.Readers(evidence, monitor.send)
 
     def heartbeat():
         nonlocal stale
@@ -722,13 +709,7 @@ def live(monitor, evidence, seconds):
         if headers == 1:
             monitor.send("STATUS", "Monitor", "LIVE sampled public sockets (~1s). "
                          "Short flows may be missed. TLS fields hidden. Ctrl+C stops.")
-            if evidence:
-                monitor.send("STATUS", "Monitor", "Reading local history alongside live traffic")
-                for reader in evidence.readers():
-                    scanner = threading.Thread(target=scan, args=(reader,),
-                                               name=reader.__name__, daemon=True)
-                    scanners.append(scanner)
-                    scanner.start()
+            readers.start()
         if last_header - last_status >= 60:
             for sock in monitor.sockets.keys() - monitor.recent:
                 del monitor.sockets[sock]
@@ -751,11 +732,7 @@ def live(monitor, evidence, seconds):
         stop.set()
         stream.close()
         worker.join(timeout=1)
-        deadline = time.monotonic() + 1
-        for scanner in scanners:
-            scanner.join(timeout=max(0, deadline - time.monotonic()))
-            if scanner.is_alive():
-                monitor.send("GAP", "Monitor", f"{scanner.name} scan incomplete at stop")
+        readers.close()
         monitor.send("STATUS", "Monitor", f"{monitor.observations:,} socket observations in "
                      f"{time.monotonic()-start:.1f}s")
     if not headers or not monitor.process_rows or not index.frames or index.failed:
@@ -791,7 +768,16 @@ def main():
     p.add_argument("--fields", action="store_true", help="include known Sift parameter names")
     p.add_argument("--reveal-titles", action="store_true",
                    help="show private page titles on an interactive terminal (may enter scrollback)")
+    p.add_argument("--backend", choices=("events", "auto", "sampled"), default="auto",
+                   help="prefer native events, require events, or explicitly sample")
+    p.add_argument("--include-local", action="store_true", help="include local and LAN flows (events only)")
+    p.add_argument("--verbose", action="store_true", help="print transfer updates and closures")
+    p.add_argument("--capabilities", action="store_true", help="probe event support and print coverage")
     args = p.parse_args()
+    if args.include_local and (args.scan or args.replay or args.backend == "sampled"):
+        p.error("--include-local requires live events")
+    if args.capabilities:
+        return engine.probe(args.backend)
     if (args.fields or args.reveal_titles) and (args.network_only or args.replay):
         p.error("field inspection requires local evidence")
     if args.reveal_titles and not sys.stdout.isatty():
@@ -801,6 +787,10 @@ def main():
     os.umask(0o077)
     out = None
 
+    session = uuid.uuid4().hex
+    sequence = 0
+    source = "replay" if args.replay else "history" if args.scan else (
+        "sampled" if args.backend == "sampled" else "events")
     output_lock = threading.RLock()
     closed = False
 
@@ -810,19 +800,31 @@ def main():
                 write(kind, app, detail, at, **extra)
 
     def write(kind, app, detail, at, **extra):
+        nonlocal sequence
+        sequence += 1
         at = at or now()
         local_title = extra.pop("local_title", None)
         visible = f" | page title = {local_title}" if local_title else ""
-        print(f"{at}  {kind:<8} {app:<12}  {detail}{visible}", flush=True)
+        if args.verbose or kind not in ("TRANSFER", "END", "CLOSED"):
+            print(f"{at}  {kind:<8} {app:<12}  {detail}{visible}", flush=True)
         if out:
-            print(json.dumps(dict(time=at, event=kind, app=app, detail=detail, **extra)),
-                  file=out, flush=True)
+            record = dict(schema=1, collector="M1", source=source, session=session,
+                          event_id=sequence, time=at, observed=now(), clock_ns=time.monotonic_ns(),
+                          capabilities=source + "-1", event=kind, app=app, detail=detail, **extra)
+            print(json.dumps(record), file=out, flush=True)
+
+    def select_mode(mode):
+        nonlocal source
+        source = mode
+        emit("STATUS", "Monitor", f"Source: {source}", coverage=engine.capabilities(source))
 
     try:
         ref = baseline(args.baseline) if args.baseline else None
         if args.save:
             out = args.save.open("x")
         monitor = Monitor(emit, ref)
+        if source != "sampled":
+            select_mode(source)
         if args.replay:
             emit("STATUS", "Monitor", "OFFLINE replay, name-only candidates")
             replay(args.replay, monitor)
@@ -836,7 +838,7 @@ def main():
                 return 0
             emit("STATUS", "Monitor", "Starting live collector")
             try:
-                live(monitor, evidence, args.seconds)
+                engine.watch(monitor, evidence, args, live, select_mode)
             finally:
                 monitor.summary()
             return monitor.result()
@@ -844,6 +846,8 @@ def main():
         return monitor.result()
     except KeyboardInterrupt:
         return 130
+    except engine.Unavailable:
+        return 1
     except (OSError, subprocess.SubprocessError, ValueError, TypeError, KeyError, csv.Error) as exc:
         reason = type(exc).__name__
         if type(exc) is ValueError and str(exc).startswith((

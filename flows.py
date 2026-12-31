@@ -1,0 +1,150 @@
+"""Transport-neutral lifecycle accounting. A source removal need not mean TCP FIN."""
+from collections import Counter, OrderedDict
+from datetime import datetime
+import ipaddress
+
+
+class Flows:
+    def __init__(self, monitor, include_local=False):
+        self.monitor = monitor
+        self.include_local = include_local
+        self.active = {}
+        self.inventory = {}
+        self.processes = OrderedDict()
+        self.serial = 0
+        self.counts = Counter()
+        self.tokens = {}
+        self.next_process = 0
+        self.dropped = 0
+
+    def close(self, source, at, reason):
+        item = self.active.pop(source, None)
+        if not item:
+            return
+        self.monitor.sockets.pop(item["counter"], None)
+        self.monitor.recent.discard(item["counter"])
+        self.counts["closed"] += 1
+        self.monitor.send("END", item["app"], f"flow {item['token']} | {reason}",
+                          at=at, flow=item["token"], reason=reason)
+
+    def subject(self, owner):
+        # Kernel unique IDs are transient join keys, never stored in a report.
+        name = owner["process"]
+        if name not in self.processes:
+            if len(self.processes) >= 4096:
+                stale, _ = self.processes.popitem(last=False)
+                self.tokens.pop(stale, None)
+            self.next_process += 1
+            self.tokens[name] = self.next_process
+            self.processes[name] = (owner["app"], owner["parent"], owner["image"])
+        self.processes.move_to_end(name)
+        chain = []
+        parent = owner["parent"]
+        while parent in self.processes and len(chain) < 12:
+            app, parent, _ = self.processes[parent]
+            chain.append(app)
+        return dict(component=owner["component"], version=owner["version"],
+                    process=self.tokens[name], parent=self.tokens.get(owner["parent"]),
+                    role="shared" if owner["component"] == "shared-host" else "socket-owner",
+                    image=owner["image"], confidence="inferred", method="kernel-path",
+                    parents=chain, root=chain[-1] if chain else None)
+
+    def accept(self, e):
+        # Initial descriptions can contain placeholder zeros. Keep the final
+        # counters from the initial update, never charge them as live growth.
+        if e["kind"] == "flow" and e["initial"]:
+            self.inventory[e["id"]] = e
+            return
+        if e["kind"] == "pulse":
+            for item in self.inventory.values():
+                self.apply(item)
+            self.inventory.clear()
+        elif e.get("id") in self.inventory:
+            self.apply(self.inventory.pop(e["id"]))
+        self.apply(e)
+
+    def apply(self, e):
+        kind = e["kind"]
+        if kind == "gap":
+            self.monitor.loss(e["reason"], e.get("count", 1))
+            return
+        at = datetime.fromtimestamp(e["at"]).astimezone().isoformat(timespec="milliseconds")
+        if kind == "pulse":
+            if e["dropped"] > self.dropped:
+                self.monitor.loss("native pipe drops", e["dropped"] - self.dropped)
+                self.dropped = e["dropped"]
+            for source, item in list(self.active.items()):
+                if item["udp"] and e["at"] - item["last"] >= 60:
+                    self.close(source, at, "UDP idle 60s (estimated)")
+            return
+        source = e["id"]
+        if kind == "end":
+            self.close(source, at, "source removed")
+            return
+        if kind != "flow":
+            raise ValueError("unknown event")
+        owner = e["owner"]
+        app = owner["app"]
+        if not e["port"] or not e["ip"]:
+            if source not in self.active:
+                self.serial += 1
+                self.active[source] = dict(token=self.serial, app=app, peer=None, counter=None,
+                                           udp=True, last=e["at"])
+                self.monitor.loss("unknown UDP destination")
+                self.monitor.send("UNKNOWN", app, f"flow {self.serial} | UDP sent, peer unavailable"
+                                  f" | first sent counter {e['tx']} B", at=at, flow=self.serial,
+                                  subject=self.subject(owner), first_sent=e["tx"], protocol="udp")
+            self.active[source]["last"] = e["at"]
+            return
+        addr = ipaddress.ip_address(e["ip"])
+        addr = getattr(addr, "ipv4_mapped", None) or addr
+        peer = (str(addr), e["port"])
+        proto = e["proto"].lower() + str(addr.version)
+        current = self.active.get(source)
+        if current and current["peer"] != peer:
+            self.close(source, at, "peer changed")
+            current = None
+        if addr.is_multicast or addr.is_unspecified or (not self.include_local and not addr.is_global):
+            return
+        if current is None:
+            self.serial += 1
+            token = self.serial
+            counter = ((app, *peer), owner["process"], proto, token)
+            current = dict(token=token, app=app, peer=peer, counter=counter,
+                           udp=proto.startswith("udp"), states=set(), last=e["at"])
+            self.active[source] = current
+            self.counts["first"] += 1
+        else:
+            token = current["token"]
+        current["last"] = e["at"]
+        old = self.monitor.sockets.get(current["counter"])
+        rx, tx = e["rx"], e["tx"]
+        self.monitor.observe(at, app, owner["process"], proto, token, peer, rx, tx,
+                             owner["component"])
+        fields = dict(at=at, flow=token, protocol=proto, ip=peer[0], port=peer[1],
+                      source_sequence=e["seq"], initial_inventory=bool(e["initial"]),
+                      direction="outbound" if e["state"] == "SynSent" or e["attempts"] else None)
+        label = f"flow {token} | {proto} {peer[0]} port {peer[1]}"
+        if old is None:
+            subject = self.subject(owner)
+            self.monitor.send("FIRST", app, label + " | " + subject["component"] +
+                              (" | startup inventory" if e["initial"] else ""),
+                              **fields, subject=subject, first_received=rx, first_sent=tx)
+        for event, supported in (
+                ("ATTEMPT", e["state"] == "SynSent" or e["attempts"]),
+                ("CONNECTED", e["state"] == "Established" or e["established"]),
+                ("CLOSED", e["state"] == "Closed")):
+            if supported and event not in current["states"]:
+                current["states"].add(event)
+                if e["initial"]:
+                    continue
+                self.counts[event] += 1
+                self.monitor.send(event, app, label, **fields)
+        if old and old != (rx, tx):
+            def delta(value, before):
+                if value is not None and before is not None and value >= before:
+                    return value - before
+            dr, ds = delta(rx, old[0]), delta(tx, old[1])
+            self.monitor.send("TRANSFER", app, label + f" | sent {ds} received {dr} B growth",
+                              **fields, sent_delta=ds, received_delta=dr,
+                              discontinuity=dr is None or ds is None)
