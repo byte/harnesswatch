@@ -210,6 +210,7 @@ class Session:
         self.gaps = self.evidence_gaps = self.unresolved = self.omitted = 0
         self.partial_logs = set()
         self.unassigned = Counter()
+        self.owner_hints = Counter()
         self.udp = {}
         self.bindings = {}
         self.checks = {}
@@ -358,6 +359,7 @@ class Session:
             elif kind == "UNVERIFIED":
                 hint = row.get("subject", {}).get("candidate")
                 hint = hint if hint in reports.APPS else "unknown"
+                self.owner_hints[hint] += 1
                 code = row.get("owner_gap")
                 reason = reports.OWNER_GAPS.get(code, reports.OWNER_GAPS["lookup"])
                 lines = (f"Name hint   {hint}", reason, "Destination withheld")
@@ -503,5 +505,5 @@ class Session:
                         **self.inbox.snapshot(), peers=[replace(p) for p in self.peers.values()],
                         signals=list(self.signals.values()), notices=list(self.notices),
                         coverage=coverage, checks=self.checks, partial_logs=frozenset(self.partial_logs),
-                        unassigned=dict(self.unassigned), bindings=dict(self.bindings),
+                        owner_hints=dict(self.owner_hints), unassigned=dict(self.unassigned), bindings=dict(self.bindings),
                         udp={k: v.snapshot() for k, v in self.udp.items() if k[1] or v.values})

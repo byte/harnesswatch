@@ -1,5 +1,11 @@
 # Platform validation
 
+## Empty Connections view
+
+`python3 -B -m unittest -q test_dashboard test_inbox` passed 42 checks. They include separate retention of process and destination groups, UDP binding peaks, unverified owner notices, no cross-app disclosure and no promotion of name hints to peers.
+
+`uv run --offline --python 3.13 python -Bu verify_dashboard.py --share-log` exercised Aqua on Intel macOS. The initial OpenCode view showed a local history warning without a visible destination. Two controlled clients then made 100 loopback TCP connections and delivered 100 bytes. The dashboard saw 100 attempts and 100 establishments, split the two owners evenly and explained the empty results of the version and UDP filters. The watch remained degraded with partial fixture log reads. A rotated **fixture** verified the share warning. Neither the executable names nor the fixture establish a vendor transmission.
+
 ## Offline suite isolation across hosts
 
 Five CLI tests now select the macOS adapter they mock. Previously the host OS could select a live Linux or Windows collector and run indefinitely during an offline test. The macOS parser imports Unix terminal support only when starting nettop. Discovery with pty, tty, termios, fcntl, resource, pwd and grp unavailable found all 405 tests on macOS. This does not qualify Windows.

@@ -96,6 +96,11 @@ def exercise(client, failure=False, tools=None, share_log=False, report_failure=
                         root.after(100, check)
                         return
                     assert "Partial log 0 new, 1 historical" in ui.note.cget("text")
+                    if not any(p.key[0] == "OpenCode" for p in ui.snapshot["peers"]):
+                        root.update_idletasks()
+                        assert "cannot confirm delivery" in ui.empty.cget("text")
+                        assert ui.empty.winfo_ismapped()
+                        print("History without a visible OpenCode destination")
                     assert not any(a.app == "OpenCode" for a in ui.snapshot["alerts"])
                     # The new share record exists only on the old file.
                     old = log.rename(log.with_suffix(".old"))
@@ -201,7 +206,7 @@ def exercise(client, failure=False, tools=None, share_log=False, report_failure=
                         ui.refresh()
                         assert len(ui.details) == 1
                         ui.upgrade_box.invoke()
-                        assert not ui.details
+                        assert not ui.details and "filters" in ui.empty.cget("text")
                         ui.upgrade_box.invoke()
                         if tools:
                             ui.selectors[0].current(0)
@@ -245,7 +250,7 @@ def exercise(client, failure=False, tools=None, share_log=False, report_failure=
                             assert "Save failed" in preview.notice.cget("text")
                         ui.clear_preview()
                         ui.protocol.set("UDP")
-                        assert not ui.details
+                        assert not ui.details and "filters" in ui.empty.cget("text")
                         ui.protocol.set("TCP")
                         assert ui.details
                         ui.tabs["Inbox"].invoke()

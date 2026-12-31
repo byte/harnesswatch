@@ -137,6 +137,28 @@ def hidden_flags(signals, visible):
             if (s.sensitive or s.sharing) and (s.app, s.origin, s.summary) not in visible]
 
 
+def empty_connections(app, data, grouped):
+    # Groups and destinations have independent retention limits.
+    items = data["groups"].values() if grouped else data["peers"]
+    if any(app in (ALL, p.key[0]) for p in items):
+        return "No connections match these filters"
+    hints = data["owner_hints"]
+    unresolved = sum(hints.values()) if app == ALL else hints.get(app, 0)
+    missing = any(no_peer and app in (ALL, name) for name, no_peer in data["udp"])
+    bound = any(peak and app in (ALL, name) for (name, _), (_, peak) in data["bindings"].items())
+    lines = ["No destination groups to show" if grouped else "No destinations to show"]
+    if missing or bound:
+        lines.append("UDP sockets without a known destination · See Coverage")
+    if unresolved:
+        label = "Unverified owner notices" if app == ALL else "Unverified name matches"
+        lines.append(f"{label} · {unresolved:,} · See Inbox")
+    if any(app in (ALL, s.app) for s in data["signals"]):
+        lines.append("Local records in Evidence cannot confirm delivery")
+    if len(lines) == 1:
+        lines.append("Connections can go unseen · See Coverage")
+    return "\n".join(lines)
+
+
 def empty_evidence(app, data, args):
     if args.network_only:
         return "Local checks are off for this watch"
@@ -884,11 +906,12 @@ class Dashboard:
         else:
             if self.view == "Evidence":
                 msg = empty_evidence(self.app, data, self.args)
-            elif query or (self.view == "Connections" and self.changes.get()):
+            elif self.view == "Connections":
+                msg = empty_connections(self.app, data, self.grouped())
+            elif query:
                 msg = "No matching rows"
             else:
-                msg = {"Connections": "No matching peers observed in this session",
-                       "Inbox": "No matching alerts this watch",
+                msg = {"Inbox": "No matching alerts this watch",
                        "Coverage": "Waiting for the collector"}[self.view]
             self.empty.configure(text=msg, bg=PAPER)
             self.empty.place(relx=.5, rely=.55, anchor="center")

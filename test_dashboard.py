@@ -62,6 +62,38 @@ class DesktopTests(unittest.TestCase):
         self.assertTrue(all(a.important and a.app == "Monitor" and a.target == ("Coverage", ()) for a in alerts))
         self.assertFalse(self.session.snapshot()["peers"])
 
+    def test_empty_connections_explains_uncertainty_without_assigning_a_peer(self):
+        def message(app="OpenCode", grouped=False):
+            return dashboard.empty_connections(app, self.session.snapshot(grouped), grouped)
+        self.assertIn("unseen", message())
+        self.send("HISTORY", signal="share-sync", entries=2)
+        self.send("UNKNOWN", protocol="udp6", flow=3, first_sent=5, first_received=None)
+        for candidate in ("OpenCode", "OpenCode", "PRIVATE"):
+            self.send("UNVERIFIED", "Monitor", subject={"candidate": candidate})
+        text = message()
+        self.assertIn("cannot confirm delivery", text)
+        self.assertIn("UDP sockets", text)
+        self.assertIn("Unverified name matches · 2", text)
+        self.assertIn("notices · 3", message(dashboard.ALL))
+        self.assertNotIn("PRIVATE", repr(self.session.snapshot()["owner_hints"]))
+        self.assertIn("unseen", message("Claude"))
+        self.assertFalse(self.session.snapshot()["peers"])
+        self.first()
+        self.assertIn("filters", message())
+        self.assertIn("filters", message(grouped=True))
+        self.assertIn("unseen", message("Claude", True))
+
+    def test_empty_connections_separates_binding_peaks_and_group_retention(self):
+        self.session.bindings["OpenCode", "udp4"] = (0, 0)
+        self.assertNotIn("UDP", dashboard.empty_connections("OpenCode", self.session.snapshot(), False))
+        self.session.bindings["OpenCode", "udp4"] = (0, 3)
+        with patch.object(model, "MAX_PEERS", 1):
+            self.first()
+            self.send("FIRST", "Claude", ip="127.0.0.1", port=80, protocol="tcp4", flow=2)
+        data = self.session.snapshot(True)
+        self.assertIn("UDP", dashboard.empty_connections("OpenCode", data, False))
+        self.assertIn("filters", dashboard.empty_connections("OpenCode", data, True))
+
     def test_gap_clears_interrupted_flows(self):
         self.first()
         self.send("GAP", interrupted=1)
