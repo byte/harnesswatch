@@ -4,13 +4,11 @@ import ctypes
 import errno
 import hashlib
 import os
-import pty
 import select
 import struct
 import subprocess
 import threading
 import time
-import tty
 import uuid
 from typing import NamedTuple, Optional
 
@@ -242,6 +240,9 @@ class Lifetimes:
 
 
 def feed(seconds, heartbeat):
+    # Portable parser tests import this module without Unix terminal support.
+    import pty
+    import tty
     # A terminal forces line buffering even on a nearly idle machine.
     master, slave = pty.openpty()
     proc = None

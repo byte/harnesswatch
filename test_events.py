@@ -608,7 +608,8 @@ class EventTests(unittest.TestCase):
         def broken(*args):
             yield dict(kind="pulse", at=1234, dropped=0)
             raise engine.Unavailable("interrupted")
-        with patch("engine.helper", return_value=nullcontext()), patch("engine.stream", broken), \
+        with patch("harnesswatch.sys", platform="darwin"), \
+                patch("engine.helper", return_value=nullcontext()), patch("engine.stream", broken), \
                 patch("sys.argv", ["hw", "--network-only"]), patch("harnesswatch.live") as sampled, \
                 redirect_stdout(io.StringIO()):
             self.assertEqual(hw.main(), 1)
@@ -654,7 +655,8 @@ class EventTests(unittest.TestCase):
             helper.assert_not_called()
 
     def test_native_required_does_not_silently_sample(self):
-        with patch("engine.helper", side_effect=engine.Unavailable("test unavailable")), \
+        with patch("harnesswatch.sys", platform="darwin"), \
+                patch("engine.helper", side_effect=engine.Unavailable("test unavailable")), \
                 patch("sys.argv", ["hw", "--network-only", "--backend", "events"]), \
                 patch("harnesswatch.live") as sampled, redirect_stdout(io.StringIO()):
             self.assertEqual(hw.main(), 1)
@@ -662,7 +664,8 @@ class EventTests(unittest.TestCase):
 
     def test_auto_discloses_sampled_fallback(self):
         out = io.StringIO()
-        with patch("engine.helper", side_effect=engine.Unavailable("test unavailable")), \
+        with patch("harnesswatch.sys", platform="darwin"), \
+                patch("engine.helper", side_effect=engine.Unavailable("test unavailable")), \
                 patch("sys.argv", ["hw", "--network-only"]), \
                 patch("harnesswatch.live") as sampled, redirect_stdout(out):
             self.assertEqual(hw.main(), 0)

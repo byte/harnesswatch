@@ -1,5 +1,13 @@
 # Platform validation
 
+## Offline suite isolation across hosts
+
+Five CLI tests now select the macOS adapter they mock. Previously the host OS could select a live Linux or Windows collector and run indefinitely during an offline test. The macOS parser imports Unix terminal support only when starting nettop. Discovery with pty, tty, termios, fcntl, resource, pwd and grp unavailable found all 405 tests on macOS. This does not qualify Windows.
+
+`python3 -B -W error::ResourceWarning -m unittest -q` ran 405 tests with no failures on Intel macOS 14.7.8 (one skip) and in a loopback-only Ubuntu 24.04 x86-64 guest (Python 3.12.3, kernel 6.8.0-31, UID 1000, nine skips). Include native.m in a source-only test copy because the helper cache test reads it.
+
+In that guest, `python3 -Bu verify_portable.py --attempts 25` matched 25/25 held sockets and missed 25/25 deliberately between-sample sockets for each of TCP and UDP on IPv4 and IPv6. Both TCP families verified initial counters and growth. Unconnected UDP sends reached both receivers without a destination being assigned by the sampler. On macOS, `python3 -Bu verify_exec.py --sampled` matched both executable transitions. Each receiver got 18 bytes, with 3 initial bytes, 10 withheld during the transition and 5 subsequent bytes. These are controlled clients, separate from vendor traffic.
+
 ## Conflicting Windows TCP owners
 
 Offline IPv4 and IPv6 fixtures supplied a second process ID at the same endpoints in a different TCP state. The state is part of the Windows EStats input, so the former exact-key check could miss the conflict. Compared with dbf6e9a on the same fixtures, candidate rows fell from four to zero when both processes matched, and from two to zero when only one matched. Both cases previously accepted two counter readings. The new code reports four and two unresolved candidate rows respectively, makes no EStats calls for those rows and reuses the first buffered table to check for conflicts.

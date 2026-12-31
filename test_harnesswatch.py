@@ -318,8 +318,9 @@ class Tests(unittest.TestCase):
         (folder / "b_0").write_bytes(pixel(extra=b"&t=New+session+-+Claude"))
         target = self.home / "local.jsonl"
         args = ["hw", "--scan", "--fields", "--reveal-titles", "--save", str(target)]
-        with patch.object(sys, "argv", args), patch.object(Path, "home", return_value=self.home):
-            output = io.StringIO()
+        output = io.StringIO()
+        with patch.object(sys, "argv", args), patch.object(Path, "home", return_value=self.home), \
+                patch("harnesswatch.sys", platform="darwin", stdout=output):
             with redirect_stdout(output), redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
                 hw.main()
             self.assertFalse(target.exists())
