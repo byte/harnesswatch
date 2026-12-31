@@ -1,11 +1,14 @@
 """Local report inspection, explicit pinning and allowlist-only sharing."""
 from collections import Counter
+from contextlib import contextmanager
 import datetime as dt
 import ipaddress
 import json
 import os
 from pathlib import Path
 import re
+import stat
+import sys
 
 import diagnostics
 import sift_fields
@@ -51,14 +54,14 @@ def valid_signal(app, name):
     return app, name
 
 
-def private_file(path, frozen=False, binary=False):
-    # Traverse using directory handles. Refuse user-controlled symlink parents,
-    # leaf links and existing files, including hard links.
-    path = Path(os.path.abspath(path))
-    parts = path.parts[1:]
+@contextmanager
+def parent_handle(path):
+    # Do not normalize ".." away before verifying the preceding directory.
+    parts = Path(path).absolute().parts[1:]
     if not parts:
-        raise ValueError("invalid output path")
-    if parts[0] in ("tmp", "var", "etc") and Path("/", parts[0]).is_symlink():
+        raise ValueError("invalid report path")
+    if sys.platform == "darwin" and parts[0] in ("tmp", "var", "etc"):
+        # Only fixed macOS aliases, never a caller-supplied redirect.
         parts = ("private", *parts)
     flags = os.O_DIRECTORY | os.O_NOFOLLOW | os.O_RDONLY
     directory = os.open("/", flags)
@@ -67,10 +70,35 @@ def private_file(path, frozen=False, binary=False):
             nxt = os.open(part, flags, dir_fd=directory)
             os.close(directory)
             directory = nxt
-        fd = os.open(parts[-1], os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
-                     0o400 if frozen else 0o600, dir_fd=directory)
+        yield directory, parts[-1]
     finally:
         os.close(directory)
+
+
+def regular_input(path, binary=True):
+    """Read the verified inode, never a replacement link, device or FIFO."""
+    with parent_handle(path) as (directory, name):
+        expected = os.stat(name, dir_fd=directory, follow_symlinks=False)
+        if not stat.S_ISREG(expected.st_mode):
+            raise ValueError("invalid report file")
+        flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_NOCTTY
+        fd = os.open(name, flags, dir_fd=directory)
+    try:
+        current = os.fstat(fd)
+        if not stat.S_ISREG(current.st_mode) or not os.path.samestat(current, expected):
+            raise ValueError("invalid report file, changed during open")
+        if binary:
+            return os.fdopen(fd, "rb")
+        return os.fdopen(fd, "r", newline="", encoding="utf-8-sig")
+    except BaseException:
+        os.close(fd)
+        raise
+
+
+def private_file(path, frozen=False, binary=False):
+    with parent_handle(path) as (directory, name):
+        fd = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+                     0o400 if frozen else 0o600, dir_fd=directory)
     if binary:
         return os.fdopen(fd, "wb", buffering=0)
     return os.fdopen(fd, "w", encoding="utf-8")
@@ -116,13 +144,11 @@ class Journal:
 
 
 def read(path, preview=False):
-    if path.is_symlink() or not path.is_file():
-        raise ValueError("invalid report file")
     tracking = finished = linked = False
     snapshot = source = None
     session = None
     number = 0
-    with path.open("rb") as f:
+    with regular_input(path) as f:
         while True:
             line = f.readline(65537)
             if not line:

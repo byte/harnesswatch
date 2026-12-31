@@ -2,6 +2,7 @@ import contextlib
 import datetime as dt
 import io
 import json
+import os
 from pathlib import Path
 import tempfile
 from types import SimpleNamespace
@@ -379,6 +380,45 @@ class ReportTests(unittest.TestCase):
         self.assertNotRegex(buf.getvalue(), "CANARY|Claude|example|2026")
         with self.assertRaises(ValueError), contextlib.redirect_stdout(io.StringIO()):
             reports.review(self.file, pin=self.dir / "other")
+
+    def test_inputs_refuse_linked_parents_and_nonregular_files(self):
+        shortcut = self.dir / "shortcut"
+        shortcut.symlink_to(self.dir, target_is_directory=True)
+        recording = self.dir / "sample.jsonl"
+        recording.write_text(json.dumps(["2026-01-01", "amp.1", "tcp4", 43,
+                                         "1.1.1.1", 443, 0, 1]) + "\n")
+        csv = self.dir / "legacy.csv"
+        csv.write_bytes(b"\xef\xbb\xbfapp,remote_ip,port\r\nAmp,1.1.1.1,443\r\n")
+        self.assertEqual(hw.baseline(csv), {("Amp", "1.1.1.1", 443)})
+        with self.assertRaises(OSError):
+            hw.baseline(shortcut / csv.name)
+        with self.assertRaises(OSError):
+            hw.replay([shortcut / recording.name], hw.Monitor(lambda *a, **kw: None))
+        with self.assertRaises(OSError):
+            reports.review(shortcut / self.file.name, pin=self.pin)
+        with self.assertRaises(OSError):
+            reports.private_file(shortcut / ".." / self.dir.name / self.pin.name)
+        self.assertFalse(self.pin.exists())
+        fifo = self.dir / "pipe"
+        os.mkfifo(fifo)
+        self.pin.symlink_to(self.file)
+        for item in (self.pin, fifo, self.dir):
+            with self.assertRaisesRegex(ValueError, "invalid report file"):
+                list(reports.read(item))
+
+    def test_input_swap_after_stat_never_reads_replacement(self):
+        replacement = self.dir / "second"
+        replacement.write_text("CANARY")
+        original = os.open
+
+        def swap(name, flags, *args, **kwargs):
+            if name == self.file.name and kwargs.get("dir_fd") is not None:
+                replacement.replace(self.file)
+            return original(name, flags, *args, **kwargs)
+
+        with patch.object(reports.os, "open", side_effect=swap), \
+                self.assertRaisesRegex(ValueError, "changed during open"):
+            list(reports.read(self.file))
 
     def test_no_symlink_output_or_overwrite(self):
         link = self.dir / "shortcut"

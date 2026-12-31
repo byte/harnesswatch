@@ -283,7 +283,7 @@ def parse_nettop(stream, monitor, tick):
 def replay(paths, monitor):
     for path in paths:
         monitor.sockets.clear()
-        with path.open("rb") as src:
+        with reports.regular_input(path) as src:
             for n, line in enumerate(iter(lambda: src.readline(65537), b""), 1):
                 try:
                     if len(line) > 65536:
@@ -946,7 +946,7 @@ def live(monitor, evidence, seconds):
 def baseline(path):
     peers = set()
     if path.suffix.lower() == ".csv":
-        with path.open() as f:
+        with reports.regular_input(path, binary=False) as f:
             for row in csv.DictReader(f):
                 peers.add((row["app"], row["remote_ip"], int(row["port"])))
     else:

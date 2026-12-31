@@ -304,6 +304,10 @@ A format-only check of the existing capped windows found 21,225 JSON-shaped Amp 
 
 Controlled tests exercise complete and partial records, valid and out-of-range HTTP codes, quoted and nested message text, duplicate JSON keys, malformed and oversized candidates, incomplete first lines at the read limit, short reads, same-inode rewrites, truncation and rotation. No real logs or arbitrary message fragments are kept here.
 
+### Input file safety
+
+The IP-restricted CLI exercised 59 live FIRST events, pinning and counts export, plus malformed replay and refused overwrite. The separate local scan found eight history events and one coverage warning. The six loopback denial controls passed. As with the earlier test, this does not independently trace all DNS operations. File tests cover a linked parent directory including a path containing `..`, leaf symlinks, a FIFO, a directory, a regular file replaced between metadata inspection and open, and legacy CSV with and without a byte-order mark.
+
 ### Journal coverage references
 
 Two six-second production network-only watches followed by private review validated every source and snapshot reference. The native session recorded 141 rows with snapshots at events 1, 3 and 136. The sampled session recorded 24 rows with snapshots at events 1, 6 and 19. The first status in both was untested. The native collector transitioned to verified and the sampled collector to sampled. The interrupted-provider test now also checks the final unavailable snapshot and reference on a preview-only report. The write-limit and provider-stop tests retained two and 79 complete rows respectively. Tests cover stale links, mode changes, missing coverage, legacy reports and a CLI replay.
@@ -357,7 +361,7 @@ A healthy 32-second session recorded 83 flows across all four apps and matched a
 - A separate network-only run tracked 354 flows over 604.8 seconds while other loopback tests were active. The command used 84.38 user and 26.20 system CPU seconds and peaked at about 68 MiB RSS as reported by macOS time. This includes startup and compilation. It overlapped the deliberately short process test, and the older helper flagged 49 identity gaps. It was a busy workload, so the proposed idle CPU budget remains unverified.
 - A sampled fallback run recorded 847 socket rows over 16 headers. Across 12 first peers, p50/p95/p99 time from header receipt to notification dispatch was 168/173/173 ms. Header cadence was 996/1179/1179 ms. This omits connections entirely between samples. No sampled completeness claim follows.
 - Pausing a dedicated helper for 6.25 seconds produced a delayed-heartbeat notice and a recovery. The reader continues draining during the grace period and fails if an active source has no heartbeat for 30 seconds.
-- The local regression suite includes 118 tests for the CLI, source failure, process identity, flow state, counters, report permissions, baseline comparisons, cache and WAL evidence, privacy and replay.
+- The local regression suite includes 120 tests for the CLI, source failure, process identity, flow state, counters, report permissions, baseline comparisons, cache and WAL evidence, privacy and replay.
 
 ## Boundaries
 
