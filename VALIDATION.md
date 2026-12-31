@@ -33,6 +33,22 @@ In the offline Ubuntu 24.04 guest, the sampler matched one held client and the e
 | Windows | Offline IPv4 and IPv6 IP Helper byte layouts, truncated rows, owner refusal and path validation on macOS. | Windows 11 x64 and ARM64, API calls, ACLs, reparse refusal, Ctrl+C, each real app, native trace comparison and sampling miss rates. |
 | Linux | Non-root CLI in an isolated Ubuntu 24.04 x86-64 guest. Dual-stack socket tables, connected and unconnected UDP, TCP_INFO, optional native TCP and UDP attempts, loopback receiver comparison, controlled executable names, review and file modes. | Actual vendor apps and helpers, full Ubuntu installations, Fedora, ARM64, resource targets and adverse environments. |
 
+### M2 variant evidence at 293d305
+
+The CLI ports are available for development. No Linux or Windows vendor variant has passed the release gate. Each row still needs versioned, independent observations across cold start, idle, an approved task, helpers and shutdown on the target OS. The Linux guest results below use controlled executable names. Windows results use offline recognition and API fixtures.
+
+| Variant | Ubuntu 24.04 x86-64 guest | Windows 11 x64 and ARM64 |
+|---|---|---|
+| Claude Code CLI | `claude` and numeric version path observed. Version changes detected. | `claude.exe` recognized offline. |
+| Claude Desktop | No separate desktop identification. | Name alone cannot distinguish desktop and CLI. |
+| Codex CLI | `codex` observed. | `codex.exe` recognized offline. |
+| Codex desktop and shared ChatGPT | No separate desktop identification. `chatgpt` excluded. | `ChatGPT.exe` tagged as a shared host. No per-client attribution. |
+| Amp CLI | `amp` observed. Wrapper coverage open. | `amp.exe` recognized offline. |
+| Antigravity CLI and IDE | `agy` and `antigravity` observed. Generic language servers excluded. | Both exact executable names recognized offline. Helper ownership open. |
+| OpenCode CLI | `opencode` observed under load. Log reader verified with a fixture. | `opencode.exe` recognized offline. Log handle and parser fixtures only. |
+
+A candidate match cannot establish authenticity or identify a script behind a generic interpreter. QA-01 with genuine installations, broader platform coverage, OS permission changes, resource targets and actual Windows execution remain open. Keep the CLI results separate from any desktop development checks.
+
 The Linux adapter uses the [network namespace view](https://man7.org/linux/man-pages/man5/proc_pid_net.5.html) and the [procfs socket table format](https://docs.kernel.org/networking/proc_net_tcp.html). Queue lengths are excluded from transfer counts. The kernel documents these TCP tables as deprecated. For TCP only, a [socket diagnostics query](https://man7.org/linux/man-pages/man7/sock_diag.7.html) for one endpoint pair requests [TCP_INFO](https://github.com/torvalds/linux/blob/v6.8/include/uapi/linux/tcp.h). The collector checks kernel sender, sequence, endpoints, UID and inode, then rechecks the descriptor and process. Socket cookies distinguish replacements in memory. Only counts reach the report. The collector stops issuing queries after 100 ms per pass, with a 25 ms socket timeout. Run `python3 -B -m unittest -q test_portable test_linuxdiag` for offline checks including mismatches, partial frames, permission errors and reuse. Initial and later readings were verified on held loopback sockets in the guest below. Retransmissions and other kernels remain unqualified.
 
 Windows uses [TCP tables with owner information](https://learn.microsoft.com/en-us/windows/win32/api/iphlpapi/nf-iphlpapi-getextendedtcptable) and [process times](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-getprocesstimes). The [UDP owner row](https://learn.microsoft.com/en-us/windows/win32/api/udpmib/ns-udpmib-mib_udprow_owner_pid) has no remote peer. Reports request [OBJ_DONT_REPARSE](https://learn.microsoft.com/en-us/windows/win32/api/ntdef/ns-ntdef-_object_attributes) for the entire path below the drive root. Run `py -3 -B -m unittest -q test_windows test_portable` on Windows. The NTFS test is skipped elsewhere.
