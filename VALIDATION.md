@@ -512,7 +512,17 @@ Separately, three invocations each of `amp --version`, `codex --version`, `claud
 
 ### Process-level passive comparison
 
-Run `python3 -B verify_apps.py` for three passive trials with five numeric lsof snapshots each. It starts no vendor applications and sends no prompts. It compares the native helper with independently sampled established public TCP sockets by family, kernel process lifetime, start time, executable UUID when available, local port and remote endpoint. A socket present in multiple snapshots counts once within its trial. It prints aggregate counts only. Status 1 flags a mismatch or observer socket and 2 flags incomplete evidence, including missing application samples or image IDs.
+Run `python3 -B verify_apps.py --quick` for two passive snapshots or omit `--quick` for three trials with five snapshots each. Neither mode launches vendor applications or sends prompts. The verifier prints aggregate counts, roles and available numeric versions reported by the helper. Versions do not prove publisher identity.
+
+Each numeric lsof read samples established public TCP sockets. The process must be stable across the read. The verifier compares family, kernel process lifetime, start time, executable UUID when available, local port and remote endpoint. Each observation needs a unique helper lifetime overlapping the read on the same monotonic clock, with a matching component role. A tuple counts once per trial and must match in every covered read where it appears. Callback times are approximate. The two sources share process classification logic. Neither the snapshots nor their agreement can establish short-flow coverage or payload contents.
+
+* Exit 1 flags a missing match, timing or role mismatch, or an observer socket.
+* Exit 2 flags incomplete evidence, including ambiguous matches, unstable owners, missing image IDs, incomplete pulse coverage, source notices or a family with no attributable public TCP sample. A shared host alone cannot establish app coverage.
+* Exit 0 covers these checks only. Startup, interactive tasks, shutdown and UDP need separate evidence.
+
+The quick macOS check matched 98/98 observations in two covered reads, representing 49 distinct tuples. Claude accounted for 1, Codex 20, Amp 25 and Antigravity 3. All three Antigravity sockets were attributed to the language server and lacked executable UUIDs. OpenCode had no stable candidate. Exit 2, zero unstable observations, source notices or observed verifier/helper Internet sockets.
+
+The earlier trials below used trial-wide matching across four families. Their counts do not establish agreement in each window.
 
 | Trial | Claude | Codex | Amp | Antigravity | Total | Missing image ID |
 |---|---:|---:|---:|---:|---:|---:|

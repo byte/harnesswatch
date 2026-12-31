@@ -178,6 +178,8 @@ During live monitoring, a large cache inventory is read in passes. Each pass bud
 
 The native adapter uses the private macOS NetworkStatistics framework, loaded dynamically in a separate process. Apple can change this interface. A successful heartbeat demonstrates that the event source is responding. It cannot establish complete traffic coverage. See [validation and limitations](VALIDATION.md).
 
+For a short macOS diagnostic, run `python3 -B verify_apps.py --quick`. It checks the event helper against two snapshots of existing public TCP connections without launching apps or sending prompts. It prints counts, roles and available numeric versions. [Read the exit codes](VALIDATION.md#process-level-passive-comparison) before interpreting a match. This check cannot see payloads or establish what happened between snapshots.
+
 The helper requests up to 4 MiB on its own NetworkStatistics receive socket. Check the actual size with `--backend events --capabilities`. It does not modify system defaults. A system delivery GAP means macOS failed to deliver one or more statistics messages to a listener on this Mac. It cannot identify the listener, affected apps or number of missing connections. Reports keep these per-stage counters separate from helper pipe loss. Missing diagnostics or a low buffer limit cannot establish full coverage.
 
 ### Optional dedicated tools on macOS
