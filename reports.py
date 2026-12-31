@@ -346,6 +346,106 @@ def changes(pinned, peer, current_row):
     return index.compare(peer, attributes(current_row))
 
 
+# Only allowlisted statuses enter a pin. Never trust report reason strings.
+FEATURES = ("collector", "owner", "direction", "open", "close", "bytes",
+            "tcp4", "tcp6", "udp4", "udp6", "udp-sendto")
+CAPABILITY_STATES = ("verified", "sampled", "unavailable", "permission denied", "untested")
+
+
+def checked_snapshot(snapshot):
+    if (not isinstance(snapshot, dict) or set(snapshot) != {"source", *FEATURES}
+            or snapshot["source"] not in ("events", "sampled")
+            or any(snapshot[name] not in CAPABILITY_STATES for name in FEATURES)):
+        raise ValueError("invalid report collector snapshot")
+    return snapshot
+
+
+def collector_snapshot(source, fields):
+    coverage = fields.get("coverage")
+    if source not in ("events", "sampled") or coverage is None:
+        return None
+    if not isinstance(coverage, dict):
+        raise ValueError("invalid report coverage")
+    if any(name not in coverage for name in FEATURES):
+        return None  # Older reports may only describe some capabilities.
+    if any(not isinstance(coverage[name], dict) for name in FEATURES):
+        raise ValueError("invalid report coverage")
+    return checked_snapshot(dict(source=source, **{k: coverage[k].get("status") for k in FEATURES}))
+
+
+def coverage_changes(before, after):
+    if before["source"] != after["source"]:
+        return [f"collector changed from {before['source']} to {after['source']}"]
+    return [f"{name} observation changed from {before[name]} to {after[name]}"
+            for name in FEATURES if before[name] != after[name]]
+
+
+class CaptureHealth:
+    """Bounded summary of coverage evidence, separate from app signals."""
+    def __init__(self):
+        self.snapshot = self.reference = None
+        self.metrics = {}
+        self.peak = {}
+
+    def record(self, row):
+        def measured(value):
+            if type(value) is not int or not 0 <= value < 2**64:
+                raise ValueError("invalid report coverage count")
+            return value
+
+        if row["event"] == "STATUS":
+            snapshot = collector_snapshot(row.get("source"), row)
+            if snapshot:
+                if self.snapshot and self.snapshot["source"] != snapshot["source"]:
+                    self.metrics.clear()
+                self.snapshot = snapshot
+            if "reference_collector" in row:
+                self.reference = checked_snapshot(row["reference_collector"])
+            for key, label in (("interval", "coverage interval"),
+                               ("late_first_sightings", "late first sightings"),
+                               ("sources_without_metadata", "sources removed without metadata"),
+                               ("sample", "samples"), ("sample_interval_ms", "last sample interval ms")):
+                if row.get(key) is not None:
+                    self.metrics[label] = measured(row[key])
+            losses = row.get("losses", {})
+            if not isinstance(losses, dict):
+                raise ValueError("invalid report losses")
+            for key, label in (("sequence", "missing native sequence numbers"),
+                               ("native pipe drops", "dropped native frames"),
+                               ("owner discontinuity", "owner changes or revalidation failures"),
+                               ("unresolved", "unresolved sampled rows"),
+                               ("late native heartbeat", "late heartbeats"),
+                               ("malformed", "malformed rows")):
+                if key in losses:
+                    self.metrics[label] = measured(losses[key])
+        elif row["event"] == "GAP":
+            for key, label in (("queue_delay_ms", "output delay ms"),
+                               ("heartbeat_age_ms", "heartbeat age ms"),
+                               ("interrupted", "interrupted observations")):
+                if key in row:
+                    self.peak[label] = max(self.peak.get(label, 0), measured(row[key]))
+            if row.get("system_delivery_failures"):
+                label = "host delivery warnings across all listeners"
+                self.metrics[label] = self.metrics.get(label, 0) + 1
+
+    def show(self, counts):
+        if self.snapshot:
+            snap = self.snapshot
+            print("Collector", snap["source"], "| last status", snap["collector"],
+                  "| observed features do not establish completeness")
+            print(" ", " | ".join(f"{name} {snap[name]}" for name in FEATURES[1:]))
+            if self.reference:
+                for change in coverage_changes(self.reference, snap):
+                    print("  vs reference |", change)
+        if counts["GAP"] or counts["UNKNOWN"] or counts["UNVERIFIED"]:
+            print(f"Coverage | {counts['GAP']} notices | {counts['UNKNOWN']} unknown destinations"
+                  f" | {counts['UNVERIFIED']} unverified owners | missing connections unknown")
+        for label, value in self.metrics.items():
+            print(f"  {label} {value}")
+        for label, value in self.peak.items():
+            print(f"  Peak reported {label} {value}")
+
+
 class Comparison:
     def __init__(self, args):
         self.profile = label(args.profile)
@@ -358,6 +458,7 @@ class Comparison:
         self.signals = set()
         self.evidence_enabled = not getattr(args, "network_only", False)
         self.reference_evidence = None
+        self.reference_collector = None
         self.reference_sift = {}
         self.reference_checks = None
         self.last_checks = None
@@ -370,6 +471,8 @@ class Comparison:
                     if self.reference_evidence is not None or type(item.get("enabled")) is not bool:
                         raise ValueError("invalid report signal reference")
                     self.reference_evidence = item["enabled"]
+                    if "collector_snapshot" in item:
+                        self.reference_collector = checked_snapshot(item["collector_snapshot"])
                     if "diagnostic_states" in item:
                         if not self.reference_evidence:
                             raise ValueError("invalid report diagnostic reference")
@@ -392,16 +495,25 @@ class Comparison:
         fields.update(profile=self.profile, workload=self.workload, scope=self.scope)
         if kind == "STATUS":
             fields["evidence_enabled"] = self.evidence_enabled
+            result = []
+            # A short watch may see fewer protocols. Compare the final
+            # observations only, never the initial untested snapshot.
+            if self.reference_collector and "active" in fields:
+                snapshot = collector_snapshot(source, fields)
+                if snapshot:
+                    fields["reference_collector"] = self.reference_collector
+                    result.extend(coverage_changes(self.reference_collector, snapshot))
             if (self.reference_evidence is not None and self.evidence_enabled != self.reference_evidence
                     and "coverage" not in self.notified):
                 self.notified.add("coverage")
-                return ["evidence coverage changed"]
+                result.append("evidence coverage changed")
             if self.reference_checks and self.evidence_enabled and "diagnostic_reads" in fields:
                 states = {k: v["state"] for k, v in fields["diagnostic_reads"].items()}
                 fields["reference_checks"] = self.reference_checks
                 if states != self.last_checks:
                     self.last_checks = states
-                    return diagnostics.changes(self.reference_checks, states)
+                    result.extend(diagnostics.changes(self.reference_checks, states))
+            return result
         if kind in ("HISTORY", "LOG", "CACHE", "MARKER") and fields.get("signal"):
             key_signal = valid_signal(app, fields["signal"])
             signal = key_signal[1]
@@ -591,6 +703,7 @@ class PeerBytes:
 
 def review(path, pin=None, share=None):
     counts = Counter()
+    capture = CaptureHealth()
     peers = {}
     counters = {}
     unassigned = {}
@@ -621,6 +734,8 @@ def review(path, pin=None, share=None):
         if not isinstance(row.get("time"), str) or not isinstance(row.get("session", ""), str):
             raise ValueError("invalid report timestamp or session")
         sessions.add(row.get("session"))
+        if kind in ("STATUS", "GAP"):
+            capture.record(row)
         if kind == "STATUS" and "diagnostic_reads" in row:
             checks = tuple(diagnostics.describe(row["diagnostic_reads"]))
             check_states = {k: v["state"] for k, v in row["diagnostic_reads"].items()}
@@ -750,6 +865,7 @@ def review(path, pin=None, share=None):
         with private_file(share) as f:
             print(safe, file=f)
         return
+    capture.show(counts)
     if checks:
         print("Last local checks | ages at capture, not signal delivery times")
         for line in checks:
@@ -798,6 +914,8 @@ def review(path, pin=None, share=None):
             if enabled:
                 reference = dict(schema=1, event="SIGNALS", enabled=True in enabled,
                                  signals=sorted(signals))
+                if capture.snapshot:
+                    reference["collector_snapshot"] = capture.snapshot
                 if check_states and reference["enabled"]:
                     reference["diagnostic_states"] = check_states
                 for signal, field in SIFT_KEYS.items():

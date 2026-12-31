@@ -393,6 +393,10 @@ A six-header `--backend sampled --network-only --seconds 6 --save` watch of the 
 
 The 93 collector, event and report tests passed, including tuple reuse after absence, counter decreases, missing sample data, PID changes, clock resets, legacy reports and duplicate prevention.
 
+## Collector changes in private review
+
+Two passive network-only watches on the Intel Mac produced 57 FIRST records with events (two seconds requested) and 52 with sampling (three seconds requested). The second watch used a pin from the first. Both live output and private review identified the change to sampling. The reference stayed byte-identical and a separate export contained only schema and counts. These were different observation windows and cannot measure missed connections. Synthetic report tests exercise invalid counts, untrusted reasons and protocol observations.
+
 ## Baseline size and live comparison
 
 A controlled 10,000-row JSONL reference used one app, distinct numeric destinations and one version per peer. Over 40 repeated exact matches, process CPU time for `Comparison.annotate` fell from 107,738/119,948 µs to 84.5/322 µs at p50/p95. Parsing and preparing the reference increased from 418 to 1,381 ms. This is a synthetic lookup benchmark. The structural regression checks that comparison does not reparse other peers, and a CLI check verifies a single JSONL read with both legacy and pinned reports.

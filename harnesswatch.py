@@ -979,6 +979,7 @@ def live(monitor, evidence, seconds):
         monitor.send("STATUS", "Monitor", f"{monitor.observations:,} socket observations in "
                      f"{time.monotonic()-start:.1f}s{suffix}", interval=samples.interval,
                      active=len(samples.active), sample=headers, last_sample=last_wall,
+                     losses=dict(monitor.losses),
                      sample_interval_ms=cadence_ms,
                      sample_age_ms=round((time.monotonic() - last_header) * 1000) if headers else None,
                      **snapshot)

@@ -28,6 +28,44 @@ class ReportTests(unittest.TestCase):
                         detail="CANARY", destination=dict(host="service.example", operator="old"))
         self.file.write_text(json.dumps(self.row) + "\n")
 
+    def test_coverage_review_and_pin_use_only_final_enums(self):
+        coverage = hw.engine.capabilities("events", {"udp4"}, ready=True)
+        coverage["owner"]["reason"] = "CANARY"
+        status = dict(event="STATUS", time=self.row["time"], source="events", schema=1,
+                      session="s", coverage=coverage, evidence_enabled=False,
+                      losses={"sequence": 7, "CANARY": 3})
+        rows = [self.row, status, dict(status, event="GAP", queue_delay_ms=630)]
+        self.file.write_text("".join(json.dumps(r) + "\n" for r in rows))
+        share = self.dir / "counts"
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            reports.review(self.file, pin=self.pin)
+            reports.review(self.file, share=share)
+        self.assertIn("missing native sequence numbers 7", out.getvalue())
+        self.assertIn("Peak reported output delay ms 630", out.getvalue())
+        self.assertNotIn("CANARY", out.getvalue() + self.pin.read_text())
+        self.assertEqual(set(json.loads(share.read_text())), {"schema", "counts"})
+        ref = reports.Comparison(SimpleNamespace(profile="work", workload="test", context=None,
+                                                baseline=self.pin, network_only=True, include_local=False))
+        fields = dict(coverage=hw.engine.capabilities("events", ready=True))
+        self.assertEqual(ref.annotate("events", "STATUS", "Monitor", fields), [])
+        fields["active"] = 0
+        self.assertEqual(ref.annotate("events", "STATUS", "Monitor", fields),
+                         ["udp4 observation changed from verified to untested"])
+        fields["coverage"] = hw.engine.capabilities("sampled", ready=True)
+        self.assertEqual(ref.annotate("sampled", "STATUS", "Monitor", fields),
+                         ["collector changed from events to sampled"])
+
+    def test_reject_untrusted_capture_fields(self):
+        for value in (False, -1, "CANARY", 2**64):
+            with self.assertRaises(ValueError):
+                reports.CaptureHealth().record(dict(event="GAP", heartbeat_age_ms=value))
+        for changes in (dict(owner="CANARY"), dict(extra="CANARY"), dict(source="CANARY")):
+            snapshot = dict.fromkeys(reports.FEATURES, "untested")
+            snapshot["source"] = "events"
+            snapshot.update(changes)
+            with self.assertRaises(ValueError):
+                reports.CaptureHealth().record(dict(event="STATUS", reference_collector=snapshot))
+
     def test_sampled_review_counts_new_lifecycles_once_and_preserves_legacy(self):
         peer = dict(self.row, event="KNOWN", source="sampled", first_sent=5, first_received=7)
         first = dict(peer, event="FIRST", flow=1)
