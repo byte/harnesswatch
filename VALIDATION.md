@@ -157,6 +157,12 @@ The same build passed the unchanged and both executable handoff scenarios. Three
 
 ### Stress and UDP counter reconciliation
 
+Run `python3 -B verify_stress.py` after preparing the helper. The verifier uses the production buffered reader and flow engine with a test-only process filter. It checks loopback UDP datagrams against actual sender endpoints and reconciles the multiset of observed sender ports. It measures the time to an empty active set at a refresh begun after sending stopped. Terminal rendering, vendor attribution and local diagnostics are outside this test. A failed load, missing byte, mismatched port, counter discontinuity or recovery over ten seconds fails the gate. Other warnings return 2.
+
+An initial direct-reader test accounted for all 60,000 sockets, removals and bytes in 73.881 s with one gap notice. That generator reached only 812.11/s, below target. The buffered verifier sustained 1,000.00/s for 60.000 s at peak one-minute host load 11.81. It matched 60,000 FIRST and END events with no missing or extra port occurrences, no warnings or system failures. It counted 34,654 initial sent bytes and 25,346 bytes of sent growth. Recovery took 0.998 s. The longest heartbeat interval was 1.004 s. Peak driver and child RSS were 24.06 and 3.14 MiB. Scheduling and the test driver differed, so this does not isolate a cause of the earlier rate shortfall.
+
+Both address families passed `python3 -B verify_udp.py` with five initial sent bytes and 18 further bytes spanning three receiver-confirmed datagrams. An eight-second passive network watch recorded 71 FIRST events and totals for four families. Native callback, pipe read and CLI ready timestamps were ordered on every FIRST and the structured sent-growth values agreed with the text. Tests independently distinguish missing measurements from measured zero and cover filtered UDP peers and counter resets.
+
 With the lifetime changes, a separate run delivered 60,000 one-byte IPv4 UDP datagrams on 60,000 connected sockets in 60.006 seconds (999.91/s). The receiver validated each byte. The flow engine reported 60,000 FIRST and 60,000 END events, no gaps or system delivery failures, zero active entries at the next heartbeat after transmission (0.997 seconds) and a maximum heartbeat interval of 1.048 seconds. Peak RSS reported by getrusage was 19.09 MiB for the Python driver and 3.48 MiB for the child. This used an in-memory counter sink and excluded rendering and evidence scans. The six-case workload ran concurrently.
 
 One unconnected IPv6 UDP socket sent three datagrams of 5, 7 and 11 bytes at 1.3-second intervals. The receiver confirmed 23 bytes. The event engine showed an UNKNOWN udp6 record with five initial bytes, TRANSFER increments of seven and eleven, and an END with no peer entering the baseline. This reconciles socket counters only. Multiple destinations could share the same socket.
@@ -341,7 +347,7 @@ A healthy 32-second session recorded 83 flows across all four apps and matched a
 - A separate network-only run tracked 354 flows over 604.8 seconds while other loopback tests were active. The command used 84.38 user and 26.20 system CPU seconds and peaked at about 68 MiB RSS as reported by macOS time. This includes startup and compilation. It overlapped the deliberately short process test, and the older helper flagged 49 identity gaps. It was a busy workload, so the proposed idle CPU budget remains unverified.
 - A sampled fallback run recorded 847 socket rows over 16 headers. Across 12 first peers, p50/p95/p99 time from header receipt to notification dispatch was 168/173/173 ms. Header cadence was 996/1179/1179 ms. This omits connections entirely between samples. No sampled completeness claim follows.
 - Pausing a dedicated helper for 6.25 seconds produced a delayed-heartbeat notice and a recovery. The reader continues draining during the grace period and fails if an active source has no heartbeat for 30 seconds.
-- The local regression suite includes 107 tests for the CLI, source failure, process identity, flow state, counters, report permissions, baseline comparisons, cache and WAL evidence, privacy and replay.
+- The local regression suite includes 109 tests for the CLI, source failure, process identity, flow state, counters, report permissions, baseline comparisons, cache and WAL evidence, privacy and replay.
 
 ## Boundaries
 

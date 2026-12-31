@@ -204,6 +204,35 @@ class EventTests(unittest.TestCase):
             self.f.subject(dict(child, process=19, parent=3))
             self.assertIsNone(self.f.subject(child)["parent"])
 
+    def test_totals_distinguish_missing_first_single_read_and_measured_zero(self):
+        self.f.accept(dict(row(tx=0), rx=None))
+        self.m.summary()
+        first = next(fields for kind, fields in self.events if kind == "TOTAL")
+        self.assertEqual(first["initial_sent"], 0)
+        self.assertIsNone(first["sent_growth"])
+        self.assertIsNone(first["initial_received"])
+        self.assertIsNone(first["received_growth"])
+        self.f.accept(row(tx=0))
+        self.f.accept(dict(row(tx=0), rx=22))
+        self.m.summary()
+        last = [fields for kind, fields in self.events if kind == "TOTAL"][-1]
+        self.assertEqual(last["sent_growth"], 0)
+        self.assertEqual(last["received_growth"], 3)
+        self.assertEqual(last["initial_received"], 19)
+        self.assertEqual(last["incomplete_counter_observations"], 2)
+
+    def test_totals_never_add_hidden_udp_growth_or_merge_resets(self):
+        self.f.accept(dict(row(proto="UDP", tx=10), rx=30))
+        self.f.accept(dict(row(proto="UDP", tx=100, port=0), rx=200))
+        self.f.accept(dict(row(proto="UDP", tx=105), rx=220))
+        self.f.accept(dict(row(proto="UDP", tx=110), rx=223))
+        self.f.accept(dict(row(proto="UDP", tx=1), rx=2))
+        self.m.summary()
+        result = next(fields for kind, fields in self.events if kind == "TOTAL")
+        self.assertEqual((result["initial_sent"], result["initial_received"]), (11, 32))
+        self.assertEqual((result["sent_growth"], result["received_growth"]), (5, 3))
+        self.assertEqual(result["incomplete_counter_observations"], 2)
+
     def test_local_filter_and_counter_reset(self):
         e = row()
         e["ip"] = "::ffff:127.0.0.1"

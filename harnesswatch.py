@@ -105,6 +105,8 @@ class Monitor:
         self.seen = set()
         self.traffic = collections.Counter()
         self.initial = collections.Counter()
+        self.initial_received = collections.Counter()
+        self.discontinuities = collections.Counter()
         self.sockets = {}
         self.recent = set()
         self.observations = 0
@@ -131,13 +133,22 @@ class Monitor:
         self.recent.add(sock)
         # The first counter includes bytes sent before observation. Preserve
         # it separately, including sockets whose values never change.
-        if tx is not None and not (prior_socket and prior_socket[1] is None):
-            if old is None or old[1] is None or tx < old[1]:
-                self.initial[app] += tx
+        interrupted = False
+        for i, (value, initial, growth) in enumerate((
+                (rx, self.initial_received, self.received), (tx, self.initial, self.traffic))):
+            if value is None or (prior_socket and prior_socket[i] is None):
+                # An unknown/filtered preceding UDP peer can account for the
+                # entire counter. Do not add it to a known peer's totals.
+                interrupted = True
+            elif old is None:
+                initial[app] += value
+            elif old[i] is None or value < old[i]:
+                initial[app] += value
+                interrupted = True
             else:
-                self.traffic[app] += tx - old[1]
-        if old and rx is not None and old[0] is not None and rx >= old[0]:
-            self.received[app] += rx - old[0]
+                growth[app] += value - old[i]
+        if interrupted:
+            self.discontinuities[app] += 1
         if key in self.seen:
             return
         self.seen.add(key)
@@ -167,9 +178,19 @@ class Monitor:
         for app in APPS:
             count = sum(k[0] == app for k in self.seen)
             if count:
-                self.send("TOTAL", app, f"{count} peers | {self.traffic[app]:,} B sent growth"
-                          f" | {self.received[app]:,} B received growth"
-                          f" | {self.initial[app]:,} B sent at first sight or reset")
+                def size(counter):
+                    return f"{counter[app]:,} B" if app in counter else "unknown"
+
+                breaks = self.discontinuities[app]
+                partial = f" | {breaks:,} incomplete counter observations" if breaks else ""
+                self.send("TOTAL", app, f"{count} peers | {size(self.traffic)} sent growth"
+                          f" | {size(self.received)} received growth"
+                          f" | {size(self.initial)} sent at first sight or reset"
+                          f" | {size(self.initial_received)} received at first sight or reset{partial}",
+                          peers=count, sent_growth=self.traffic.get(app),
+                          received_growth=self.received.get(app), initial_sent=self.initial.get(app),
+                          initial_received=self.initial_received.get(app), counter_scope="socket",
+                          incomplete_counter_observations=breaks)
             else:
                 self.send("GAP", app, "No matched public sockets in sample")
 

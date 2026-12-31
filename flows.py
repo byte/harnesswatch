@@ -12,6 +12,10 @@ def delta(value, before):
         return value - before
 
 
+def byte_count(value):
+    return "unknown" if value is None else f"{value} B"
+
+
 class Flows:
     def __init__(self, monitor, include_local=False):
         self.monitor = monitor
@@ -242,7 +246,7 @@ class Flows:
                                            udp=True, last=e["at"], counters=counters)
                 self.monitor.loss("unknown UDP destination")
                 self.monitor.send("UNKNOWN", app, f"flow {self.serial} | {proto} sent, peer unavailable"
-                                  f" | first sent counter {e['tx']} B", flow=self.serial,
+                                  f" | first sent counter {byte_count(e['tx'])}", flow=self.serial,
                                   subject=self.subject(owner), first_sent=e["tx"],
                                   first_received=e["rx"], **fields)
             item = self.active[source]
@@ -253,7 +257,7 @@ class Flows:
                 item["counters"] = counters
                 self.monitor.send("TRANSFER", app,
                                   f"flow {item['token']} | {proto} peer unavailable | "
-                                  f"sent {ds} received {dr} B growth", flow=item["token"],
+                                  f"sent {byte_count(ds)} received {byte_count(dr)} growth", flow=item["token"],
                                   sent_delta=ds, received_delta=dr, **fields,
                                   discontinuity=dr is None or ds is None)
             return
@@ -327,7 +331,7 @@ class Flows:
                 # A callback may cover multiple datagrams on either side of
                 # the transition. Keep this delta off both peer records.
                 self.monitor.send("TRANSFER", app, f"{proto} socket across peer intervals | "
-                                  f"sent {ds} received {dr} B growth | peer unavailable",
+                                  f"sent {byte_count(ds)} received {byte_count(dr)} growth | peer unavailable",
                                   at=at, protocol=proto, interval=self.interval,
                                   prior_flow=previous, next_flow=token, source_sequence=e["seq"],
                                   counter_scope="socket", destination_known=False,
@@ -349,6 +353,6 @@ class Flows:
                 self.monitor.send(event, app, label, **fields)
         if old and old != (rx, tx):
             dr, ds = delta(rx, old[0]), delta(tx, old[1])
-            self.monitor.send("TRANSFER", app, label + f" | sent {ds} received {dr} B growth",
+            self.monitor.send("TRANSFER", app, label + f" | sent {byte_count(ds)} received {byte_count(dr)} growth",
                               **fields, sent_delta=ds, received_delta=dr,
                               discontinuity=dr is None or ds is None)

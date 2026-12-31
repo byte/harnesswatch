@@ -77,6 +77,7 @@ Use an explicit expiry with a time zone. Annotations expire locally, remain sepa
 | FIRST | First observed socket and peer association, including repeated destinations. Startup inventory may predate capture. |
 | ATTEMPT / CONNECTED | TCP states or counters reported by the provider. A short connection may appear after the handshake or only at closure. |
 | TRANSFER | Byte counter growth. A missing or reset counter leaves the delta unknown. |
+| TOTAL | Per-app socket totals for peers in scope. Initial sent and received counters stay separate from growth. An unknown growth value means no comparable pair of readings was available. A measured zero only describes the intervals compared. |
 | CLOSED / END | Reported closed state or removal of the tracked source. UDP also expires after 60 seconds without an update. An estimated end does not establish a graceful shutdown. |
 | UNKNOWN | UDP activity without a usable destination. The initial counters and subsequent TRANSFER changes stay separate from public peer totals. Use `--verbose` to see changes. |
 | UNVERIFIED | A name hint survived, but the task's executable identity or user could not be checked. The destination is withheld and the event excluded from peer baselines. |
