@@ -4,24 +4,50 @@ HarnessWatch shows public network connections from Claude, Codex and ChatGPT, Am
 
 ## Quick start
 
-Use macOS with Python 3.9+, `nettop` and the system `libproc` library. Run as the same Mac user as the apps. No third-party Python packages, proxy, certificates or administrator privileges are required.
+Use macOS with Python 3.9+ and Apple's command line tools for native events. Run as the same user as the apps. No administrator privileges, proxy, certificates, background service or third-party Python packages are needed.
 
 ```sh
 git clone https://github.com/byte/harnesswatch.git
 cd harnesswatch
-./harnesswatch.py
+./harnesswatch.py --prepare
+./harnesswatch.py --backend events --fields
 ```
 
-Wait for “LIVE sampled” before launching the app you want to observe. Local readers start in parallel after the first socket header. Each checks independently about every ten seconds. Press **Control-C** to stop and see totals. A sandbox that restricts process visibility can prevent live monitoring.
+**Wait for LIVE events before starting the task.** The collector subscribes to socket sources. Creation and removal callbacks can expose connections lasting much less than a second. Counter refreshes and health checks run about once per second. Independent local evidence scans start after readiness and repeat about every ten seconds. Control-C stops monitoring and prints totals.
 
-On the first run, destinations appear as **PEER**. To spot changes, save a sample while your apps are active, then use that file as the baseline for the next run.
+- `--prepare` is optional. It compiles the helper into an owner-only, ignored `.build` directory. The cache key includes the native source digest and architecture. Run it again when native code changes. Without a matching prepared build, each launch compiles into a private temporary directory.
+- `--backend events` requires the native provider. A failure to attach stops the watch with an unsuccessful exit. A heartbeat delay over five seconds warns while the reader keeps draining callbacks. The watch stops on exit or after 15 seconds without an initial heartbeat or 30 seconds without another heartbeat.
+- `./harnesswatch.py` uses auto mode. It tries events first. If the provider cannot start, the CLI explicitly announces a gap before trying the one-second sampler. There is no automatic downgrade during an active event session.
+- `--backend sampled` explicitly selects numeric nettop. Polling can miss entire connections between samples. Use `--capabilities` to check event availability or `--backend events --capabilities` to require a successful probe.
+- `--verbose` includes byte changes, TCP close states and source removals on screen. Saved reports include these even without verbose output. `--include-local` explicitly includes LAN and loopback addresses for the event session. The default covers public endpoints and counts unresolved activity separately.
+
+The native adapter uses the private macOS NetworkStatistics framework, loaded dynamically in a separate process. Apple can change this interface. A successful heartbeat demonstrates that the event source is responding. It cannot establish complete traffic coverage. See [validation and limitations](VALIDATION.md).
+
+## Review and compare locally
 
 ```sh
-./harnesswatch.py --seconds 60 --save my-run.jsonl
-./harnesswatch.py --baseline my-run.jsonl
+./harnesswatch.py --backend events --seconds 60 --profile work --workload build --save run.jsonl
+./harnesswatch.py --review run.jsonl
+./harnesswatch.py --review run.jsonl --pin build-v1.jsonl
+./harnesswatch.py --backend events --profile work --workload build --baseline build-v1.jsonl
+./harnesswatch.py --review run.jsonl --share counts.json
 ```
 
-To compare with a CSV, use `./harnesswatch.py --baseline Destinations.csv` with columns `app,remote_ip,port`. Use the app labels `Claude`, `Codex`, `Amp` and `Antigravity`. No personal baseline is included.
+Review lists first and last observation times, address, port, transport, sightings, known parent families, identity evidence, app version and destination context. Use short non-sensitive labels for profile and workload. A pinned reference is created read-only (0400) from a single live report. It includes known image and version, collector, profile, workload and scope. Create a new name for each revision. Select an older reference to roll back. Pinning never creates a rule or changes trust. The owner can still remove or change a local file.
+
+The comparison calls out transport, port, address, application and available context changes. An expired name is unavailable. A missing attribute cannot prove a service has changed. Offline replay cannot be pinned. The original `--baseline` still accepts saved JSONL and CSV with columns `app,remote_ip,port` and app labels `Claude`, `Codex`, `Amp`, `Antigravity`.
+
+`--share` prints and writes only counts by allowlisted event type. It sends nothing. Output files refuse overwrites and symlink traversal. The private JSONL contains session-scoped process tokens, executable image UUIDs where available, app version, network addresses, timestamps, evidence summaries and user-supplied labels. Keep it on the machine.
+
+### Optional destination annotations
+
+No DNS, WHOIS or cloud enrichment runs. Host, operator, service, recipient and purpose remain unknown from a numeric socket alone. To add your own unverified local context, pass `--context peers.jsonl` with one object per exact app, address, port and protocol. Example using a documentation-only address
+
+```json
+{"app":"Amp","ip":"192.0.2.8","port":443,"protocol":"tcp4","host":"sample.example","operator":"Example","service":"Example","recipient":"unknown","purpose":"unknown","expires":"2027-01-01T00:00:00Z"}
+```
+
+Use an explicit expiry with a time zone. Annotations expire locally, remain separate from historical address hints and grant no permission. Avoid putting secrets or customer names in labels.
 
 ## Reading the output
 
@@ -30,6 +56,12 @@ To compare with a CSV, use `./harnesswatch.py --baseline Destinations.csv` with 
 | NEW | First observation of an app, public IP and port combination absent from your baseline. Cloud addresses can rotate. |
 | KNOWN | The combination appears in the baseline. This does not establish safety. |
 | PEER | First sighting in this run without a baseline. |
+| FIRST | First observed socket and peer association, including repeated destinations. Startup inventory may predate capture. |
+| ATTEMPT / CONNECTED | TCP states or counters reported by the provider. A short connection may appear after the handshake or only at closure. |
+| TRANSFER | Byte counter growth. A missing or reset counter leaves the delta unknown. |
+| CLOSED / END | Reported closed state or removal of the tracked source. UDP also expires after 60 seconds without an update. An estimated end does not establish a graceful shutdown. |
+| UNKNOWN | Socket activity with no usable peer address, including some unconnected IPv6 UDP sends. |
+| UNVERIFIED | A name hint survived, but the task's executable identity or user could not be checked. The destination is withheld and the event excluded from peer baselines. |
 | HISTORY | Evidence already on disk when the watcher started. |
 | CACHE | A new or changed Claude cache file matching a Sift pixel key. A matching GIF, HTTP 200 and Sift certificate are stronger evidence than an address alone. |
 | LOG | Newly visible log records. Database writes may appear late. HTTP 202 means accepted for processing. A 503 is an error response. |
@@ -37,7 +69,7 @@ To compare with a CSV, use `./harnesswatch.py --baseline Destinations.csv` with 
 | RECOVER | A previously unavailable source has resumed. Earlier gaps remain. |
 | GAP | A source is unavailable, has limited coverage, or lacks matched sockets. Silence never proves no activity. |
 
-The IP hints are historical DNS matches and may be stale. The script does no active DNS lookups. A new IP does not mean a new recipient. A new request to an old IP can carry different data. The watcher prints each app/IP/port once per run. Local evidence is checked independently, including for known destinations.
+The IP hints are historical DNS matches and may be stale. The script does no active DNS lookups. A new IP does not mean a new recipient. A new request to an old IP can carry different data. The watcher prints a peer label once per app/IP/port per run. Each attributed native flow with a known peer has its own FIRST record. Local evidence is checked independently, including for known destinations.
 
 ## What data was visible?
 
@@ -70,8 +102,8 @@ For offline replay, use `./harnesswatch.py --replay recording.jsonl` with an exi
 - **Codex** checks the local logs_2.sqlite Statsig adapter for event POSTs, response statuses and network errors. WAL reads require existing sidecars and a write-denied macOS sandbox-exec helper. Missing sidecars, nested sandbox restrictions, lock contention or timeouts produce a GAP. The next successful read reports recovery. The monitor never forces a checkpoint. HTTP status counts describe log records and may include duplicates.
 - **Amp** checks the current CLI log for telemetry send failures. It cannot read live encrypted fingerprint headers. A connection to Amp proves neither fingerprinting nor its absence.
 - **Antigravity** checks the desktop language server log for Clearcut response statuses. It cannot infer the contents or account settings from network traffic.
-- **All four** use numeric nettop samples about once per second. The monitor associates timestamped process rows with recent kernel executable paths and process start times. Bundle and CLI matches remain inferences. A CLI basename can collide and the ChatGPT host can serve multiple features. No code-signing identity is verified. Hostnames, ownership and payloads are unknown from sockets alone.
-- **Coverage** includes public sockets. Polling can miss short connections, generic helpers, proxies and other processes. Visible candidate rows with ambiguous timing or missing paths are counted as unresolved. Sampling cannot establish who initiated a connection. GAP messages report malformed rows, missed samples and unavailable sources. Fatal errors preserve partial totals. A fully malformed socket stream exits unsuccessfully.
+- **Event attribution** checks the kernel path, process lifetime, user and executable identity. Only matching applications are forwarded. App family remains inferred. Bundle hosts can be shared, and an unrelated CLI with a matching basename can look similar. A parent appears only when the monitor also saw a matching parent. No code signature, business purpose or recipient is verified by an IP address.
+- **Sampling** uses numeric nettop rows, kernel executable paths and recent process start times. Sampling cannot establish initiator direction. Malformed rows, interruptions, source loss and scanner outages generate coverage notices. Missing data remains unknown.
 - **Replay** marks exact name-only matches as candidates. Legacy bare language_server rows are unresolved without supporting path evidence. Replay is offline and never starts the live collector.
-- **Totals** separate increases observed after a socket appeared from the initial sent counters. Initial values may predate observation or repeat across replay windows. Do not add these categories to estimate an exact upload. Ports, IPs and byte counts cannot reveal TLS payloads.
-- **Limits** include log rotation, format changes, incomplete cache retention, process churn and polling gaps. The first successful read per source is historical. The watcher drains an open log on rotation, but late writes to older files can escape the 8 MiB per-read window. Repeated markers indicate local changes and may include compaction. The watcher issues terminal messages only. It does not block connections, start at login or run when closed.
+- **Totals** separate first sent counters from growth observed later. The initial event inventory is coalesced before counting growth. A sequence gap or clock discontinuity starts a new interval. Never add initial counters to deltas to estimate an exact upload.
+- **Limits** include ephemeral processes, log rotation, format changes, disappearing caches, proxies, shared hosts, provider restrictions and missing kernel events. A first successful read per source is historical. The watcher drains open logs on rotation, with an 8 MiB per-read limit. Compaction can repeat local markers. The monitor cannot block connections. It does not start at login or run when closed.

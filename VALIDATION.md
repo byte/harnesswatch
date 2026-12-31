@@ -1,0 +1,64 @@
+# macOS event validation
+
+These are local engineering results for the M1 CLI on macOS 14.7.8 (23H730), Intel Core i9-9880H, Python 3.14.4. The machine was shared with running development applications and concurrent workloads. Other macOS releases, Apple silicon, other operating systems and the full app-version matrix remain unqualified.
+
+## Running applications
+
+The prepared CLI ran for 32 seconds with local evidence enabled. On the final helper it reported 70 flows across Claude, Codex, Amp and Antigravity including startup inventory. Five independent lsof samples saw 11 distinct established public TCP peers by app, address and port. The event feed contained all 11. This session had no coverage notices. In an earlier run, a cache scan exceeded 15 seconds and recovered. The integration check also reviewed a private report, pinned a read-only baseline, exported counts, then compared a new session with a different workload.
+
+The comparison used independent TCP socket data and the sampled adapter's process classifier. It cannot measure connections absent between lsof snapshots or certify that an app identified by a path is authentic. No prompts were submitted or intercepted.
+
+## Controlled transport checks
+
+Run the local transport check separately from the watcher. These tests generate real traffic only on loopback, with a dedicated parent-process filter. They do not measure vendor telemetry. The ordinary CLI never runs this workload.
+
+```sh
+python3 -B -m unittest -q
+./harnesswatch.py --prepare
+python3 -B verify_native.py --per-case 1000 --rate 100
+```
+
+For the ten-minute workload, increase the per-case count to 10000. The receiver confirms a byte for every socket. The verifier matches attempted connections to the first native callback using the listener endpoint and caller's local port, then checks source removal. For IPv6 sends with an unknown destination it can match only the local port in this isolated workload. The monitor never fills an unknown address from the test fixture.
+
+Exit 0 indicates matching activity, closures and destinations. Exit 1 indicates missing/extra events, absent closures or collector failure. Exit 2 means activity and closures matched but destination information was incomplete. The check reports that limitation deliberately.
+
+### Sustained run on the shared Mac
+
+During the 631.68-second mixed test with delayed heartbeat recovery, the receiver accepted 10,000 sends for each case. Times below are milliseconds from starting the client's socket operation until the parent test reader saw the first native record for a matched socket. These numbers exclude terminal rendering. Missing events have no latency sample.
+
+| Transport | Matched | Missing peer on matched events | p50 | p95 | p99 | p99 client lifetime |
+|---|---:|---:|---:|---:|---:|---:|
+| IPv4 TCP | 9,460 | 0 | 318.731 | 3827.949 | 4007.101 | 7.386 |
+| IPv4 connected UDP | 10,000 | 0 | 2.760 | 350.612 | 659.194 | 13.985 |
+| IPv4 UDP sendto | 10,000 | 0 | 1.015 | 5.708 | 36.325 | 1.740 |
+| IPv6 TCP | 10,000 | 0 | 1.291 | 38.244 | 185.309 | 3.859 |
+| IPv6 connected UDP | 10,000 | 0 | 0.952 | 4.614 | 42.265 | 3.190 |
+| IPv6 UDP sendto | 10,000 | 10,000 | 1.090 | 4.668 | 30.496 | 1.537 |
+
+**The sustained run showed incomplete coverage under load.** The receiver proved delivery of 540 IPv4 TCP sends without a corresponding event. There were no reported pipe gaps in that run. The kernel source, callback delivery and observer cannot be isolated as the cause using this evidence. On this system unconnected IPv6 sends had a zero remote port even when bytes were present. A per-socket source cannot be treated as a per-datagram feed.
+
+Two earlier attempts informed the verifier. The first produced two extra matches and an ambiguous shutdown failure. Correlation now uses transport and address alongside the port, and distinguishes deliberate shutdown. Another attempt stopped during a heartbeat timeout. The reader now warns and allows bounded recovery. That run is excluded from the table.
+
+### Focused verification after the sustained run
+
+The helper now uses a dedicated serial callback queue. The CLI flags new peers first seen 500 ms or more after socket creation and reports removal before any source description. Socket age can also reflect reuse. Neither warning can count sources the OS never exposes.
+
+With lower system load, `python3 -B verify_native.py --only tcp4 --per-case 10000 --rate 100` matched 10,000/10,000 IPv4 TCP sends and 10,000 removals without duplicates. Callback p50/p95/p99 was 0.544/1.060/3.653 ms. Client lifetime p99 was 0.562 ms. This narrower run does not establish that the earlier losses are eliminated at the same machine load.
+
+The final six-case check on the revised helper matched 6,000/6,000 socket observations and removals, with no duplicates. The p95 callback delay ranged from 0.543 to 1.068 ms across cases. All 1,000 unconnected IPv6 sends lacked peer metadata, so the verifier returned 2. Full destination coverage and the sustained-load qualification remain open.
+
+## Additional runtime checks
+
+- In a separate load run the event engine handled 60,000 connected IPv4 UDP flows to a local receiver over 63.74 seconds, about 941/s. All first sightings and removals matched, with no sequence gaps or active entries left behind. The longest observed heartbeat interval was 1.23 seconds. This fell short of sustaining 1,000/s.
+- In an exit-race test a temporary CLI with an app-like name sent a four-byte datagram to a loopback receiver before exiting. Of 100 processes, 74 had a matching executable path and 26 were name-only hints. All 25 that exited immediately after closing the socket were unverified on this run. Their destinations were withheld. This was a controlled process test, separate from the genuine app sessions.
+- Ten consecutive starts of the prepared event helper before the queue change reached a heartbeat in 248/332/332 ms at p50/p95/p99. This measures helper launch through the first provider update. Under heavy concurrent load, earlier probes hit a compiler timeout and a missed startup heartbeat. The prepared helper avoids compiling in the capture path. The event provider can still fail.
+- A separate network-only run tracked 354 flows over 604.8 seconds while other loopback tests were active. The command used 84.38 user and 26.20 system CPU seconds and peaked at about 68 MiB RSS as reported by macOS time. This includes startup and compilation. It overlapped the deliberately short process test, and the older helper flagged 49 identity gaps. It was a busy workload, so the proposed idle CPU budget remains unverified.
+- A sampled fallback run recorded 847 socket rows over 16 headers. Across 12 first peers, p50/p95/p99 time from header receipt to notification dispatch was 168/173/173 ms. Header cadence was 996/1179/1179 ms. This omits connections entirely between samples. No sampled completeness claim follows.
+- Pausing a dedicated helper for 6.25 seconds produced a delayed-heartbeat notice and a recovery. The reader continues draining during the grace period and fails if an active source has no heartbeat for 30 seconds.
+- The local regression suite includes 49 tests for the CLI, source failure, process identity, flow state, counters, report permissions, baseline comparisons, cache and WAL evidence, privacy and replay.
+
+## Boundaries
+
+App attribution uses kernel path and lifetime evidence, with no signature check. The private framework can omit a callback or its metadata. Loss visible in the helper's sequence and pipe can be counted. Kernel omissions remain unknown without an independent reference. A connection does not reveal TLS fields. No native filtering or enforcement is included.
+
+Implementation references include Apple's [Darwin process identity layout](https://github.com/apple-oss-distributions/xnu/blob/main/bsd/sys/proc_info_private.h) and [notes on the private NetworkStatistics callback ABI](https://www.greatone.tech/blog/macos-per-process-network-stats/). The local SDK exports and running helper were checked independently.
