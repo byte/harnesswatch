@@ -20,6 +20,7 @@ from urllib.parse import parse_qs, urlsplit
 import engine
 import localfiles
 import reports
+import sift_fields
 
 APPS = ("Claude", "Codex", "Amp", "Antigravity")
 # Historical DNS correlations only. Do not use these as identities or an allowlist.
@@ -300,23 +301,6 @@ def replay(paths, monitor):
 CACHE_MAGIC = bytes.fromhex("305c72a71b6dfbfc")
 
 
-# Only these parameter names are safe to display. Unknown names can themselves
-# carry private values. The groups describe the parameter, never its validity.
-SIGNALS = (
-    ("beacon key", "bk"), ("random number", "r"), ("script version", "v sri"),
-    ("user ID", "ui"), ("browser ID", "uu"), ("session hash", "S"),
-    ("page", "u"), ("referrer", "rf"), ("hostname", "h"), ("charset", "cs"),
-    ("user agent", "ua"), ("browser", "bn pr ps vd fvf"),
-    ("language", "l fl"), ("time zone", "to d ft"), ("platform", "p fp fa"),
-    ("canvas", "cf"), ("audio", "fad"), ("GPU", "fvch"), ("math", "fmf"),
-    ("screen", "sh sw cd fsh fsw fcd"), ("window", "ow oh"),
-    ("CPU count", "hc fhc"), ("memory", "fdm"), ("touch", "tp ftp fte fts"),
-    ("plugins and MIME types", "nm mh np ph fph"), ("cookies", "ce fce"),
-    ("storage", "ss ls in db fss fls fin"), ("online status", "ol"),
-    ("preferences", "fcg ffc fm fc frm fhdr npe"), ("browser capabilities", "je fpdf"),
-    ("environment checks", "tl tr ts tb ab inc wd"), ("timings", "pf pfe"),
-    ("end marker", "z"),
-)
 GENERIC_TITLES = frozenset(("Claude", "New session - Claude", "Your library - Claude",
                             "Design - Claude", "Sign in or create an account | Claude.ai"))
 
@@ -325,20 +309,18 @@ def describe_fields(query, reveal=False, detailed=False):
     values = parse_qs(query, keep_blank_values=True, max_num_fields=512)
     if not all(any(values.get(k, [])) for k in ("bk", "v", "u")):
         return None
-    groups = []
+    groups, names = [], []
     known = {"t"}
-    for label, keys in SIGNALS:
+    for label, keys in sift_fields.SIGNALS:
         keys = keys.split()
         known.update(keys)
         present = [k for k in keys if any(values.get(k, []))]
         if present:
-            groups.append(f"{label} ({', '.join(present)})" if detailed else label)
+            groups.append(label)
+            if detailed:
+                names.extend(present)
     other = len(set(values) - known)
-    if other:
-        groups.append(f"{other} unmapped fields")
     empty = sum(not any(v) for k, v in values.items() if k != "t")
-    if empty:
-        groups.append(f"{empty} empty fields")
     titles = values.get("t", [])
     display = None
     if not titles:
@@ -348,12 +330,12 @@ def describe_fields(query, reveal=False, detailed=False):
     elif len(titles) == 1 and titles[0] in GENERIC_TITLES:
         title, display = "generic", titles[0]
     else:
-        title = "SENSITIVE possible chat title, redacted"
+        title = "sensitive"
         if reveal:
             # Escape terminal controls, newlines, bidi overrides and non-ASCII.
             display = json.dumps([t[:200] for t in titles[:4]], ensure_ascii=True)
-    groups.append("title (t) " + title)
-    return len(values), ", ".join(groups), display
+    summary = sift_fields.Summary(tuple(groups), tuple(names), title, other, empty)
+    return len(values), sift_fields.render(summary._asdict()), display, summary
 
 
 def sift(f, reveal=False, detailed=False):
@@ -596,13 +578,15 @@ class Evidence:
             self.gap("Claude cache entry unreadable", "Claude cache entries")
         else:
             self.recover("Claude cache entries")
-        for (status, n, groups, display), count in found.items():
-            when = dt.datetime.fromtimestamp(latest[status, n, groups, display]).astimezone()
+        for result, count in found.items():
+            status, n, groups, display, summary = result
+            when = dt.datetime.fromtimestamp(latest[result]).astimezone()
             self.send("HISTORY" if historical else "CACHE", "Claude",
                       f"Sift | s-cdn.anthropic.com | {status} | {count} "
                       f"{'entry' if count == 1 else 'entries'} | {n} fields | {groups}"
                       f" | newest file {when.isoformat(timespec='seconds')}",
                       evidence="sift", signal="sift-cache", entries=count, fields=n, status=status,
+                      field_summary=summary._asdict(), newest_file=when.isoformat(timespec="seconds"),
                       local_title=display)
 
     def logs(self):

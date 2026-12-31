@@ -7,6 +7,8 @@ import os
 from pathlib import Path
 import re
 
+import sift_fields
+
 
 APPS = ("Claude", "Codex", "Amp", "Antigravity")
 PROTOCOLS = ("tcp4", "tcp6", "udp4", "udp6")
@@ -277,6 +279,47 @@ class Comparison:
             return result
         return []
 
+
+def evidence_time(raw):
+    if not isinstance(raw, str):
+        raise ValueError("invalid report evidence time")
+    return dt.datetime.fromisoformat(raw.replace("Z", "+00:00")).isoformat(timespec="seconds")
+
+
+def signal_summary(row):
+    """Reconstruct evidence from enums only. Imported prose is never printed."""
+    signal = row["signal"]
+    if signal == "sift-cache":
+        status = row.get("status")
+        if status is not None and status not in sift_fields.OUTCOMES:
+            raise ValueError("invalid report Sift outcome")
+        parts = ["Sift", "s-cdn.anthropic.com", status or "outcome unavailable"]
+        if "fields" in row:
+            if type(row["fields"]) is not int or not 0 <= row["fields"] <= 512:
+                raise ValueError("invalid report field count")
+            parts.append(f"{row['fields']} fields")
+        if "field_summary" in row:
+            parts.append(sift_fields.render(row["field_summary"]))
+        else:
+            parts.append("field and title breakdown unavailable")
+        return " | ".join(parts)
+    if signal == "clearcut-response":
+        code = row.get("response_status")
+        if code is None:
+            return "Clearcut response, status unavailable"
+        if type(code) is not int or not 100 <= code <= 599:
+            raise ValueError("invalid report response status")
+        return f"Clearcut HTTP {code}"
+    for description, key_name in STATSIG.items():
+        if key_name == signal:
+            return description
+    return {"telemetry-failure": "Telemetry send failed",
+            "finch-worker": "Umber Finch worker started",
+            "finch-record": "Umber Finch record, delivery unverified",
+            "summit-next": "Glistening Summit next trace",
+            "summit-last": "Glistening Summit last trace"}[signal]
+
+
 def review(path, pin=None, share=None):
     counts = Counter()
     peers = {}
@@ -284,6 +327,9 @@ def review(path, pin=None, share=None):
     sessions = set()
     sources = set()
     signals = set()
+    summaries = Counter()
+    latest = {}
+    omitted = 0
     enabled = set()
     for row in read(path, preview=not (pin or share)):
         kind = row["event"]
@@ -303,7 +349,19 @@ def review(path, pin=None, share=None):
                 raise ValueError("invalid report evidence setting")
             enabled.add(row["evidence_enabled"])
         if kind in ("HISTORY", "LOG", "CACHE", "MARKER") and "signal" in row:
-            signals.add(valid_signal(row["app"], row["signal"]))
+            app, signal = valid_signal(row["app"], row["signal"])
+            signals.add((app, signal))
+            summary = (kind, app, signal_summary(row))
+            n = row.get("entries", 1)
+            if type(n) is not int or not 0 < n < 2**63:
+                raise ValueError("invalid report evidence count")
+            if len(summaries) < 256 or summary in summaries:
+                summaries[summary] += n
+                stamp = evidence_time(row["time"])
+                file_time = row.get("newest_file") if signal == "sift-cache" else None
+                latest[summary] = (stamp, evidence_time(file_time) if file_time is not None else None)
+            else:
+                omitted += 1
         ref = row.get("session"), row.get("flow")
         if ref in active and kind in ("ATTEMPT", "CONNECTED", "CLOSED", "TRANSFER", "END"):
             active[ref]["last"] = dt.datetime.fromisoformat(row["time"].replace("Z", "+00:00")).isoformat()
@@ -360,8 +418,15 @@ def review(path, pin=None, share=None):
         with private_file(share) as f:
             print(safe, file=f)
         return
-    for app, signal in sorted(signals):
-        print("Local signal", app, signal, "| no peer attribution")
+    if summaries:
+        print("Local evidence | no peer attribution | counts are records, not requests")
+    for (kind, app, summary), number in sorted(summaries.items()):
+        stamp, newest = latest[kind, app, summary]
+        print(" ", kind, app, "|", number, "|", summary)
+        suffix = f" | newest file in that record {newest}" if newest else ""
+        print(f"   Last recorded {stamp}{suffix}")
+    if omitted:
+        print("GAP | evidence summary limit reached | omitted rows", omitted)
     for item in peers.values():
         print(item["app"], item["protocol"], item["ip"], item["port"],
               "| first sightings", item["count"], "|", item["first"], "through", item["last"])

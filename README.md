@@ -85,6 +85,8 @@ The Claude cache view shows the host, HTTP/pixel/certificate evidence and catego
 
 To view those titles deliberately, use `./harnesswatch.py --scan --reveal-titles` in a private interactive terminal. Values can remain in terminal scrollback. The preview escapes control characters and limits repeated values to four titles of 200 characters each. JSONL reports omit every title value, including generic titles.
 
+Private `--review` separates historical evidence from newly observed records. For new reports, it reconstructs the Sift field categories, sensitive-title warning, cached outcome and newest file time from allowlisted data. `--fields` adds recognized parameter names. The review also distinguishes Statsig POST, acceptance and failure records, Clearcut status codes and Amp send failures. Older reports can lack the structured breakdown. Review never prints the saved free-text detail. Counts-only exports exclude the breakdown, and pins keep signal types without values.
+
 A cache key documents request parameters. A matching successful response adds evidence of an exchange. Neither establishes how the service used or retained those fields. Cache file times indicate local changes. The watcher does not attach cached requests to concurrent sockets. Codex, Amp and Antigravity diagnostics show only the specific logged requests, responses or errors listed below. Unknown encrypted data stays unknown.
 
 ## Other ways to run

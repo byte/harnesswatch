@@ -252,6 +252,12 @@ Denying every networking facility prevented access to the macOS event source its
 
 The IP restriction demonstrates operation without successful outbound IP connections in that subprocess tree. The Python hook checks attempts in the CLI interpreter only. These checks cannot rule out every native resolver call, delegated service request or blocked attempt by a native binary. They do not cover installation or removal.
 
+### Reviewing evidence without title values
+
+A local `--scan --fields --save` followed by `--review` and `--share` found eight historical signal groups. All six Sift groups reproduced the same allowlisted field and title classifications on review. The other groups were Statsig POST and HTTP 202 records. Neither application was prompted. The temporary private report and aggregate file used mode 0600. Only schema and event counts appeared in the shareable output. No private traffic records are included here.
+
+Tests also covered a non-generic title, a generic title, a key without a confirmed response, an HTTP 503, malicious summary fields and a free-text canary. Only controlled fixtures supplied the non-generic title. No title value appeared in the report, review, pin or counts export.
+
 ### Evidence file boundaries
 
 Tests exercised a FIFO in place of a log, linked files and parent directories, inode replacement, a database view substituted for a table, database contention, rotation, recovery and unchanged WAL sidecars. Moving the header read into the sandboxed worker kept the test writer's exclusive lock intact. An initial strict cache directory check lost Claude evidence on this installation because Cache linked to its sibling Cache.noindex. The reader reported the gap. Opening the fixed sibling directly restored coverage. Tests reject further redirects.
@@ -288,7 +294,7 @@ A healthy 32-second session recorded 83 flows across all four apps and matched a
 - A separate network-only run tracked 354 flows over 604.8 seconds while other loopback tests were active. The command used 84.38 user and 26.20 system CPU seconds and peaked at about 68 MiB RSS as reported by macOS time. This includes startup and compilation. It overlapped the deliberately short process test, and the older helper flagged 49 identity gaps. It was a busy workload, so the proposed idle CPU budget remains unverified.
 - A sampled fallback run recorded 847 socket rows over 16 headers. Across 12 first peers, p50/p95/p99 time from header receipt to notification dispatch was 168/173/173 ms. Header cadence was 996/1179/1179 ms. This omits connections entirely between samples. No sampled completeness claim follows.
 - Pausing a dedicated helper for 6.25 seconds produced a delayed-heartbeat notice and a recovery. The reader continues draining during the grace period and fails if an active source has no heartbeat for 30 seconds.
-- The local regression suite includes 86 tests for the CLI, source failure, process identity, flow state, counters, report permissions, baseline comparisons, cache and WAL evidence, privacy and replay.
+- The local regression suite includes 88 tests for the CLI, source failure, process identity, flow state, counters, report permissions, baseline comparisons, cache and WAL evidence, privacy and replay.
 
 ## Boundaries
 

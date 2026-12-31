@@ -208,6 +208,13 @@ class Tests(unittest.TestCase):
             saved = target.read_text()
             self.assertIn("SENSITIVE", saved)
             self.assertNotRegex(saved, "PRIVATE|New session|CANARY|SECRET|local_title")
+            preview = io.StringIO()
+            with redirect_stdout(preview):
+                hw.reports.review(target)
+            self.assertIn("title (t) generic", preview.getvalue())
+            self.assertIn("SENSITIVE possible chat title", preview.getvalue())
+            self.assertIn("user ID (ui)", preview.getvalue())
+            self.assertNotRegex(preview.getvalue(), "PRIVATE|New session|CANARY|SECRET|local_title")
 
     def test_incremental_logs_and_rotation(self):
         log = self.home / "Library/Logs/Antigravity/language_server.log"

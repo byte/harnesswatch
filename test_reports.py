@@ -139,6 +139,51 @@ class ReportTests(unittest.TestCase):
         self.assertEqual(compare("events", "STATUS", "Monitor", {}), ["evidence coverage changed"])
         self.assertFalse(compare("events", "STATUS", "Monitor", {}))
 
+    def test_review_distinguishes_signal_time_outcome_and_title_without_values(self):
+        summary = dict(categories=["user ID", "GPU"], names=["ui", "fvch"],
+                       title_state="sensitive", unmapped=2, empty=1)
+        history = dict(self.row, event="HISTORY", signal="sift-cache", entries=3,
+                       status="pixel key only", local_title="CANARY", field_summary=summary)
+        rows = [self.row, history, dict(history, event="CACHE", entries=1,
+                                        status="HTTP 200 + pixel + Sift certificate"),
+                dict(self.row, event="LOG", app="Codex", signal="statsig-accepted"),
+                dict(self.row, event="LOG", app="Antigravity", signal="clearcut-response",
+                     response_status=503)]
+        self.file.write_text("".join(json.dumps(r) + "\n" for r in rows))
+        preview = io.StringIO()
+        with contextlib.redirect_stdout(preview):
+            reports.review(self.file, pin=self.pin)
+        output = preview.getvalue()
+        self.assertIn("HISTORY Claude | 3 | Sift", output)
+        self.assertIn("CACHE Claude | 1 | Sift", output)
+        self.assertIn("pixel key only", output)
+        self.assertIn("HTTP 200 + pixel", output)
+        self.assertIn("GPU (fvch)", output)
+        self.assertIn("SENSITIVE possible chat title", output)
+        self.assertIn("HTTP 202", output)
+        self.assertIn("HTTP 503", output)
+        self.assertNotIn("CANARY", output)
+        self.assertNotRegex(self.pin.read_text(), "CANARY|sensitive|fvch")
+        destination = self.dir / "counts"
+        with contextlib.redirect_stdout(io.StringIO()):
+            reports.review(self.file, share=destination)
+        self.assertEqual(json.loads(destination.read_text()), dict(schema=1, counts={
+            "HISTORY": 1, "CACHE": 1, "FIRST": 1, "LOG": 2}))
+
+    def test_untrusted_field_descriptions_are_never_rendered(self):
+        good = dict(categories=["GPU"], names=["fvch"], title_state="generic",
+                    unmapped=1, empty=0)
+        for change in [dict(names=["CANARY"]), dict(categories=["CANARY"]),
+                       dict(title_state="CANARY"), dict(names=["ui"]), dict(empty=True)]:
+            invalid = dict(self.row, event="CACHE", signal="sift-cache",
+                           field_summary=dict(good, **change))
+            self.file.write_text(json.dumps(invalid))
+            output = io.StringIO()
+            with self.assertRaises(ValueError), contextlib.redirect_stdout(output):
+                reports.review(self.file, pin=self.pin)
+            self.assertFalse(self.pin.exists())
+            self.assertNotIn("CANARY", output.getvalue())
+
     def test_untrusted_signal_is_never_printed_or_pinned(self):
         for value in ("CANARY", "telemetry-failure"):
             self.file.write_text(json.dumps(dict(self.row, event="LOG", signal=value)))
