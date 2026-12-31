@@ -88,6 +88,7 @@ class Dashboard:
         self.session = None
         self.worker = None
         self.closing = False
+        self.chart = None
         self.view = TABS[0]
         self.app = ALL
         self.version = -1
@@ -143,6 +144,8 @@ class Dashboard:
         ttk.Button(top, text="Stop & close", command=self.close).pack(side="right")
         self.pause = ttk.Button(top, text="Pause", command=self.toggle)
         self.pause.pack(side="right", padx=8)
+        self.activity = ttk.Button(top, text="Activity", command=self.show_chart)
+        self.activity.pack(side="right")
 
         body = tk.Frame(root, bg=WASH)
         body.pack(fill="both", expand=True, padx=16, pady=(16, 0))
@@ -223,7 +226,21 @@ class Dashboard:
             root.bind(f"<{modifier}-{i}>", lambda _, name=tab: self.switch(name))
         self.switch(self.view)
 
+    def show_chart(self):
+        if self.chart and self.chart.window.winfo_exists():
+            self.chart.window.lift()
+        elif self.worker.is_alive():
+            from activity_window import Chart
+            self.chart = Chart(self, self.app)
+
+    def clear_chart(self):
+        if self.chart and self.chart.window.winfo_exists():
+            self.chart.close()
+        self.chart = None
+
     def start(self):
+        self.clear_chart()
+        self.activity.configure(state="normal")
         self.session = session = Session()
         self.version = -1
         self.snapshot = None
@@ -250,6 +267,8 @@ class Dashboard:
 
     def close(self):
         self.closing = True
+        self.clear_chart()
+        self.activity.configure(state="disabled")
         self.session.stop.set()
         self.pause.configure(state="disabled")
 
@@ -443,6 +462,7 @@ class Dashboard:
         if status["ended"] is not None and not self.worker.is_alive():
             self.pause.configure(text="New watch", state="disabled" if self.args.save else "normal")
             clock = "Ended " + status["ended"]
+            self.activity.configure(state="disabled")
         else:
             clock = "Waiting for heartbeat" if age is None else f"Heartbeat {age:.1f}s ago"
             if source == "sampled" and status["cadence"] is not None:

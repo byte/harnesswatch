@@ -41,6 +41,7 @@ def exercise(client, failure=False):
                     stages.append("unavailable")
                     return ui.close()
             elif not stages and state in ("Live", "Degraded") and ui.session.ready:
+                ui.activity.invoke()
                 with socket.socket() as server:
                     server.bind(("127.0.0.1", 0))
                     server.listen()
@@ -67,6 +68,22 @@ def exercise(client, failure=False):
                         assert peer.flows == total == 100
                         print(peer.flows, "flows,", total, "bytes, state", state,
                               "geometry", root.winfo_geometry(), "row", ui.table.bbox(item))
+                        chart = ui.chart
+                        chart.draw()
+                        assert chart.graph.winfo_ismapped()
+                        records = [r for cell in chart.bins for r in cell.get("rows", ()) if r.peer == key]
+                        assert sum(r.flows for r in records) == 100
+                        assert sum(r.sent or 0 for r in records) == (peer.sent or 0)
+                        chart.move(-1)
+                        assert "recent flow IDs" in chart.detail.get("1.0", "end")
+                        chart.minutes.set("0")
+                        chart.draw()
+                        assert not chart.bins
+                        chart.minutes.set("60")
+                        chart.clear.invoke()
+                        assert all(r.app != "OpenCode" for r in ui.session.history_snapshot()[1])
+                        chart.close()
+                        assert ui.session.history is None
                         ui.protocol.set("UDP")
                         assert not ui.details
                         ui.protocol.set("TCP")

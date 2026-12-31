@@ -1,0 +1,77 @@
+from unittest import TestCase
+from unittest.mock import patch
+
+import activity
+from dashboard_model import Session
+
+
+class HistoryTests(TestCase):
+    def setUp(self):
+        self.watch = Session()
+        self.row = dict(source="events", time="2026-12-31T22:00:00Z", app="Claude", event="FIRST",
+                        ip="127.0.0.1", port=5000, protocol="tcp4", first_sent=500, flow=7,
+                        subject={"version": "4.2"}, detail="private canary")
+
+    def bins(self, app=None):
+        return activity.series(self.watch.history_snapshot(), app, 1, 60)[2]
+
+    def test_explicit_start_and_clear(self):
+        self.watch.record(self.row)
+        self.assertIsNone(self.watch.history)
+        self.watch.begin_history()
+        self.assertFalse(any(self.bins()))
+        self.watch.record(dict(self.row, event="TRANSFER", sent_delta=40))
+        self.watch.record(dict(self.row, app="Codex"))
+        self.assertEqual(sum(b["sent"] for b in self.bins("Claude") if b), 40)
+        codex = next(b for b in self.bins("Codex") if b)
+        self.assertIsNone(codex["sent"])
+        self.assertEqual(codex["rows"][0].version, "4.2")
+        self.assertNotIn("canary", repr(codex))
+        self.watch.clear_history("Claude")
+        self.assertFalse(any(self.bins("Claude")))
+        self.assertTrue(any(self.bins("Codex")))
+        self.watch.end_history()
+        self.assertIsNone(self.watch.history)
+        self.assertFalse(self.watch.stop.is_set())
+
+    def test_os_blocks_and_udp_attempts_never_add_bytes(self):
+        self.watch.begin_history()
+        self.watch.record(dict(self.row, event="DECISION", outcome="blocked"))
+        self.watch.record(dict(self.row, event="TARGET", protocol="udp4", udp_attempted_bytes=100))
+        bins = [b for b in self.bins() if b]
+        self.assertEqual(sum(b["blocks"] or 0 for b in bins), 1)
+        self.assertTrue(all(b["sent"] is None for b in bins))
+
+    def test_bucket_limit_rotation_and_frozen_end(self):
+        self.watch.begin_history()
+        with patch("activity.MAX_BUCKETS", 2), patch("activity.time.monotonic", return_value=500) as clock:
+            for port in range(1, 4):
+                self.watch.record(dict(self.row, port=port))
+            self.assertEqual(self.watch.history_snapshot()[2], 1)
+            clock.return_value += activity.MAX_SECONDS
+            self.assertEqual(self.watch.history_snapshot()[1], ())
+            self.watch.record(self.row)
+            self.watch.finish(0)
+            clock.return_value += 1800
+            self.assertTrue(any(self.bins()))
+            for minutes in (0, -1, 10081):
+                with self.assertRaises(ValueError):
+                    activity.series(self.watch.history_snapshot(), None, minutes, 30)
+
+    def test_gaps_and_drilldown(self):
+        self.watch.begin_history()
+        with patch("activity.time.monotonic", return_value=500) as clock:
+            self.watch.record(self.row)
+            self.watch.record(dict(self.row, event="TRANSFER", sent_delta=5, received_delta=0))
+            clock.return_value = 502
+            self.watch.record(dict(self.row, event="GAP", detail="interruption"))
+            clock.return_value = 503
+            self.watch.record(dict(self.row, event="TCP_IO", operation="read", tcp_bytes=310))
+            bins = self.bins()
+            self.assertEqual((bins[-4]["sent"], bins[-4]["flows"]), (5, 1))
+            self.assertEqual(bins[-4]["rows"][0].recent, (7,))
+            self.assertFalse(bins[-3])
+            self.assertTrue(bins[-2]["partial"])
+            self.assertEqual(bins[-1]["received"], 310)
+            self.assertIsNone(bins[-1]["blocks"])
+            self.assertIsNone(bins[-1]["sent"])

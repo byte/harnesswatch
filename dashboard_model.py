@@ -6,6 +6,7 @@ from datetime import datetime
 import threading
 import time
 
+from activity import History
 from inbox import Inbox
 import reports
 
@@ -121,6 +122,7 @@ class Session:
         self.flows = OrderedDict()
         self.signals = OrderedDict()
         self.inbox = Inbox()
+        self.history = None
         self.notices = deque(maxlen=100)
         self.gaps = self.unresolved = self.omitted = 0
         self.unassigned = Counter()
@@ -134,6 +136,24 @@ class Session:
         self.revision = 0
         self.code = None
         self.error = None
+
+    def begin_history(self):
+        with self.lock:
+            self.history = History()
+            if self.code is not None:
+                self.history.cutoff = int(time.monotonic())
+
+    def end_history(self):
+        with self.lock:
+            self.history = None
+
+    def clear_history(self, app):
+        with self.lock:
+            self.history.clear(app)
+
+    def history_snapshot(self):
+        with self.lock:
+            return self.history.snapshot()
 
     def mute(self, app):
         if app not in reports.APPS:
@@ -156,6 +176,8 @@ class Session:
 
     def finish(self, code, error=None):
         with self.lock:
+            if self.history is not None:
+                self.history.cutoff = int(time.monotonic())
             self.ended = datetime.now().strftime("%H:%M:%S")
             self.code = code
             self.error = error
@@ -183,6 +205,8 @@ class Session:
             return
         if kind in ("GAP", "RECOVER", "UNVERIFIED", "UNKNOWN"):
             if kind == "GAP":
+                if self.history is not None:
+                    self.history.record(row)
                 message = row["detail"][:400]
                 self.inbox.add(row, "Coverage gap", message, (message,), important=True)
             elif kind in ("UNKNOWN", "UNVERIFIED"):
@@ -248,6 +272,8 @@ class Session:
             peer.notes = notes
             self.inbox.network(row, key, changed, notes)
         peer.update(row, changed)
+        if self.history is not None:
+            self.history.record(row, peer)
 
     def status(self):
         with self.lock:
