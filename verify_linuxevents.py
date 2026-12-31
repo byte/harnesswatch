@@ -5,6 +5,7 @@ from contextlib import ExitStack
 import os
 from pathlib import Path
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
@@ -21,19 +22,46 @@ def exercise(attempts, rate):
     delays = []
     observed_bytes = Counter()
     reads = Counter()
+    refused = {}
+    tracked = {}
+    established, closed = Counter(), Counter()
     gaps = 0
 
     def receive(kind, app, detail, **fields):
         nonlocal gaps
         if kind == "STATUS" and detail.startswith("LIVE events"):
+            # Held but non-listening ports force genuine local TCP refusals.
+            for (_, ip, port), listener in refused.items():
+                with socket.socket(listener.family) as client:
+                    client.settimeout(2)
+                    try:
+                        client.connect((ip, port))
+                    except ConnectionRefusedError:
+                        continue
+                    raise RuntimeError("expected TCP refusal")
             trial.ready.set()
         if kind == "GAP":
             gaps += 1
+        if kind in ("CONNECTED", "CLOSED") and app == "OpenCode":
+            if fields["flow"] not in tracked:
+                return
+            peer, local = tracked[fields["flow"]]
+            if peer != (fields["protocol"], fields["ip"], fields["port"]):
+                raise RuntimeError("mismatched TCP state")
+            counter = established if kind == "CONNECTED" else closed
+            counter[peer[0], local] += 1
+            return
         if kind not in ("TARGET", "TCP_IO") or app != "OpenCode":
             return
         proto, ip, port = fields["protocol"], fields["ip"], fields["port"]
         local = fields["local_port"]
-        if (proto, ip, port) in trial.targets:
+        peer = proto, ip, port
+        if (kind == "TARGET" and proto.startswith("tcp") and "flow" in fields
+                and (peer in trial.targets or peer in refused)):
+            if fields["flow"] in tracked:
+                raise RuntimeError("duplicate TCP flow")
+            tracked[fields["flow"]] = peer, None if peer in refused else local
+        if peer in trial.targets:
             key = proto, local
             if kind == "TARGET":
                 trial.observed[key] += 1
@@ -49,6 +77,11 @@ def exercise(attempts, rate):
 
     with ExitStack() as stack:
         trial.listen(stack)
+        for (proto, ip, _), listener in trial.targets.items():
+            if proto.startswith("tcp"):
+                bound = stack.enter_context(socket.socket(listener.family))
+                bound.bind((ip, 0))
+                refused[proto, ip, bound.getsockname()[1]] = bound
         worker = threading.Thread(target=trial.sender, daemon=True)
         worker.start()
         try:
@@ -74,6 +107,14 @@ def exercise(attempts, rate):
     print("TCP written and UDP attempted byte matches", sum(observed_bytes[k] == 1 for k in expected),
           "/", len(expected), "TCP read matches", sum(reads[k] == 1 for k in expected_reads),
           "/", len(expected_reads))
+    expected_closed = expected_reads + Counter((proto, None) for proto, _, _ in refused)
+    print("TCP state matches | established", sum(established[k] == 1 for k in expected_reads),
+          "/", len(expected_reads), "| closed", sum(closed[k] == 1 for k in expected_closed),
+          "/", len(expected_closed), "including two refusals")
+    if (established != expected_reads or closed != expected_closed
+            or len(tracked) != len(expected_closed)):
+        print("Missing or incorrect TCP state observations")
+        return 1
     if observed_bytes != expected or reads != expected_reads:
         print("Missing or incorrect byte measurements")
         return 1
@@ -86,7 +127,6 @@ def exercise(attempts, rate):
 def recovery():
     """Pause only this test's child observer. Keep the client and reader live."""
     import signal
-    import socket
     import time
     from unittest.mock import patch
 

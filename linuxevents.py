@@ -18,8 +18,10 @@ from flows import scoped_peer
 HELPER = Path("/usr/libexec/harnesswatch-events")
 APPS = {1: "Claude", 2: "Codex", 3: "Amp", 4: "Antigravity", 5: "OpenCode"}
 METHOD = "Linux kernel executable name"
-TCP_IO = (b"R2T", b"R3T")
-VERSIONED = (b"R3", b"R3T")
+LIFECYCLE = (b"R4", b"R4T")
+TCP_IO = (b"R2T", b"R3T", b"R4T")
+VERSIONED = (b"R3", b"R3T", *LIFECYCLE)
+TRACK_LIMIT = 16384
 
 
 def coverage(observed=(), ready=False, version=b"R"):
@@ -35,6 +37,10 @@ def coverage(observed=(), ready=False, version=b"R"):
         caps[proto] = cell("verified" if proto in observed else "untested", "target observed at kernel hook")
     for key in ("open", "close", "bytes"):
         caps[key] = cell("unavailable", "no socket inventory or lifecycle")
+    if version in LIFECYCLE:
+        for key, state in (("open", "ESTABLISHED"), ("close", "CLOSE")):
+            caps[key] = cell("verified" if key in observed else "untested",
+                             f"TCP {state} for observed outbound attempts only")
     if version in VERSIONED:
         caps["owner"]["reason"] = "current user and net namespace, basename or Claude version path"
     if version != b"R":
@@ -81,8 +87,38 @@ def helper():
         proc.stdout.close()
 
 
+def timing(stamp, clock, boundary):
+    delay = (clock.stamp if clock else time.monotonic_ns()) - stamp
+    if stamp <= 0 or delay < 0:
+        raise ValueError
+    when = (dt.datetime.fromtimestamp(clock.wall, dt.timezone.utc) if clock
+            else dt.datetime.now(dt.timezone.utc))
+    result = {"kernel_delay_ms": delay // 1_000_000}
+    if stamp < boundary:
+        # CLOCK_MONOTONIC excludes sleep. Backdating across an offset
+        # change would assign a queued event a false wall timestamp.
+        result["time_basis"] = "Linux reader receipt after clock interruption"
+    else:
+        when -= dt.timedelta(microseconds=delay // 1000)
+    return dict(at=when.isoformat(), **result)
+
+
+def transition(parts, clock, boundary):
+    start, thread, stamp = map(int, parts[1:])
+    if not (0 < start <= stamp and 0 < thread < 2**32):
+        raise ValueError
+    return dict(kind="transition", join=(start, thread), established=parts[0] == "A",
+                **timing(stamp, clock, boundary))
+
+
 def target(parts, include_local, version_tag=b"R", clock=None, boundary=0):
     op = parts[0]
+    thread = None
+    if version_tag in LIFECYCLE and op == "E" and parts[-1].startswith("@"):
+        thread = int(parts[-1][1:])
+        if not 0 < thread < 2**32:
+            raise ValueError
+        parts = parts[:-1]
     release = None
     if version_tag in VERSIONED and len(parts) == 13:
         release = parts[-1]
@@ -98,9 +134,8 @@ def target(parts, include_local, version_tag=b"R", clock=None, boundary=0):
         raise ValueError
     app, pid, start, inode, stamp, version, proto, local, port = map(int, parts[1:-1])
     ip = ipaddress.ip_address(parts[-1])
-    delay = (clock.stamp if clock else time.monotonic_ns()) - stamp
     if (ip.version != version or not 0 < local <= 65535 or not 0 < port <= 65535
-            or min(pid, start, inode, stamp) <= 0 or delay < 0):
+            or min(pid, start, inode, stamp) <= 0):
         raise ValueError
     name = APPS[app]
     transport = {6: "tcp", 17: "udp"}[proto]
@@ -118,16 +153,10 @@ def target(parts, include_local, version_tag=b"R", clock=None, boundary=0):
         raise ValueError
     peer = scoped_peer(str(ip), port, include_local)
     if peer:
-        when = (dt.datetime.fromtimestamp(clock.wall, dt.timezone.utc) if clock
-                else dt.datetime.now(dt.timezone.utc))
-        if stamp < boundary:
-            # CLOCK_MONOTONIC excludes sleep. Backdating across an offset
-            # change would assign a queued event a false wall timestamp.
-            extra["time_basis"] = "Linux reader receipt after clock interruption"
-        else:
-            when -= dt.timedelta(microseconds=delay // 1000)
+        if thread is not None:
+            extra["join"] = (stamp, thread)
         return dict(kind="target", app=name, lifetime=(pid, start, inode),
-                    at=when.isoformat(), kernel_delay_ms=delay // 1_000_000,
+                    **timing(stamp, clock, boundary),
                     protocol=transport + str(ipaddress.ip_address(peer[0]).version),
                     ip=peer[0], port=port, local_port=local if include_local else None, **extra)
 
@@ -194,6 +223,8 @@ def feed(proc, seconds, stopping, include_local):
                             yield dict(kind="gap", reason=reason, count=total - losses[i])
                             losses[i] = total
                     yield dict(kind="pulse", heartbeat=clock.wall, sleep_clock=bool(clock.timers))
+                elif parts[0] in ("A", "C") and version in LIFECYCLE and len(parts) == 4:
+                    yield transition(parts, clock, boundary)
                 elif parts[0] in ("E", "W", "D", "U"):
                     item = target(parts, include_local, version, clock, boundary)
                     if item:
@@ -226,6 +257,7 @@ def watch(monitor, seconds):
     version = b"R"
     observed = set()
     intervals = engine.EventIntervals(monitor)
+    tracking = {}
     sleep_clock = None
     last = time.monotonic()
 
@@ -255,24 +287,51 @@ def watch(monitor, seconds):
                              "TCP reads and writes, UDP attempted sizes" if version in TCP_IO else
                              "UDP attempted sizes, TCP byte hooks unavailable")
                     identity = "executable name or Claude version path" if version in VERSIONED else "executable name only"
-                    status(f"LIVE events | Linux | {meter} | {identity}"
+                    states = "TCP state tracking" if version in LIFECYCLE else "no TCP state tracking"
+                    status(f"LIVE events | Linux | {meter} | {identity} | {states}"
                            " | current user and network namespace | no payloads or delivery proof")
                 elif kind == "pulse":
                     if time.monotonic() - last >= 30:
                         last = time.monotonic()
                         status(f"Linux tracing active | {attempts()} attempts")
                 elif kind == "interval":
+                    tracking.clear()
                     intervals.reset(**item)
                     delayed = False
                 elif kind == "gap":
                     reason, count = item["reason"], item["count"]
                     monitor.losses[reason] += count
+                    tracking.clear()
                     intervals.reset(f"{reason} | {count:,} rows", lost_rows=count)
                 elif kind in ("lag", "caught_up"):
                     slow = kind == "lag"
                     monitor.send("GAP" if slow else "RECOVER", "Monitor",
                                  "Output delayed" if slow else "Output caught up",
                                  queue_delay_ms=round(1000 * item["seconds"]))
+                elif kind == "transition":
+                    # State callbacks can execute long after the original
+                    # process exits. Only the socket-local key can join them.
+                    join = item.pop("join")
+                    prior = tracking.get(join)
+                    if not prior:
+                        continue  # Filtered, lost or from an earlier interval.
+                    app, details, connected = prior
+                    established = item.pop("established")
+                    if established:
+                        if connected:
+                            raise engine.Unavailable("Repeated TCP establishment")
+                        tracking[join] = app, details, True
+                    else:
+                        del tracking[join]
+                    observed.add("open" if established else "close")
+                    monitor.linux[app].transition(established, connected)
+                    state = "established" if established else "closed"
+                    peer = f"{details['protocol']} {details['ip']} port {details['port']}"
+                    monitor.send("CONNECTED" if established else "CLOSED", app,
+                                 f"{peer} | TCP {state} | attempt {details['flow']}",
+                                 tcp_state=state, interval=intervals.number,
+                                 time_basis=item.pop("time_basis", "Linux monotonic estimate"),
+                                 **details, **item)
                 elif kind == "target":
                     if (item["kernel_delay_ms"] > 500) != delayed:
                         delayed = not delayed
@@ -293,6 +352,17 @@ def watch(monitor, seconds):
                     monitor.observations += 1
                     if app not in monitor.linux:
                         monitor.linux[app] = reports.LinuxTotals()
+                    join = item.pop("join", None)
+                    if join:
+                        if join in tracking:
+                            raise engine.Unavailable("Ambiguous Linux TCP state identity")
+                        if len(tracking) >= TRACK_LIMIT:
+                            monitor.losses["Linux state tracking reset"] += 1
+                            tracking.clear()
+                            intervals.reset("Linux TCP tracking limit reached")
+                        item["flow"] = monitor.observations
+                        details = dict(flow=item["flow"], ip=ip, port=port, protocol=proto)
+                        tracking[join] = app, details, False
                     if monitor.linux[app].record(proto, item):
                         observed.update(("measured", proto[:3] + "-bytes"))
                     token = intervals.process(lifetime, monitor.observations)
@@ -319,7 +389,8 @@ def watch(monitor, seconds):
                         action = "connect" if proto.startswith("tcp") else "send"
                         if "udp_attempted_bytes" in item:
                             action += f" {item['udp_attempted_bytes']:,} B"
-                        monitor.send("TARGET", app, f"{change}{proto} {action} attempt to {ip} port {port}"
+                        reference = f" {item['flow']}" if join else ""
+                        monitor.send("TARGET", app, f"{change}{proto} {action} attempt{reference} to {ip} port {port}"
                                      f" | {basis} | delivery unknown", direction="outbound", **common, **item)
         status(f"Linux tracing stopped | {attempts()} attempts", final=True)
     except engine.Unavailable as exc:

@@ -28,6 +28,96 @@ class LinuxEventsTests(unittest.TestCase):
                 patch.object(events.os, "read", side_effect=[*chunks, b""]):
             return list(events.feed(proc, 0, lambda: True, False))
 
+    def test_state_frames_require_negotiation_and_ordered_time(self):
+        stamp = time.monotonic_ns()
+        attempt = frame(app=1).replace(" 4 17 ", " 4 6 ").split()
+        attempt[5] = str(stamp)
+        attempt = (" ".join(attempt) + " -1 2.1.234 @998877\n").encode()
+        ack = f"A {stamp} 998877 {stamp+1}\n".encode()
+        close = ack.replace(b"A ", b"C ")
+        rows = self.read(b"R4T\n", attempt + ack + close + b"END\n")
+        self.assertEqual(rows[1]["release"], "2.1.234")
+        self.assertEqual([x["join"] for x in rows[1:]], [(stamp, 998877)] * 3)
+        self.assertEqual([x["established"] for x in rows[2:]], [True, False])
+        for invalid in (b"R3T\n" + ack, b"R3T\n" + attempt,
+                        b"R4T\nC 2 1 1\n", b"R4\nA 1 0 3\n", b"R4\nC 1 42\n",
+                        b"R4T\n" + attempt.replace(b"@998877", b"@-2")):
+            with self.assertRaises(engine.Unavailable):
+                self.read(invalid, b"END\n")
+
+    @unittest.skipIf(os.name == "nt", "POSIX report path")
+    def test_tcp_lifecycle_review_is_socket_bound(self):
+        def attempt(thread):
+            parts = frame().replace(" 4 17 ", " 4 6 ").split() + ["-1", f"@{thread}"]
+            return events.target(parts, False, b"R4T")
+
+        def state(item, established):
+            return dict(kind="transition", join=item["join"], established=established,
+                        at=item["at"], kernel_delay_ms=1)
+
+        first, second, lost = (attempt(i) for i in (998877, 998878, 998879))
+        items = [dict(kind="ready", version=b"R4T"), first, second, state(second, False),
+                 state(first, True), state(first, False), lost,
+                 dict(kind="gap", reason="Linux ring overflow", count=1), state(lost, True)]
+        with tempfile.TemporaryDirectory() as root:
+            saved = Path(root).resolve() / "run"
+            args = ["hw", "--backend", "events", "--save", str(saved)]
+            with patch.object(sys, "platform", "linux"), patch.object(sys, "argv", args), \
+                    patch.object(events, "helper", return_value=contextlib.nullcontext()), \
+                    patch.object(events, "feed", return_value=iter(items)), \
+                    contextlib.redirect_stdout(io.StringIO()) as out:
+                self.assertEqual(hw.main(), 0)
+            summary = "TCP tracked 3, established 1, closed 2"
+            self.assertIn(summary, out.getvalue())
+            self.assertNotIn('"thread"', saved.read_text())
+            self.assertNotIn('"join"', saved.read_text())
+            rows = list(reports.read(saved))
+            self.assertEqual([(r["event"], r["flow"]) for r in rows if "tcp_state" in r],
+                             [("CLOSED", 2), ("CONNECTED", 1), ("CLOSED", 1)])
+            with contextlib.redirect_stdout(io.StringIO()) as review:
+                reports.review(saved)
+            self.assertIn(summary, review.getvalue())
+            self.assertIn("1 closed without observed establishment", review.getvalue())
+            coverage = [r["coverage"] for r in rows if "coverage" in r][-1]
+            for key in ("open", "close"):
+                self.assertEqual(coverage[key]["status"], "verified")
+            target = next(r for r in rows if r["event"] == "TARGET")
+            ack = next(r for r in rows if r["event"] == "CONNECTED")
+            close = next(r for r in rows if r["event"] == "CLOSED" and r["flow"] == 1)
+            for tail in ([ack, ack], [close, ack], [dict(ack, interval=2)], [dict(ack, app="Amp")],
+                         [dict(ack, ip="8.8.8.8")], [dict(ack, flow=999)], [dict(ack, port=1)],
+                         [dict(ack, source="sampled")], [dict(ack, tcp_state="closed")]):
+                with patch.object(reports, "read", return_value=[target, *tail]):
+                    with self.assertRaises(ValueError):
+                        reports.review(saved)
+
+    def test_bound_pending_connections_and_refuse_ambiguous_keys(self):
+        def stream(same):
+            first = events.target((frame().replace(" 4 17 ", " 4 6 ") + " -1 @88").split(),
+                                  False, b"R4")
+            join = first["join"]
+            second = dict(first, join=join if same else (join[0], 99))
+            yield dict(kind="ready", version=b"R4")
+            yield first
+            yield second
+            yield dict(kind="transition", join=join, established=True)
+
+        for same in (True, False):
+            rows = []
+            monitor = hw.Monitor(lambda kind, app, detail, **data: rows.append((kind, data)))
+            with patch.object(events, "helper", return_value=contextlib.nullcontext()), \
+                    patch.object(events, "feed", return_value=stream(same)), \
+                    patch.object(events, "TRACK_LIMIT", 1):
+                if same:
+                    with self.assertRaises(engine.Unavailable):
+                        events.watch(monitor, 0)
+                else:
+                    events.watch(monitor, 0)
+                    self.assertEqual([x["interval"] for k, x in rows if k == "TARGET"], [1, 2])
+                    self.assertEqual(monitor.losses["Linux state tracking reset"], 1)
+            self.assertNotIn("CONNECTED", [k for k, _ in rows])
+            self.assertTrue(any(k == "GAP" for k, _ in rows))
+
     def test_numeric_claude_image_only_on_supported_helpers(self):
         parts = (frame(app=1).replace("E ", "U ") + " 1 2.1.234").split()
         self.assertEqual(events.target(parts, False, b"R3T")["release"], "2.1.234")

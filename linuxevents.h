@@ -3,7 +3,7 @@ struct scope { __u32 uid, netns; };
 struct losses { __u64 dropped, unresolved; };
 struct target {
     __u64 time, start, inode;
-    __u32 pid, app;
+    __u32 pid, app, thread;
     __s32 amount;
     __u8 operation;
     __u16 local, remote;

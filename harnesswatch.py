@@ -189,6 +189,9 @@ class Monitor:
                 totals = self.linux[app]
                 self.send("TOTAL", app, f"{count} peers | {totals.attempts} outbound attempts"
                           f" | {totals.describe()}", peers=count, attempts=totals.attempts,
+                          **(dict(tcp_tracked=totals.tracked, tcp_established=totals.established,
+                                  tcp_closed=totals.closed, tcp_closed_unconfirmed=totals.unconfirmed)
+                             if totals.tracked else {}),
                           tcp_written=totals.sizes.get("write"), tcp_read=totals.sizes.get("read"),
                           udp_attempted_bytes=totals.sizes.get("udp"), udp_missing_lengths=totals.missing)
             elif self.decisions and count:

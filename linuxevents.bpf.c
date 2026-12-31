@@ -51,6 +51,16 @@ struct {
     __uint(max_entries, 1 << 20);
 } targets SEC(".maps");
 
+/* Store only a temporary join key on matched outbound TCP sockets.
+   The task executing a later state transition can be unrelated. */
+struct attempt { __u64 time; __u32 thread; };
+struct {
+    __uint(type, BPF_MAP_TYPE_SK_STORAGE);
+    __uint(map_flags, BPF_F_NO_PREALLOC);
+    __type(key, int);
+    __type(value, struct attempt);
+} connects SEC(".maps");
+
 static __always_inline int family(const char *s)
 {
 #define MATCH(name) (__builtin_memcmp(s, name, sizeof(name)) == 0)
@@ -130,7 +140,7 @@ static __always_inline int observe(struct sock *sk, void *flow, int udp_version,
     struct target t = {};
     t.app = app ? app : 1;
     if (!app) __builtin_memcpy(t.release, name, sizeof(name));
-    t.operation = op;
+    t.operation = op == 'T' ? 'E' : op;
     t.amount = amount;
     t.time = bpf_ktime_get_ns();
     t.pid = bpf_get_current_pid_tgid() >> 32;
@@ -178,6 +188,17 @@ static __always_inline int observe(struct sock *sk, void *flow, int udp_version,
     }
     if (err || !t.local || !t.remote || !t.start || !t.inode || !t.pid)
         goto unresolved;
+    if (op == 'T') {
+        struct attempt *a = bpf_sk_storage_get(&connects, sk, 0, BPF_LOCAL_STORAGE_GET_F_CREATE);
+        if (a) {
+            t.thread = (__u32)bpf_get_current_pid_tgid();
+            a->time = t.time;
+            a->thread = t.thread;
+        } else {
+            /* The attempt remains observable without lifecycle support. */
+            __sync_fetch_and_add(&loss->unresolved, 1);
+        }
+    }
     if (bpf_ringbuf_output(&targets, &t, sizeof(t), 0))
         __sync_fetch_and_add(&loss->dropped, 1);
     return 0;
@@ -190,6 +211,33 @@ SEC("fentry/tcp_connect")
 int tcp_target(__u64 *ctx)
 {
     return observe((void *)ctx[0], 0, 0, 0, 'E', -1);
+}
+
+SEC("fentry/tcp_connect")
+int tcp_tracked(__u64 *ctx)
+{
+    return observe((void *)ctx[0], 0, 0, 0, 'T', -1);
+}
+
+SEC("fentry/tcp_set_state")
+int tcp_state(__u64 *ctx)
+{
+    int state = ctx[1];
+    if (state != 1 && state != 7) return 0; /* TCP_ESTABLISHED or TCP_CLOSE */
+    struct attempt *a = bpf_sk_storage_get(&connects, (void *)ctx[0], 0, 0);
+    if (!a || !a->time) return 0;
+    struct target t = {};
+    t.operation = state == 1 ? 'A' : 'C';
+    t.time = bpf_ktime_get_ns();
+    t.start = a->time;
+    t.thread = a->thread;
+    if (state == 7) a->time = 0;
+    if (bpf_ringbuf_output(&targets, &t, sizeof(t), 0)) {
+        __u32 zero = 0;
+        struct losses *loss = bpf_map_lookup_elem(&lost, &zero);
+        if (loss) __sync_fetch_and_add(&loss->dropped, 1);
+    }
+    return 0;
 }
 
 SEC("fentry/udp_send_skb")

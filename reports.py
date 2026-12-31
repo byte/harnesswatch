@@ -499,6 +499,7 @@ class CaptureHealth:
                                ("native pipe drops", "dropped native frames"),
                                ("Linux ring overflow", "Linux ring drops"),
                                ("Linux target incomplete", "Linux incomplete targets"),
+                               ("Linux state tracking reset", "Linux TCP tracking resets"),
                                ("owner discontinuity", "owner changes or revalidation failures"),
                                ("unresolved", "unresolved sampled rows"),
                                ("closed or reused descriptor", "closed or reused descriptors"),
@@ -784,6 +785,14 @@ class LinuxTotals:
     def __init__(self):
         self.sizes = Counter()
         self.calls = self.attempts = self.missing = 0
+        self.tracked = self.established = self.closed = self.unconfirmed = 0
+
+    def transition(self, established, connected):
+        if established:
+            self.established += 1
+        else:
+            self.closed += 1
+            self.unconfirmed += int(not connected)
 
     def record(self, proto, row):
         if "operation" in row:
@@ -796,6 +805,10 @@ class LinuxTotals:
             self.calls += 1
         else:
             self.attempts += 1
+            if row.get("flow") is not None:
+                if proto not in ("tcp4", "tcp6"):
+                    raise ValueError("invalid report Linux tracked protocol")
+                self.tracked += 1
             if "tcp_bytes" in row:
                 raise ValueError("invalid report Linux TCP attempt")
             if "udp_attempted_bytes" not in row:
@@ -810,6 +823,14 @@ class LinuxTotals:
 
     def describe(self):
         parts = []
+        if self.tracked:
+            parts.append(f"TCP tracked {self.tracked}, established {self.established}, closed {self.closed}")
+            if self.unconfirmed:
+                parts.append(f"{self.unconfirmed} closed without observed establishment")
+            if self.closed < self.tracked:
+                parts.append(f"no close observed for {self.tracked - self.closed}")
+            if not self.sizes:
+                parts.append("bytes unknown")
         for key, label in (("write", "TCP written"), ("read", "TCP read"), ("udp", "UDP attempted")):
             if key in self.sizes:
                 parts.append(f"{label} {self.sizes[key]:,} B")
@@ -873,6 +894,7 @@ def review(path, pin=None, share=None):
     counters = {}
     decisions = {}
     linux = {}
+    linux_connections = {}
     unassigned = {}
     udp = {}
     unknown = {}
@@ -936,6 +958,26 @@ def review(path, pin=None, share=None):
         if flow is not None and (type(flow) is not int or flow <= 0):
             raise ValueError("invalid report flow")
         ref = session, flow
+        if kind == "GAP" and "interval" in row and linux_connections:
+            linux_connections = {k: v for k, v in linux_connections.items()
+                                 if k[0] != session or v[1] == row["interval"]}
+        if "tcp_state" in row or ref in linux_connections:
+            entry = linux_connections.get(ref)
+            established = kind == "CONNECTED"
+            if (entry is None or kind not in ("CONNECTED", "CLOSED") or source != "events"
+                    or row.get("tcp_state") != ("established" if established else "closed")
+                    or type(row.get("interval")) is not int or row["interval"] != entry[1]
+                    or (established and entry[2]) or key(row) != entry[0][:4]
+                    or any(k in row for k in ("operation", "tcp_bytes", "udp_attempted_bytes"))):
+                raise ValueError("invalid report TCP state")
+            token, interval, connected = entry
+            linux[token].transition(established, connected)
+            extend_range(peers[token], row["time"])
+            if established:
+                linux_connections[ref] = token, interval, True
+            else:
+                del linux_connections[ref]
+            continue
         if kind == "GAP" and "interrupted" in row:
             active = {k: v for k, v in active.items() if k[0] != session}
             unknown = {k: v for k, v in unknown.items() if k[0] != session}
@@ -1002,7 +1044,10 @@ def review(path, pin=None, share=None):
                             and re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version))
             plain = (owner_method == "Linux kernel executable name" and version is None
                      and identity.get("confidence") == "name-only")
-            if (source != "events" or row.get("direction") != direction or flow is not None
+            if flow is not None and (kind != "TARGET" or ref in active or ref in unknown
+                                     or type(row.get("interval")) is not int or row["interval"] <= 0):
+                raise ValueError("invalid report Linux attempt identity")
+            if (source != "events" or row.get("direction") != direction
                     or ("operation" in row) != (kind == "TCP_IO")
                     or row.get("outcome") != "unknown" or not (plain or version_path)
                     or any(k in row for k in ("first_sent", "first_received", "sent_delta", "received_delta"))):
@@ -1046,6 +1091,8 @@ def review(path, pin=None, share=None):
         entry["count"] += 1
         if kind in ("TARGET", "TCP_IO"):
             linux[token].record(proto, row)
+            if flow is not None:
+                linux_connections[ref] = token, row["interval"], False
             continue
         if kind == "DECISION":
             decisions[token][row["outcome"]] += 1
