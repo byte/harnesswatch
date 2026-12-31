@@ -194,7 +194,11 @@ python3 -B verify_display.py --attempts 1000 --refused
 python3 -B verify_display.py --attempts 1000 --stall-output
 ```
 
-The driver timestamps each request before signaling the client. It checks a byte at the receiver or requires ECONNREFUSED from the client. It matches the individual listener port and FIFO occurrence to the first matching FIRST line read from stdout, then checks flow tokens for lifecycle events. Timings include client scheduling, capture, formatting and output buffering. They exclude terminal painting. A deliberate stall is expected to fail timing even if every socket arrives. Exit 1 means an incomplete match, impossible success for a refusal or failed latency target. Exit 2 indicates coverage notices or missing state metadata.
+The driver timestamps each request before signaling the client. It checks a byte at the receiver or requires ECONNREFUSED from the client. The original test matched the listener port and FIFO occurrence to the first matching FIRST line from stdout. The current test also requires the sender port reported by the independent receiver for accepted connections. Refused connections have no accepting receiver. Flow tokens link subsequent lifecycle events. Timings include client scheduling, capture, formatting and output buffering. They exclude terminal painting. A deliberate stall is expected to fail timing even if every socket arrives. Exit 1 means an incomplete match, impossible success for a refusal or failed latency target. Exit 2 indicates coverage notices or missing state metadata.
+
+For a full session that also runs the ordinary evidence readers use `python3 -B verify_display.py --attempts 60000 --with-evidence`. A preliminary 1,000-connection two-port run matched every FIRST, ATTEMPT, CONNECTED and END with display p50/p95/p99 of 0.810/2.030/38.787 ms. The ten-minute run matched 60,000/60,000 FIRST events and removals, no extras, 59,986 ATTEMPT and 59,985 CONNECTED events. Display p50/p95/p99 was 1.477/2.410/6.977 ms at 100.00 connections/s and peak one-minute load of 25.83. The watch reported one late first sighting across all apps, eight HISTORY events and six LOG events. Exit status 2 marks partial evidence. The test does not associate the log events with the controlled traffic or inspect vendor payloads.
+
+Earlier runs with the original matching method follow.
 
 - All 1,000 successful connections produced FIRST, ATTEMPT, CONNECTED and END at 100/s. Display p50/p95/p99 was 0.921/1.513/8.084 ms.
 - With the stdout reader deliberately paused for two seconds, all 1,000 connections still produced all four events. The CLI flagged delay and recovery. Display p50/p95/p99 was 1.035/1497.544/1895.621 ms. The test failed its p95 target as expected.
@@ -284,7 +288,7 @@ A healthy 32-second session recorded 83 flows across all four apps and matched a
 - A separate network-only run tracked 354 flows over 604.8 seconds while other loopback tests were active. The command used 84.38 user and 26.20 system CPU seconds and peaked at about 68 MiB RSS as reported by macOS time. This includes startup and compilation. It overlapped the deliberately short process test, and the older helper flagged 49 identity gaps. It was a busy workload, so the proposed idle CPU budget remains unverified.
 - A sampled fallback run recorded 847 socket rows over 16 headers. Across 12 first peers, p50/p95/p99 time from header receipt to notification dispatch was 168/173/173 ms. Header cadence was 996/1179/1179 ms. This omits connections entirely between samples. No sampled completeness claim follows.
 - Pausing a dedicated helper for 6.25 seconds produced a delayed-heartbeat notice and a recovery. The reader continues draining during the grace period and fails if an active source has no heartbeat for 30 seconds.
-- The local regression suite includes 85 tests for the CLI, source failure, process identity, flow state, counters, report permissions, baseline comparisons, cache and WAL evidence, privacy and replay.
+- The local regression suite includes 86 tests for the CLI, source failure, process identity, flow state, counters, report permissions, baseline comparisons, cache and WAL evidence, privacy and replay.
 
 ## Boundaries
 

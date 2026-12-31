@@ -304,6 +304,8 @@ class Flows:
                 self.counts["missing_image"] += 1
             age = e.get("ageMs")
             fields["socket_age_ms"] = age
+            if self.include_local:
+                fields["local_port"] = e.get("local") or None
             if not e["initial"] and age is not None and age >= 500:
                 self.late_flows += 1
                 if self.late_flows == 1:

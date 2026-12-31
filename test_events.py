@@ -24,6 +24,14 @@ class EventTests(unittest.TestCase):
     def kinds(self):
         return [k for k, _ in self.events]
 
+    def test_local_port_requires_explicit_local_scope(self):
+        self.f.accept(row())
+        self.f.include_local = True
+        self.f.accept(row(token=2))
+        first, second = [r for k, r in self.events if k == "FIRST"]
+        self.assertNotIn("local_port", first)
+        self.assertEqual(second["local_port"], 45100)
+
     def test_each_short_flow_survives_peer_deduplication(self):
         for token in (1, 2):
             self.f.accept(row(token))

@@ -45,7 +45,8 @@ int main(int argc, char **argv) {
     return 0;
 }
 """
-FIRST = re.compile(rb"\sFIRST\s+Amp\s+flow (\d+) \| tcp4 127\.0\.0\.1 port (\d+) ")
+FIRST = re.compile(rb"\sFIRST\s+Amp\s+flow (\d+) \| tcp4 127\.0\.0\.1 port (\d+) "
+                   rb".*\| local port (\d+|unknown)")
 STATE = re.compile(rb"\s(END|CONNECTED|ATTEMPT)\s+Amp\s+flow (\d+) ")
 
 
@@ -53,6 +54,10 @@ def notice_category(line):
     # There may be traffic from other running apps. Never retain unknown text.
     for fragment, category in (
         (b" Output delayed over ", "output delayed"),
+        (b"scan overdue", "overdue evidence"),
+        (b"scan incomplete", "evidence incomplete at stop"),
+        (b"Statsig database", "Statsig unavailable"),
+        (b"cache unavailable", "cache unavailable"),
         (b" Peer first seen over ", "late first sighting"),
         (b"macOS socket event delivery failed", "kernel delivery"),
         (b"System delivery counters unavailable", "kernel counters unavailable"),
@@ -68,12 +73,13 @@ def notice_category(line):
     return "other coverage notice"
 
 
-def measure(client, watch, n, refused, stall_output):
+def measure(client, watch, n, refused, stall_output, with_evidence=False):
     seen = defaultdict(deque)
     # Only consider the exact local ports allocated by this receiver.
     targets = set()
     states = defaultdict(set)
     notices = Counter()
+    evidence = Counter()
     ready = threading.Event()
     paused = False
 
@@ -84,15 +90,21 @@ def measure(client, watch, n, refused, stall_output):
             arrival = time.monotonic()
             if b" LIVE events |" in line:
                 ready.set()
+            if b"Reading local history alongside live traffic" in line:
+                evidence["started"] += 1
+            for kind in (b"HISTORY", b"LOG", b"CACHE", b"MARKER"):
+                if b" " + kind + b" " in line:
+                    evidence[kind.decode()] += 1
             if b" GAP " in line:
                 notices[notice_category(line)] += 1
             if b" Output caught up" in line:
                 notices["output recovered"] += 1
             match = FIRST.search(line)
             if match:
-                flow, port = map(int, match.groups())
+                flow, port = int(match[1]), int(match[2])
                 if port in targets:
-                    seen[port].append((arrival, flow))
+                    local = int(match[3]) if match[3].isdigit() else None
+                    seen[port, None if refused else local].append((arrival, flow))
                     if stall_output and not paused:
                         paused = True
                         time.sleep(2)
@@ -125,7 +137,7 @@ def measure(client, watch, n, refused, stall_output):
             client.stdin.write(f"{port}\n".encode())
             client.stdin.flush()
             if not refused:
-                conn, _ = server.accept()
+                conn, peer = server.accept()
                 with conn:
                     conn.settimeout(3)
                     if conn.recv(1) != b"H":
@@ -134,7 +146,7 @@ def measure(client, watch, n, refused, stall_output):
                 raise RuntimeError("client stalled")
             if client.stdout.read(1) != (b"R" if refused else b"S"):
                 raise RuntimeError("unexpected connection outcome")
-            expected.append((port, before))
+            expected.append(((port, None if refused else peer[1]), before))
         if i % 100 == 0:
             load.append(os.getloadavg()[0])
         time.sleep(max(0, start + (i + 1) / 100 - time.monotonic()))
@@ -151,9 +163,9 @@ def measure(client, watch, n, refused, stall_output):
         raise RuntimeError("display reader did not drain")
     latencies = []
     events = Counter()
-    for port, before in expected:
-        if seen[port] and seen[port][0][0] >= before:
-            arrival, flow = seen[port].popleft()
+    for ports, before in expected:
+        if seen[ports] and seen[ports][0][0] >= before:
+            arrival, flow = seen[ports].popleft()
             latencies.append((arrival - before) * 1000)
             events.update(states[flow])
     latencies.sort()
@@ -161,7 +173,12 @@ def measure(client, watch, n, refused, stall_output):
     print("refused" if refused else "received", n, "displayed", len(latencies),
           "extra", extra, "states", {k.decode(): v for k, v in events.items()},
           "notices across all applications", dict(notices))
+    if evidence:
+        print("local evidence (aggregate only)", dict(evidence))
     print("rate", round(n / duration, 2), "peak 1-minute load", round(max(load), 2))
+    if with_evidence and not evidence["started"]:
+        print("Requested evidence scans did not start.")
+        return 1
     if not latencies:
         return 1
     values = [latencies[math.ceil(len(latencies) * p) - 1] for p in (.5, .95, .99)]
@@ -176,20 +193,20 @@ def measure(client, watch, n, refused, stall_output):
     return 1 if failed else 2 if notices else 0
 
 
-def run(n, refused, stall_output):
+def run(n, refused, stall_output, with_evidence=False):
     with tempfile.TemporaryDirectory() as tmp:
         binary = Path(tmp) / "amp"
         subprocess.run(["/usr/bin/clang", "-x", "c", "-", "-o", binary],
                        input=CLIENT.encode(), check=True, timeout=60)
         cli = Path(__file__).resolve().with_name("harnesswatch.py")
         command = [sys.executable, "-B", cli, "--backend", "events", "--include-local",
-                   "--network-only", "--verbose"]
+                   "--fields" if with_evidence else "--network-only", "--verbose"]
         with subprocess.Popen(command, stdout=subprocess.PIPE) as watch:
             try:
                 args = [binary, "refused"] if refused else [binary]
                 with subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as child:
                     try:
-                        return measure(child, watch, n, refused, stall_output)
+                        return measure(child, watch, n, refused, stall_output, with_evidence)
                     finally:
                         if child.poll() is None:
                             child.kill()
@@ -206,9 +223,11 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--attempts", type=int, default=1000)
     parser.add_argument("--refused", action="store_true")
+    parser.add_argument("--with-evidence", action="store_true",
+                        help="enable ordinary diagnostic scans alongside network capture")
     parser.add_argument("--stall-output", action="store_true",
                         help="stop reading the dedicated CLI pipe for two seconds")
     args = parser.parse_args()
     if not 1 <= args.attempts <= 60000:
         parser.error("select 1..60000 attempts")
-    raise SystemExit(run(args.attempts, args.refused, args.stall_output))
+    raise SystemExit(run(args.attempts, args.refused, args.stall_output, args.with_evidence))
