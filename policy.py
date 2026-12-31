@@ -1,6 +1,6 @@
 """Observe-only policy simulation. Never invokes a firewall or resolves names."""
 from collections import Counter
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 import ipaddress
 import json
@@ -33,6 +33,13 @@ def name(value):
     require(isinstance(value, str) and re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_. -]{0,119}", value)
             and value == value.strip())
     return value
+
+
+def attribute(owner, field):
+    value = owner.get(field)
+    if field == "image":
+        value = reports.image_id(value)
+    return None if value in ("unknown", "") else value
 
 
 def ports(value):
@@ -87,6 +94,7 @@ class Rule:
             name(target)
         if "root" in item:
             require(item["root"] in reports.APPS)
+        require(all(attribute(item, field) is not None for field in FIELDS if field in item))
         qualifiers = tuple((field, name(item[field])) for field in FIELDS if field in item)
         expiry = instant(item["expires"]) if "expires" in item else None
         return cls(number, item["app"], item["action"], profile, item["protocol"], ports(item["port"]),
@@ -137,16 +145,16 @@ class Observation:
             issue = "outbound initiation unknown"
         elif owner.get("user_scope") != "current user":
             issue = "user scope unknown"
-        elif owner.get("role") == "shared":
+        elif (owner.get("role") == "shared" or owner.get("component") in ("shared-host", "shared ChatGPT host")):
             issue = "shared host, client unknown"
         elif owner.get("confidence") != "inferred" or method != {
                 "FIRST": "kernel-path", "DECISION": "Windows audit and live image",
                 "TARGET": "Linux version path"}[row["event"]]:
             issue = "ownership evidence insufficient"
-        elif row["event"] == "TARGET" and (app != "Claude" or not owner.get("version")):
+        elif row["event"] == "TARGET" and (app != "Claude" or not attribute(owner, "version")):
             issue = "unresolved Linux candidate"
-        return cls(app, ipaddress.ip_address(ip), port, proto, row.get("profile"), owner.get("component"),
-                   reports.image_id(owner.get("image")), owner.get("version"), owner.get("root"),
+        return cls(app, ipaddress.ip_address(ip), port, proto, row.get("profile"),
+                   *(attribute(owner, field) for field in FIELDS),
                    instant(row["time"]), issue)
 
 
@@ -257,18 +265,18 @@ class Simulation:
         self.counts = Counter()
         self.reasons = Counter()
 
-    def observe(self, obs):
+    def observe(self, obs, count=1):
         result = self.policy.evaluate(obs)
         old = self.before.evaluate(obs)
-        self.counts["observations"] += 1
-        self.counts[OUTCOMES[result.action]] += 1
+        self.counts["observations"] += count
+        self.counts[OUTCOMES[result.action]] += count
         if result.action is not None and result.winner != "default":
-            self.counts["matched"] += 1
+            self.counts["matched"] += count
         if old.action is None or result.action is None:
-            self.counts["comparison unknown"] += 1
+            self.counts["comparison unknown"] += count
         elif old.action != result.action:
-            self.counts["changed"] += 1
-        self.reasons[result.describe()] += 1
+            self.counts["changed"] += count
+        self.reasons[result.describe()] += count
         return result
 
     def record(self, row):
@@ -293,3 +301,68 @@ class Simulation:
         print(self.summary())
         for reason, count in self.reasons.most_common():
             print(f"  {count:,} · {reason}")
+
+
+class WatchIndex:
+    """Bounded aggregate scope counts for non-expiring interactive drafts only."""
+    def __init__(self):
+        self.groups = {}
+        self.omitted = 0
+
+    def record(self, row):
+        if row["event"] not in EVENTS:
+            return
+        item = replace(Observation.from_row(row), at=None)
+        if item not in self.groups and len(self.groups) >= 4096:
+            self.omitted += 1
+            return
+        self.groups[item] = self.groups.get(item, 0) + 1
+
+    def snapshot(self):
+        return tuple(self.groups.items()), self.omitted
+
+
+def draft(peer, profile, target, port, action, family):
+    """Start as narrowly as recorded ownership permits. Never silently drop qualifiers."""
+    app, _, _, protocol = peer.key
+    require(profile != "*")
+    name(profile)
+    require(isinstance(port, str) and re.fullmatch(r"[1-9][0-9]{0,4}(?:-[1-9][0-9]{0,4})?", port))
+    limits = [int(p) for p in port.split("-")]
+    rule = dict(app=app, profile=profile, protocol=protocol, action=action,
+                ip=target, port=limits[0] if len(limits) == 1 else limits)
+    if not family:
+        require(attribute(peer.owner, "component"))
+        for field in ("component", "image", "version"):
+            value = attribute(peer.owner, field)
+            if value is not None:
+                rule[field] = value
+    data = dict(schema=1, version=1, isolate=[], default="allow", rules=[rule])
+    checked = Policy.parse(data).rules[0]
+    require(ipaddress.ip_address(peer.key[1]) in checked.target and checked.ports[0] <= peer.key[2] <= checked.ports[1])
+    return data
+
+
+def affected(data, snapshot):
+    proposal = Policy.parse(data)
+    require(len(proposal.rules) == 1 and not proposal.isolation)
+    rule, = proposal.rules
+    require(rule.condition == "ip" and not rule.expires)
+    groups, omitted = snapshot
+    simulation = Simulation(proposal)
+    rows = Counter()
+    for obs, count in groups:
+        if (obs.app != rule.app or obs.protocol != rule.protocol or obs.ip not in rule.target
+                or not rule.ports[0] <= obs.port <= rule.ports[1]):
+            continue
+        result = simulation.observe(obs, count)
+        rows[str(obs.ip), obs.port, obs.component, result.describe()] += count
+    return simulation, rows, omitted
+
+
+def save_draft(path, data):
+    Policy.parse(data)
+    raw = json.dumps(data, indent=2) + "\n"
+    require(len(raw) <= 131072)
+    with reports.private_file(path) as file:
+        file.write(raw)

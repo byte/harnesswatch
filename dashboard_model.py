@@ -8,6 +8,7 @@ import time
 
 from activity import History
 from inbox import Inbox
+import policy
 import reports
 
 
@@ -122,6 +123,7 @@ class Session:
         self.flows = OrderedDict()
         self.signals = OrderedDict()
         self.inbox = Inbox()
+        self.preview = policy.WatchIndex()
         self.history = None
         self.notices = deque(maxlen=100)
         self.gaps = self.unresolved = self.omitted = 0
@@ -136,6 +138,10 @@ class Session:
         self.revision = 0
         self.code = None
         self.error = None
+
+    def preview_snapshot(self):
+        with self.lock:
+            return self.preview.snapshot(), self.gaps, self.unresolved
 
     def begin_history(self):
         with self.lock:
@@ -271,6 +277,7 @@ class Session:
         if kind in START:
             peer.notes = notes
             self.inbox.network(row, key, changed, notes)
+            self.preview.record(row)
         peer.update(row, changed)
         if self.history is not None:
             self.history.record(row, peer)

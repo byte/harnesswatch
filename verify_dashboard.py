@@ -84,6 +84,28 @@ def exercise(client, failure=False):
                         assert all(r.app != "OpenCode" for r in ui.session.history_snapshot()[1])
                         chart.close()
                         assert ui.session.history is None
+                        ui.preview_button.invoke()
+                        preview = ui.preview
+                        root.update_idletasks()
+                        assert preview.window.winfo_ismapped()
+                        assert preview.document["rules"][0]["port"] == key[2]
+                        assert "100 in address" in preview.totals.cget("text")
+                        assert "Would deny" in preview.detail.get("1.0", "end")
+                        preview.port.set("0")
+                        assert preview.document is None and preview.save_button.instate(["disabled"])
+                        preview.refresh()
+                        assert "Invalid scope" in preview.totals.cget("text")
+                        preview.port.set(str(key[2]))
+                        preview.broaden.invoke()
+                        preview.refresh()
+                        assert "component" not in preview.document["rules"][0]
+                        path = client.parent / "preview.json"
+                        with patch("tkinter.filedialog.asksaveasfilename", return_value=str(path)):
+                            preview.save_button.invoke()
+                            assert path.stat().st_mode & 0o777 == 0o600
+                            preview.save_button.invoke()
+                            assert "Save failed" in preview.notice.cget("text")
+                        ui.clear_preview()
                         ui.protocol.set("UDP")
                         assert not ui.details
                         ui.protocol.set("TCP")

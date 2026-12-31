@@ -89,6 +89,7 @@ class Dashboard:
         self.worker = None
         self.closing = False
         self.chart = None
+        self.preview = None
         self.view = TABS[0]
         self.app = ALL
         self.version = -1
@@ -188,6 +189,7 @@ class Dashboard:
         self.protocol_box.pack(side="right")
         self.changes_box = ttk.Checkbutton(tools, variable=self.changes, text="Changes only")
         self.changes_box.pack(side="right", padx=12)
+        self.preview_button = ttk.Button(tools, text="Preview rule", command=self.show_preview)
         self.mute_button = ttk.Button(tools, text="Mute info", command=self.mute)
         self.read_button = ttk.Button(tools, text="Mark all read", command=self.mark_read)
         self.note = self.label(main, "", MUTED, anchor="w", justify="left", size=12)
@@ -226,6 +228,22 @@ class Dashboard:
             root.bind(f"<{modifier}-{i}>", lambda _, name=tab: self.switch(name))
         self.switch(self.view)
 
+    def clear_preview(self):
+        if self.preview and self.preview.window.winfo_exists():
+            self.preview.window.destroy()
+        self.preview = None
+
+    def show_preview(self):
+        selected = self.table.selection()
+        if self.view != "Connections" or not selected or selected[0] not in self.details:
+            return
+        key = self.details[selected[0]][0]
+        peer = next((p for p in self.snapshot["peers"] if p.key == key), None)
+        if peer:
+            from preview_window import Preview
+            self.clear_preview()
+            self.preview = Preview(self, peer)
+
     def show_chart(self):
         if self.chart and self.chart.window.winfo_exists():
             self.chart.window.lift()
@@ -239,6 +257,7 @@ class Dashboard:
         self.chart = None
 
     def start(self):
+        self.clear_preview()
         self.clear_chart()
         self.activity.configure(state="normal")
         self.session = session = Session()
@@ -267,6 +286,7 @@ class Dashboard:
 
     def close(self):
         self.closing = True
+        self.clear_preview()
         self.clear_chart()
         self.activity.configure(state="disabled")
         self.session.stop.set()
@@ -309,6 +329,7 @@ class Dashboard:
         for name, width in columns:
             self.table.heading(name, text=name)
             self.table.column(name, width=width, minwidth=55, anchor="w")
+        self.preview_button.pack_forget()
         for control in (self.protocol_box, self.changes_box, self.read_button, self.mute_button):
             control.pack_forget()
         if tab == "Inbox":
@@ -317,6 +338,8 @@ class Dashboard:
         else:
             self.protocol_box.pack(side="right")
             self.changes_box.pack(side="right", padx=12)
+            if tab == "Connections":
+                self.preview_button.pack(side="right")
         self.protocol_box.configure(state="readonly" if tab == TABS[0] else "disabled")
         self.changes_box.configure(state="disabled" if tab == TABS[2] or not self.args.baseline else "normal")
         self.search.set("")
@@ -433,6 +456,7 @@ class Dashboard:
     def inspect(self, event=None):
         selected = self.table.selection()
         item = selected[0] if selected else None
+        self.preview_button.configure(state="normal" if item in self.details else "disabled")
         lines = self.details[item][1]() if item in self.details else [
             "Observation only", "No network rules are active in HarnessWatch. Select a row to inspect its evidence."]
         current = item, lines

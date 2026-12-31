@@ -5,6 +5,7 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import harnesswatch
@@ -110,6 +111,68 @@ class PolicyTests(unittest.TestCase):
         udp = dict(RULE, app="Claude", protocol="udp4", component=version["component"])
         self.assertEqual(evaluate(udp, app="Claude", protocol="udp4", event="TARGET",
                                   subject=version).action, "deny")
+
+
+class DesktopDraftTests(unittest.TestCase):
+    def setUp(self):
+        self.peer = SimpleNamespace(key=("OpenCode", "192.0.2.1", 443, "tcp4"),
+                                    owner=dict(OWNER, version="2.0", image="image-id"))
+        self.index = policy.WatchIndex()
+        for _ in range(3):
+            self.index.record(dict(FLOW, subject=self.peer.owner))
+        self.index.record(dict(FLOW, subject=dict(self.peer.owner, version="3.0")))
+        self.index.record(dict(FLOW, ip="192.0.2.2", subject=dict(self.peer.owner, component="helper")))
+        self.index.record(dict(FLOW, direction=None))
+        self.index.record(dict(FLOW, event="TRANSFER"))
+
+    def test_exact_and_expanded_scope(self):
+        draft = policy.draft(self.peer, "work", "192.0.2.1", "443", "deny", False)
+        sim, rows, omitted = policy.affected(draft, self.index.snapshot())
+        self.assertEqual((sim.counts["matched"], sim.counts["changed"]), (3, 3))
+        self.assertEqual((sim.counts["Indeterminate"], sim.counts["Would allow"]), (1, 1))
+        self.assertEqual(sum(rows.values()), 5)
+        self.assertEqual(omitted, 0)
+        wider = policy.draft(self.peer, "work", "192.0.2.0/24", "80-443", "allow", True)
+        sim, _, _ = policy.affected(wider, self.index.snapshot())
+        self.assertEqual((sim.counts["matched"], sim.counts["changed"]), (5, 0))
+        self.assertNotIn("CANARY", repr(self.index.snapshot()))
+
+    def test_unknown_version_is_missing_evidence(self):
+        self.peer.owner["version"] = "unknown"
+        self.peer.owner["image"] = "00000000-0000-0000-0000-000000000000"
+        data = policy.draft(self.peer, "work", "192.0.2.1", "443", "deny", False)
+        self.assertNotIn("version", data["rules"][0])
+        self.assertNotIn("image", data["rules"][0])
+        self.assertIsNone(evaluate(dict(RULE, version="4"), subject=self.peer.owner).action)
+        with self.assertRaises(ValueError):
+            policy.Policy.parse(draft(dict(RULE, version="unknown")))
+
+    def test_invalid_scope_and_expiry(self):
+        for ip, port in (("192.0.2.2", "443"), ("192.0.2.1", "444"), ("192.0.2.1", "443-"),
+                         ("192.0.2.1/24", "443"), ("192.0.2.1", "0")):
+            with self.assertRaises(ValueError):
+                policy.draft(self.peer, "work", ip, port, "deny", False)
+        with self.assertRaises(ValueError):
+            policy.affected(draft(dict(RULE, expires="2027-01-01T01:00:00Z")), self.index.snapshot())
+        self.peer.owner = {}
+        with self.assertRaises(ValueError):
+            policy.draft(self.peer, "work", "192.0.2.1", "443", "deny", False)
+
+    @unittest.skipIf(sys.platform == "win32", "native NTFS qualification separate")
+    def test_save_private_draft_refuses_replacement_and_symlinks(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "draft"
+            data = policy.draft(self.peer, "work", "192.0.2.1", "443", "deny", False)
+            policy.save_draft(path, data)
+            self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+            self.assertEqual(policy.load(path), policy.Policy.parse(data))
+            with self.assertRaises(FileExistsError):
+                policy.save_draft(path, draft())
+            link = Path(tmp) / "link"
+            link.symlink_to(path)
+            with self.assertRaises(OSError):
+                policy.save_draft(link, draft())
+            self.assertEqual(policy.load(path), policy.Policy.parse(data))
 
 
 class PreviewCLITests(unittest.TestCase):

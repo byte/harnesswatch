@@ -178,6 +178,10 @@ A new pin from a watch with structured Sift evidence also records the set of non
 
 ### Preview a policy without applying it
 
+On the desktop, select a row in Connections and choose **Preview rule**. The proposed rule starts with the current harness, latest component, available version and executable image, current profile, protocol, literal IP and port. An unavailable version or image is explicitly unrestricted. You can widen the address to a containing CIDR, enter a port range such as `400-500`, or include all components and versions. Press Return or Refresh to recalculate. Editing disables saving until the next valid preview.
+
+The window shows a snapshot across that harness’s matching protocol, address and port scope. It compares the proposal against an allow default and explains indeterminate cases. It keeps counts for up to 4,096 distinct combinations of scope and evidence in memory per watch. Additional unmatched groups contribute to the omitted count. Refresh takes another snapshot. The optional **Save private draft** action creates a new, non-expiring HarnessWatch JSON file with the selected scope for the CLI. It refuses overwrites. This is separate from a firewall import.
+
 Preview works on a live CLI watch or a complete current-format private live journal. It never contacts a firewall. Keep the draft private. This example considers one OpenCode CLI destination on the work profile, using a documentation address.
 
 ```json
