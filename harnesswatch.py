@@ -4,7 +4,6 @@ import argparse
 import collections
 import csv
 import datetime as dt
-import ipaddress
 import json
 import os
 from pathlib import Path
@@ -19,6 +18,7 @@ from urllib.parse import parse_qs, urlsplit
 
 import diagnostics
 import engine
+from flows import scoped_peer
 import localfiles
 import logsignals
 import reports
@@ -82,7 +82,7 @@ REPLAY_NAMES = {
 }
 
 
-def remote(addr):
+def remote(addr, include_local=False):
     # Darwin formats IPv6 as address.port or [address]:port.
     if "]:" in addr:
         ip, port = addr.split("]:", 1)
@@ -91,17 +91,12 @@ def remote(addr):
         ip, port = addr.rsplit(".", 1)
     else:
         ip, port = addr.rsplit(":", 1)
-    ip = ipaddress.ip_address(ip.split("%")[0])
-    if getattr(ip, "ipv4_mapped", None):
-        ip = ip.ipv4_mapped
-    port = int(port)
-    if not ip.is_global or ip.is_multicast or not 0 < port <= 65535:
-        return None
-    return str(ip), port
+    return scoped_peer(ip.split("%")[0], int(port), include_local)
 
 
 class Monitor:
-    def __init__(self, send, baseline=None):
+    def __init__(self, send, baseline=None, include_local=False):
+        self.include_local = include_local
         self.send = send
         self.baseline = baseline
         self.seen = set()
@@ -199,7 +194,7 @@ class Monitor:
                           initial_received=self.initial_received.get(app), counter_scope="socket",
                           incomplete_counter_observations=breaks)
             else:
-                self.send("STATUS", app, "No public sockets observed in this sample")
+                self.send("STATUS", app, "No sockets observed in scope")
 
 
 def source_time(raw):
@@ -272,7 +267,7 @@ def parse_nettop(stream, monitor, tick, samples=None):
             local, dest = conn.split("<->")
             if proto not in ("tcp4", "udp4", "tcp6", "udp6"):
                 continue
-            peer = remote(dest)
+            peer = remote(dest, monitor.include_local)
             if peer:
                 if not owner:
                     monitor.loss("unresolved")
@@ -282,8 +277,14 @@ def parse_nettop(stream, monitor, tick, samples=None):
                     raise ValueError
                 app = getattr(owner, "app", owner)
                 token = (pid, getattr(owner, "start", None))
+                fields = {}
+                if samples and monitor.include_local:
+                    # Keep a valid peer even if nettop omits the local address.
+                    port = re.split(r"[.:]", local)[-1]
+                    if port.isascii() and port.isdigit() and len(port) <= 5 and 0 < int(port) <= 65535:
+                        fields["local_port"] = int(port)
                 (samples or monitor).observe(stamp, app, token, proto, local, peer, rx, tx,
-                                             getattr(owner, "component", None))
+                                             getattr(owner, "component", None), **fields)
         except (ValueError, IndexError):
             monitor.loss("malformed")
     if not headers or not monitor.process_rows:
@@ -949,7 +950,8 @@ def live(monitor, evidence, seconds):
         if headers == 1:
             coverage = engine.capabilities("sampled", diagnostics=bool(evidence))
             coverage["collector"] = dict(status="sampled", reason="nettop header, awaiting process rows")
-            monitor.send("STATUS", "Monitor", "LIVE sampled public sockets (~1s). "
+            scope = "public and local" if monitor.include_local else "public"
+            monitor.send("STATUS", "Monitor", f"LIVE sampled {scope} sockets (~1s). "
                          "Short flows may be missed. TLS fields hidden. Ctrl+C stops.", coverage=coverage)
             readers.start()
         if last_header - last_status >= 60:
@@ -1058,7 +1060,7 @@ def main():
                    help="show private page titles on an interactive terminal (may enter scrollback)")
     p.add_argument("--backend", choices=("events", "auto", "sampled"), default="auto",
                    help="prefer native events, require events, or explicitly sample")
-    p.add_argument("--include-local", action="store_true", help="include local and LAN flows (events only)")
+    p.add_argument("--include-local", action="store_true", help="include loopback and LAN peers in this live session")
     p.add_argument("--verbose", action="store_true", help="print transfer updates and closures")
     mode.add_argument("--prepare", action="store_true",
                       help="build the native event helper once in a private .build directory")
@@ -1079,21 +1081,21 @@ def main():
     if args.review and (args.save or args.baseline or args.context or args.reveal_titles
                         or args.network_only or args.include_local or args.capabilities or args.fields):
         p.error("review is offline and accepts only --pin or --share")
-    if args.include_local and (args.scan or args.replay or args.backend == "sampled"):
-        p.error("--include-local requires live events")
+    if args.include_local and (args.scan or args.replay or args.prepare):
+        p.error("--include-local requires live observation")
     adapter = None
     if sys.platform != "darwin" and not (args.review or args.replay):
         if sys.platform not in ("linux", "win32"):
             p.error("live monitoring unavailable on this platform")
         if args.scan or args.prepare or args.fields or args.reveal_titles or args.chrome_default:
             p.error("app diagnostics and native helper preparation require macOS")
-        if args.include_local or args.backend == "events":
-            p.error("this platform supports only sampled public sockets")
+        if args.backend == "events":
+            p.error("this platform supports only sampled sockets")
         import portable as adapter
         args.network_only = True
         args.backend = "sampled"
         if args.capabilities:
-            return adapter.probe(sys.platform)
+            return adapter.probe(sys.platform, args.include_local)
     if args.prepare:
         from eventsource import prepare
         try:
@@ -1201,7 +1203,7 @@ def main():
         if args.save:
             writer = reports.Journal if args.replay or args.scan else reports.LiveJournal
             out = writer(args.save)
-        monitor = Monitor(emit, ref)
+        monitor = Monitor(emit, ref, args.include_local)
         select_mode(source)
         if args.replay:
             emit("STATUS", "Monitor", "OFFLINE replay, name-only candidates")
@@ -1220,6 +1222,7 @@ def main():
                      + diagnostics.summary(checks), coverage=coverage, diagnostic_reads=checks)
                 return finish(0)
             emit("STATUS", "Monitor", "Starting live collector" +
+                 (" | local peers included, downstream identity unknown" if args.include_local else "") +
                  (" | Chrome Default Claude cache enabled" if args.chrome_default else ""))
             try:
                 if adapter:

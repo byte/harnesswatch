@@ -5,7 +5,8 @@ from pathlib import Path
 import re
 import sys
 
-from portable import NAMES, Snapshot, public
+from flows import scoped_peer
+from portable import NAMES, Snapshot
 
 
 def endpoint(value, v6):
@@ -72,7 +73,7 @@ def holders(root, uid, namespace, result):
     return sockets
 
 
-def table(stream, proto, uid, sockets, namespace, result):
+def table(stream, proto, uid, sockets, namespace, result, include_local):
     header = stream.readline().split()
     if b"local_address" not in header or b"inode" not in header:
         raise ValueError
@@ -85,7 +86,7 @@ def table(stream, proto, uid, sockets, namespace, result):
             inode = int(fields[9])
             if not inode or inode not in sockets:
                 continue
-            peer = public(*endpoint(fields[2], v6))
+            peer = scoped_peer(*endpoint(fields[2], v6), include_local=include_local)
             if not peer:
                 continue
             local = endpoint(fields[1], v6), inode
@@ -109,7 +110,7 @@ def table(stream, proto, uid, sockets, namespace, result):
             result.malformed += 1
 
 
-def snapshot(root=Path("/proc")):
+def snapshot(root=Path("/proc"), *, include_local=False):
     uid = os.geteuid()
     if os.getuid() != uid:
         raise PermissionError
@@ -120,7 +121,7 @@ def snapshot(root=Path("/proc")):
         name = proto.removesuffix("4")
         try:
             with (root / "self/net" / name).open("rb") as stream:
-                table(stream, proto, uid, sockets, namespace, result)
+                table(stream, proto, uid, sockets, namespace, result, include_local)
             status = "sampled"
         except PermissionError:
             status = "permission denied"

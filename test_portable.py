@@ -59,6 +59,12 @@ class LinuxTables(unittest.TestCase):
         (self.task / "status").write_text(f"Uid: {self.uid} {self.uid+1} 0 0")
         self.assertFalse(linuxwatch.snapshot(self.root).rows)
 
+    def test_procfs_local_requires_opt_in(self):
+        self.table.write_bytes(self.table.read_bytes().replace(b"01010101", b"0100007F"))
+        self.assertFalse(linuxwatch.snapshot(self.root).rows)
+        row, = linuxwatch.snapshot(self.root, include_local=True).rows
+        self.assertEqual(row[4], ("127.0.0.1", 443))
+
     def test_reused_pid(self):
         original = linuxwatch.identity
         def changed(*args):
@@ -73,8 +79,10 @@ class LinuxTables(unittest.TestCase):
 
 class PortableTests(unittest.TestCase):
     def test_exclusions(self):
-        self.assertIsNone(portable.public("::ffff:127.0.0.1", 443))
-        self.assertIsNone(portable.public("224.1.2.3", 443))
+        self.assertIsNone(hw.scoped_peer("::ffff:127.0.0.1", 443))
+        self.assertEqual(hw.scoped_peer("::ffff:127.0.0.1", 443, True), ("127.0.0.1", 443))
+        for ip in ("::", "0.0.0.0", "224.1.2.3", "ff02::1"):
+            self.assertIsNone(hw.scoped_peer(ip, 443, True))
         self.assertIsNone(linuxwatch.candidate("/bin/ClaudeNotes"))
         self.assertIsNone(linuxwatch.candidate("/tmp/language_server"))
         self.assertEqual(linuxwatch.candidate("/bin/agy"), "Antigravity")
@@ -84,13 +92,34 @@ class PortableTests(unittest.TestCase):
         self.assertEqual(hw.classify("opencode", replay=True), "OpenCode")
         self.assertIsNone(hw.classify("/.opencode/bin/node"))
 
+    def test_local_scope_reaches_only_the_requested_watch(self):
+        for platform in ("linux", "win32"):
+            for local in (True, False):
+                args = ["hw", "--backend", "sampled", "--seconds", "1"]
+                if local:
+                    args.append("--include-local")
+                endpoint = ("127.0.0.1", 2390)
+                key = (endpoint, 55) if platform == "linux" else endpoint
+                sample = portable.Snapshot(protocols={"tcp4": "sampled"})
+                sample.rows.add(("OpenCode", (101, 8), "tcp4", key, ("1.1.1.1", 443), "cli"))
+                with patch.object(sys, "platform", platform), patch.object(sys, "argv", args), \
+                        patch.object(portable, "collect", return_value=sample) as collect, \
+                        patch.object(portable.time, "sleep"), \
+                        patch.object(portable.engine, "interrupts") as interrupts, \
+                        contextlib.redirect_stdout(io.StringIO()) as out:
+                    interrupts.return_value.__enter__.return_value.side_effect = [False, True, True]
+                    self.assertEqual(hw.main(), 0)
+                collect.assert_called_once_with(platform, local)
+                self.assertEqual("local peers included" in out.getvalue(), local)
+                self.assertNotIn("2390", out.getvalue())
+
     def test_unavailable_and_refused(self):
         with patch.object(portable, "collect", return_value=portable.Snapshot()), \
                 contextlib.redirect_stdout(io.StringIO()) as out:
             self.assertEqual(portable.probe("linux"), 1)
             self.assertNotIn("nettop", out.getvalue())
         for args in (["--backend", "events"], ["--scan"], ["--chrome-default"],
-                     ["--include-local"], ["--fields"], ["--prepare"]):
+                     ["--include-local", "--scan"], ["--fields"], ["--prepare"]):
             with patch.object(sys, "platform", "linux"), patch.object(sys, "argv", ["hw", *args]), \
                     contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
                 hw.main()

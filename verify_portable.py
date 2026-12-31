@@ -1,7 +1,6 @@
 """Opt-in native sampler check with real loopback clients, never vendor traffic."""
 import argparse
 from contextlib import ExitStack, contextmanager
-import ipaddress
 import os
 import socket
 import sys
@@ -11,7 +10,7 @@ import time
 @contextmanager
 def selected(platform):
     # In this standalone verifier only, scope the production snapshot to
-    # the interpreter and loopback. Neither substitute any socket records
+    # the interpreter. Use the regular local-peer option. Never substitute records
     # nor grant the CLI an option to assign these clients to a vendor.
     if platform == "linux":
         import linuxwatch as adapter
@@ -34,19 +33,12 @@ def selected(platform):
     else:
         raise RuntimeError("native Linux or Windows required")
 
-    def loopback(address, port):
-        addr = ipaddress.ip_address(address)
-        if addr.is_loopback and port:
-            return str(addr), port
-
-    classifier, address_filter = getattr(adapter, key), adapter.public
+    classifier = getattr(adapter, key)
     try:
         setattr(adapter, key, match)
-        adapter.public = loopback
-        yield adapter.snapshot
+        yield lambda: adapter.snapshot(include_local=True)
     finally:
         setattr(adapter, key, classifier)
-        adapter.public = address_filter
 
 
 def check(family, kind, attempts, snapshot):

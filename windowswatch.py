@@ -3,7 +3,8 @@ import ctypes as c
 import ipaddress
 import struct
 
-from portable import NAMES, Snapshot, public
+from flows import scoped_peer
+from portable import NAMES, Snapshot
 
 
 DWORD = c.c_uint32
@@ -110,7 +111,7 @@ def identify(path):
     return NAMES.get(name[:-4]) or {"chatgpt.exe": "Codex"}.get(name)
 
 
-def rows(data, v6):
+def rows(data, v6, include_local=False):
     # MIB_TCP[6]ROW_OWNER_PID uses DWORD alignment. Port values occupy
     # the first two bytes of a DWORD in network order.
     stride = 56 if v6 else 24
@@ -132,12 +133,12 @@ def rows(data, v6):
             pid, = struct.unpack_from("<I", row, 20)
         if not pid or state in (1, 2, 11, 12):  # closed, listen, time-wait, delete
             continue
-        peer = public(remote, int.from_bytes(row[target:target+2], "big"))
+        peer = scoped_peer(remote, int.from_bytes(row[target:target+2], "big"), include_local)
         if peer:
             yield pid, (str(ipaddress.ip_address(local)), int.from_bytes(row[port:port+2], "big")), peer
 
 
-def snapshot(api=None):
+def snapshot(api=None, *, include_local=False):
     api = api or Tables()
     result = Snapshot()
     for proto in ("tcp4", "tcp6"):
@@ -146,7 +147,7 @@ def snapshot(api=None):
             before = api.timestamp()
             data = api.read(v6)
             owners = {}
-            for pid, local, peer in rows(data, v6):
+            for pid, local, peer in rows(data, v6, include_local):
                 if pid not in owners:
                     try:
                         owners[pid] = api.owner(pid, before)

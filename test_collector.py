@@ -169,6 +169,22 @@ class CollectorTests(unittest.TestCase):
         self.assertEqual(self.events[0][:2], ("PEER", "Amp"))
         self.assertEqual(self.m.losses["unresolved"], 1)
 
+    def test_sampled_local_scope_and_local_port(self):
+        rows = [self.header, "amp.99", self.good,
+                "tcp6 ::1.51243<->::1.8080,1,2,",
+                "tcp4 127.0.0.1:3938<->127.0.0.1:8080,1,2,"]
+        for local in (False, True):
+            captured = []
+            m = hw.Monitor(lambda k, a, d, **f: captured.append((k, f)), include_local=local)
+            hw.parse_nettop(rows, m, lambda: {99: "Amp"}, hw.engine.SampledFlows(m))
+            first = [f for k, f in captured if k == "FIRST"]
+            if local:
+                self.assertEqual([f["local_port"] for f in first], [12, 51243, 3938])
+            else:
+                self.assertEqual(len(first), 1)
+                self.assertNotIn("local_port", first[0])
+                self.assertNotIn("127.0.0.1", str(captured))
+
     def test_sampled_disappearance_splits_counters_before_port_reuse(self):
         captured = []
         monitor = hw.Monitor(lambda k, a, d, **f: captured.append((k, f)))

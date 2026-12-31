@@ -7,6 +7,14 @@ import time
 from reports import image_id
 
 
+def scoped_peer(address, port, include_local=False):
+    ip = ipaddress.ip_address(address)
+    ip = getattr(ip, "ipv4_mapped", None) or ip
+    if (0 < port <= 65535 and not ip.is_multicast and not ip.is_unspecified
+            and (include_local or ip.is_global)):
+        return str(ip), port
+
+
 def delta(value, before):
     if value is not None and before is not None and value >= before:
         return value - before
@@ -97,7 +105,7 @@ class SampledFlows:
         self.processes = keep
         self.before = None
 
-    def observe(self, stamp, app, pid, proto, local, peer, rx, tx, component):
+    def observe(self, stamp, app, pid, proto, local, peer, rx, tx, component, local_port=None):
         sock = (app, *peer), pid, proto, local
         process = app, pid, component
         previous = self.active.get(sock)
@@ -127,6 +135,8 @@ class SampledFlows:
             fields.update(counter_scope="socket", peer_may_be_cached=True)
             label += " | socket address may be cached"
         if not previous:
+            if self.monitor.include_local:
+                fields["local_port"] = local_port
             owner = dict(component=component, confidence="inferred", method="sampled kernel path",
                          process=self.processes[process], lifetime="process start time",
                          user_scope="current user",

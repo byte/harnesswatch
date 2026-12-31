@@ -54,6 +54,16 @@ class WindowsTests(unittest.TestCase):
         for feature in ("udp4", "udp6", "bytes", "direction", "deny", "inspection"):
             self.assertEqual(caps[feature]["status"], "unavailable")
 
+    def test_local_and_unaddressed_windows_rows(self):
+        for data, v6, offset, local in ((self.v4, False, 16, b"\x7f\0\0\1"),
+                                        (self.v6, True, 28, bytes(15)+b"\1")):
+            raw = bytearray(data)
+            raw[offset:offset+len(local)] = local
+            self.assertEqual(list(win.rows(bytes(raw), v6)), [])
+            self.assertEqual(len(list(win.rows(bytes(raw), v6, include_local=True))), 1)
+            raw[offset:offset+len(local)] = bytes(len(local))
+            self.assertEqual(list(win.rows(bytes(raw), v6, include_local=True)), [])
+
     def test_exact_process_names(self):
         for value in ("AmpTool.exe", "ClaudeNotes.exe", "language_server.exe", "node.exe"):
             self.assertIsNone(win.identify(value))

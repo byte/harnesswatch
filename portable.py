@@ -1,19 +1,11 @@
 """Foreground M2 socket snapshots. No application files or remote lookups."""
 from dataclasses import dataclass, field
-import ipaddress
 import time
 
 import engine
 
 NAMES = {"claude": "Claude", "codex": "Codex", "amp": "Amp",
          "agy": "Antigravity", "antigravity": "Antigravity", "opencode": "OpenCode"}
-
-
-def public(address, port):
-    ip = ipaddress.ip_address(address)
-    ip = getattr(ip, "ipv4_mapped", None) or ip
-    if ip.is_global and not ip.is_multicast and 0 < port <= 65535:
-        return str(ip), port
 
 
 @dataclass
@@ -58,28 +50,29 @@ def description(platform):
     return "Windows IP Helper TCP" if platform == "win32" else "Linux procfs in current network namespace"
 
 
-def collect(platform):
+def collect(platform, include_local=False):
     if platform == "linux":
         from linuxwatch import snapshot
     elif platform == "win32":
         from windowswatch import snapshot
     else:
         raise engine.Unavailable("Unsupported platform")
-    return snapshot()
+    return snapshot(include_local=include_local)
 
 
-def boundary(platform):
+def boundary(platform, include_local=False):
+    scope = " | public and local peers" if include_local else " | public peers"
     udp = " | UDP destinations unavailable" if platform == "win32" else " | no per-datagram peers"
-    return (description(platform) + udp + " | experimental 1s sampling, short flows may be missed"
+    return (description(platform) + scope + udp + " | experimental 1s sampling, short flows may be missed"
             " | current user only | no bytes, direction, payloads or app diagnostics"
             " | proxies, VPNs, resolvers and guest boundaries can hide ownership"
             " | no WSL, VM, container or remote attribution")
 
 
-def probe(platform):
-    print(boundary(platform))
+def probe(platform, include_local=False):
+    print(boundary(platform, include_local))
     try:
-        sample = collect(platform)
+        sample = collect(platform, include_local)
     except (OSError, ValueError, engine.Unavailable) as exc:
         print("Sample unavailable", type(exc).__name__)
         return 1
@@ -111,7 +104,7 @@ def watch(monitor, platform, seconds, now):
             if previous is not None and seconds and tick - start >= seconds:
                 break
             try:
-                sample = collect(platform)
+                sample = collect(platform, monitor.include_local)
             except (OSError, ValueError, engine.Unavailable) as exc:
                 monitor.send("GAP", "Monitor", f"Socket sampling stopped ({type(exc).__name__})")
                 raise engine.Unavailable from None
@@ -130,7 +123,7 @@ def watch(monitor, platform, seconds, now):
                 raise engine.Unavailable
             if changed or completed - last_status >= 30:
                 available = ", ".join(p for p, s in sample.protocols.items() if s == "sampled")
-                status(f"LIVE sampled | {available} | {boundary(platform)}")
+                status(f"LIVE sampled | {available} | {boundary(platform, monitor.include_local)}")
                 last_status = completed
             problems = {p for p, s in sample.protocols.items() if s != "sampled"}
             for p in sorted(problems - prior_problems):
@@ -144,7 +137,9 @@ def watch(monitor, platform, seconds, now):
                 if count:
                     monitor.loss(reason, count)
             for app, identity, proto, local, peer, component in sorted(sample.rows):
-                flows.observe(stamp, app, identity, proto, local, peer, None, None, component)
+                endpoint = local[0] if platform == "linux" else local
+                flows.observe(stamp, app, identity, proto, local, peer, None, None, component,
+                              local_port=endpoint[1] if monitor.include_local else None)
             flows.complete()
             remaining = min(tick + 1, start + seconds) if seconds else tick + 1
             if not stopping():
