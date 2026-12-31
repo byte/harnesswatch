@@ -1,5 +1,9 @@
 # Platform validation
 
+## Live process groups
+
+On Intel macOS, `uv run --offline --python 3.13 python -Bu verify_dashboard.py` used two controlled OpenCode-named clients alternating one-byte TCP sends to one loopback receiver. The dashboard showed one destination, two process tokens, 50 flows and 50 bytes per process. TCP growth accounted for 65 bytes and first readings for the remaining 35. The test exercised Return to isolate the destination, owner selection, an empty transition filter, preview from the filtered owner, the 900 × 585 layout, pause, restart and an unavailable reference. `python3 -B -W error::ResourceWarning -m unittest -q` ran 288 tests with one Windows-only skip. Cases include interleaved transfers, partial lineage, reused tokens across coverage intervals and group eviction. No vendor OpenCode process was running at the separate passive check. This run establishes no vendor payload, MCP identity, updater attribution, Windows GUI or Linux GUI behavior.
+
 ## Per-harness upload alert
 
 On Intel macOS, `uv run --offline --python 3.13 python -Bu verify_dashboard.py` recorded 100 receiver-confirmed one-byte TCP sends and 100 flows. Of the 100 bytes, 74 appeared as subsequent growth and 26 as first readings. The one-byte test threshold produced exactly one priority Inbox group for OpenCode. This is a controlled process with that executable name. `python3 -B -W error::ResourceWarning -m unittest -q` ran 276 tests with one Windows-only skip. Tests cover independent apps, missing and interrupted readings, UDP, unassociated transfers during review, Linux TCP I/O and informational mute. No native Windows or Linux volume alert run was performed.

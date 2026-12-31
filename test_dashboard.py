@@ -64,6 +64,59 @@ class DesktopTests(unittest.TestCase):
         self.assertIn("25 B", " ".join(dashboard.peer_text(peer)))
         self.assertEqual(model.size(0), "0 B")
 
+    def groups(self):
+        return list(self.session.snapshot(True)["groups"].values())
+
+    def test_process_groups_keep_interleaved_flow_bytes_and_parent_evidence(self):
+        owner = dict(process=4, role="socket-owner", component="cli", confidence="inferred",
+                     parents=["Claude", "Amp"], parent=3)
+        self.first(1, interval=2, subject=owner, first_sent=7, destination={"purpose": "Model"})
+        self.first(2, interval=2, subject=dict(process=5, role="shared"), first_sent=11)
+        initial = self.groups()
+        self.send("CONNECTED", flow=1)
+        self.send("TRANSFER", flow=2, sent_delta=8)
+        self.send("TRANSFER", flow=1, sent_delta=3)
+        self.send("END", flow=1)
+        shared, cli = self.groups()
+        self.assertEqual((self.peer().sent, shared.sent, cli.sent, cli.initial_sent), (11, 8, 3, 7))
+        self.assertIsNone(initial[0].sent)
+        self.assertEqual(cli.options(), ("2/P4", "cli", "inferred", "Model"))
+        self.assertTrue(cli.matches(cli.options(), "Connected", cli.observed_at, False))
+        self.assertFalse(cli.matches(cli.options(), "Connected", cli.observed_at + 1, False))
+        self.assertFalse(shared.matches(cli.options(), None, 0, False))
+        self.assertFalse(cli.matches(cli.options(), "blocked", 0, False))
+        self.assertFalse(cli.matches(cli.options(), None, 0, True))
+        lines = " ".join(dashboard.peer_text(cli))
+        self.assertIn("Amp → Claude P3 → OpenCode 2/P4 → 127.0.0.1:443", lines)
+        self.assertNotIn("Private canary", lines)
+        self.assertIn("initiating client is unknown", " ".join(dashboard.peer_text(shared)))
+        self.assertFalse(self.session.snapshot()["groups"])
+
+    def test_process_interval_version_and_decisions(self):
+        owner = dict(process=1, component="bundle")
+        self.first(1, interval=1, subject=owner)
+        self.send("GAP", interrupted=1)
+        self.send("TRANSFER", flow=1, sent_delta=100)
+        self.first(2, interval=2, subject=owner, version_context={
+            "previous": "2", "current": "3", "state": "Version transition", "categories": []})
+        old, new = self.groups()
+        self.assertIsNone(old.sent)
+        self.assertTrue(new.matches([None] * 4, "Unknown", 0, True))
+        for result in ("blocked", "permitted"):
+            self.send("DECISION", ip="127.0.0.1", port=443, protocol="tcp4",
+                      subject=owner, interval=2, outcome=result)
+        self.assertEqual([g.outcomes for g in self.groups()[2:]], [("blocked",), ("permitted",)])
+
+    def test_evicted_group_cannot_collect_bytes_from_an_old_flow(self):
+        with patch.object(model, "MAX_GROUPS", 1):
+            for flow, token in enumerate((1, 2, 1), 1):
+                self.first(flow, interval=1, subject={"process": token})
+            self.send("TRANSFER", flow=1, sent_delta=123)
+            self.send("TRANSFER", flow=3, sent_delta=5)
+            self.assertEqual(self.groups()[0].sent, 5)
+            self.assertEqual(self.peer().sent, 128)
+            self.assertEqual(self.session.snapshot()["group_omissions"], 2)
+
     def test_udp_measurements_never_attached_to_a_peer(self):
         self.first(proto="udp4", first_sent=200)
         self.send("TRANSFER", flow=1, protocol="udp4", sent_delta=80)

@@ -1,6 +1,7 @@
 """Foreground Tk dashboard. No web server, external resources or saved UI state."""
 import sys
 import threading
+import time
 
 import tray
 
@@ -19,6 +20,7 @@ LINE = "#d8e3e9"
 AMBER = "#8d470d"
 ALL = "All harnesses"
 TABS = ("Connections", "Evidence", "Coverage", "Inbox")
+AGES = {"Any time": None, "Last 1 min": 60, "Last 5 min": 300, "Last hour": 3600}
 
 
 def endpoint(key):
@@ -39,8 +41,17 @@ def peer_text(p):
                      if proto.startswith("tcp") else f"{p.flows:,} observed socket peers")
     for label in reversed(p.builds):
         lines.insert(3, label)
-    if owner.get("parents"):
-        lines.append("Observed chain   " + " → ".join([*reversed(owner["parents"]), app]))
+    if p.process_label:
+        parents = list(owner.get("parents") or ())
+        if parents and owner.get("parent"):
+            parents[0] += f" P{owner['parent']}"
+        chain = [*reversed(parents), f"{app} {p.process_label}", endpoint(p.key)]
+        lines.insert(1, "Observed path   " + " → ".join(chain))
+        lines.append("Activity observed   " + (", ".join(p.outcomes) or "Outcome unknown"))
+        if not parents:
+            lines.append("Parent unknown. The initiating tool may be different.")
+    elif owner.get("parents"):
+        lines.append("Latest observed chain   " + " → ".join([*reversed(owner["parents"]), app]))
     if owner.get("role") == "shared":
         lines.append("Shared host   The initiating client is unknown.")
     if p.key[3].startswith("udp"):
@@ -103,6 +114,8 @@ class Dashboard:
         self.search = tk.StringVar()
         self.protocol = tk.StringVar(value="All protocols")
         self.changes = tk.BooleanVar()
+        self.by_process = tk.BooleanVar()
+        self.filters_at = 0
         self.font = {"darwin": "Helvetica Neue", "win32": "Segoe UI"}.get(sys.platform, "DejaVu Sans")
         self.controls = None
         self.build()
@@ -159,7 +172,7 @@ class Dashboard:
         rail = tk.Frame(body, bg=PAPER, padx=13, pady=11, width=182)
         rail.pack(side="left", fill="y", padx=(0, 14))
         rail.pack_propagate(False)
-        self.label(rail, "HARNESSES", MUTED, size=11, bold=True).pack(anchor="w", pady=(0, 12))
+        self.label(rail, "HARNESSES", MUTED, size=11, bold=True).pack(anchor="w", pady=(0, 6))
         self.filters = {}
         for app in (ALL, *APPS):
             button = ttk.Button(rail, text=app, command=lambda a=app: self.choose(a))
@@ -183,22 +196,39 @@ class Dashboard:
         bar.pack(fill="x", pady=(0, 11))
         self.tabs = {}
         for tab in TABS:
-            button = ttk.Button(bar, text=tab, command=lambda name=tab: self.switch(name))
+            button = ttk.Button(bar, text=tab, width=0, command=lambda name=tab: self.switch(name))
             button.pack(side="left", padx=(0, 5))
             self.tabs[tab] = button
-        self.search_box = ttk.Entry(bar, width=17, textvariable=self.search)
+        self.search_box = ttk.Entry(bar, width=14, textvariable=self.search)
         self.search_box.pack(side="right")
-        self.label(bar, "Find", MUTED).pack(side="right", padx=(5, 6))
+        self.find_label = self.label(bar, "Find", MUTED)
+        self.find_label.pack(side="right", padx=(5, 6))
         tools = tk.Frame(main, bg=PAPER)
         tools.pack(fill="x", pady=(1, 10))
-        self.title = self.label(tools, "", size=18, bold=True)
-        self.title.pack(side="left")
+        self.title = self.label(tools, "", size=16, bold=True, width=1, anchor="w")
+        self.title.pack(side="left", fill="x", expand=True)
         self.protocol_box = ttk.Combobox(tools, state="readonly", textvariable=self.protocol,
                                          values=("All protocols", "TCP", "UDP"), width=13)
         self.protocol_box.pack(side="right")
         self.changes_box = ttk.Checkbutton(tools, variable=self.changes, text="Changes only")
         self.changes_box.pack(side="right", padx=12)
         self.preview_button = ttk.Button(tools, text="Preview rule", command=self.show_preview)
+        self.group_button = ttk.Checkbutton(tools, variable=self.by_process, text="By process",
+                                            command=self.regroup)
+        self.extra = tk.Frame(main, bg=PAPER)
+        self.selectors = []
+        for col, name in enumerate(("Process", "Component", "Confidence", "Purpose", "Outcome", "Time")):
+            self.extra.columnconfigure(col, weight=1, uniform="filter")
+            self.label(self.extra, name, MUTED, size=11).grid(row=0, column=col, sticky="w")
+            box = ttk.Combobox(self.extra, width=5, state="readonly", values=tuple(AGES) if col == 5 else ("(All)",))
+            box.current(0)
+            box.grid(row=1, column=col, sticky="ew", padx=(0, 4))
+            box.bind("<<ComboboxSelected>>", lambda _: self.refresh())
+            self.selectors.append(box)
+        self.upgrade = tk.BooleanVar()
+        self.upgrade_box = ttk.Checkbutton(self.extra, text="Version changed", variable=self.upgrade,
+                                            command=self.refresh, state="normal" if self.args.baseline else "disabled")
+        self.upgrade_box.grid(row=1, column=6)
         self.mute_button = ttk.Button(tools, text="Mute info", command=self.mute)
         self.read_button = ttk.Button(tools, text="Mark all read", command=self.mark_read)
         self.note = self.label(main, "", MUTED, anchor="w", justify="left", size=12)
@@ -216,6 +246,8 @@ class Dashboard:
         self.table.tag_configure("issue", foreground=AMBER)
         self.empty = self.label(grid, "", MUTED, justify="center")
         self.table.bind("<<TreeviewSelect>>", self.inspect)
+        self.table.bind("<Return>", self.drill_down)
+        self.table.bind("<Double-Button-1>", self.drill_down)
         inspector = tk.Frame(panes, bg=WASH)
         panes.add(inspector, weight=2)
         self.text = tk.Text(inspector, wrap="word", height=8, width=42, padx=14, pady=10, borderwidth=0,
@@ -227,7 +259,7 @@ class Dashboard:
         scroll.pack(side="right", fill="y")
         self.text.pack(fill="both", expand=True)
         self.footer = self.label(root, "Preparing collector…", MUTED, WASH, 12, anchor="w")
-        self.footer.pack(fill="x", padx=18, pady=10)
+        self.footer.pack(before=body, side="bottom", fill="x", padx=18, pady=7)
         for var in (self.search, self.protocol, self.changes):
             var.trace_add("write", lambda *_: self.refresh())
         modifier = "Command" if sys.platform == "darwin" else "Control"
@@ -251,12 +283,34 @@ class Dashboard:
             self.preview.window.destroy()
         self.preview = None
 
+    def grouped(self):
+        return self.view == "Connections" and self.by_process.get()
+
+    def drill_down(self, event):
+        if self.view != "Connections" or self.grouped():
+            return
+        selected = self.table.selection()
+        item = self.table.identify_row(event.y) if event.num == 1 else selected[0] if selected else None
+        if item in self.details:
+            key = self.details[item][0]
+            self.app = key[0]
+            self.search.set("=" + endpoint(key))
+            self.protocol.set(key[3][:3].upper())
+            for box in self.selectors:
+                box.current(0)
+            self.upgrade.set(False)
+            self.group_button.invoke()
+
+    def regroup(self):
+        self.switch("Connections", keep_query=True)
+
     def show_preview(self):
         selected = self.table.selection()
         if self.view != "Connections" or not selected or selected[0] not in self.details:
             return
         key = self.details[selected[0]][0]
-        peer = next((p for p in self.snapshot["peers"] if p.key == key), None)
+        peer = (self.snapshot["groups"].get(key) if self.grouped() else
+                next((p for p in self.snapshot["peers"] if p.key == key), None))
         if peer:
             from preview_window import Preview
             self.clear_preview()
@@ -279,6 +333,9 @@ class Dashboard:
         self.clear_chart()
         self.activity.configure(state="normal")
         self.session = session = Session()
+        for box in self.selectors:
+            box.current(0)
+        self.upgrade.set(False)
         self.version = -1
         self.snapshot = None
         self.clear_table()
@@ -327,16 +384,16 @@ class Dashboard:
     def mute(self):
         if self.app in APPS:
             self.session.mute(self.app)
-            self.snapshot = self.session.snapshot()
+            self.snapshot = self.session.snapshot(self.grouped())
             self.refresh()
 
     def mark_read(self):
         if self.snapshot and self.snapshot["alerts"]:
             self.session.acknowledge(self.snapshot["alerts"][0].number)
-            self.snapshot = self.session.snapshot()
+            self.snapshot = self.session.snapshot(self.grouped())
             self.refresh()
 
-    def switch(self, tab):
+    def switch(self, tab, keep_query=False):
         self.view = tab
         self.clear_table()
         for name, button in self.tabs.items():
@@ -348,11 +405,18 @@ class Dashboard:
             "Inbox": [("Harness", 105), ("Reason", 300), ("Records", 85), ("Last", 100)],
             "Coverage": [("Source", 150), ("State", 122), ("Observation", 385)]
         }[tab]
+        self.extra.pack_forget()
+        if self.grouped():
+            columns[5] = ("Process", 95)
+            self.extra.pack(before=self.note, fill="x", pady=(0, 6))
+        if self.session:
+            self.snapshot = self.session.snapshot(self.grouped())
         self.table.configure(columns=[h for h, _ in columns])
         for name, width in columns:
             self.table.heading(name, text=name)
             self.table.column(name, width=width, minwidth=55, anchor="w")
         self.preview_button.pack_forget()
+        self.group_button.pack_forget()
         for control in (self.protocol_box, self.changes_box, self.read_button, self.mute_button):
             control.pack_forget()
         if tab == "Inbox":
@@ -363,17 +427,45 @@ class Dashboard:
             self.changes_box.pack(side="right", padx=12)
             if tab == "Connections":
                 self.preview_button.pack(side="right")
+                self.group_button.pack(side="right", padx=6)
         self.protocol_box.configure(state="readonly" if tab == TABS[0] else "disabled")
         self.changes_box.configure(state="disabled" if tab == TABS[2] or not self.args.baseline else "normal")
-        self.search.set("")
+        if not keep_query:
+            self.search.set("")
         self.refresh()
+
+    def matching_groups(self):
+        groups = self.snapshot["groups"]
+        choices = [set() for _ in self.selectors[:5]]
+        for p in groups.values():
+            if self.app not in (ALL, p.key[0]):
+                continue
+            for values, option in zip(choices, p.options()):
+                values.add(option)
+            choices[4].update(p.outcomes or ("Unknown",))
+        selected = []
+        for box, values in zip(self.selectors, choices):
+            old = box.get()
+            # Keep a selected filter even if its last observation was evicted.
+            if box.current() > 0:
+                values.add(old)
+            options = ("(All)", *sorted(values))
+            if box.cget("values") != options:
+                box.configure(values=options)
+            selected.append(old if old != "(All)" else None)
+        self.filters_at = time.monotonic()
+        age = AGES[self.selectors[5].get()]
+        since = self.filters_at - age if age else 0
+        transition = self.upgrade.get()
+        return ((key, p) for key, p in groups.items() if p.matches(selected[:4], selected[4], since, transition))
 
     def entries(self):
         data = self.snapshot
         only = self.changes.get()
         if self.view == "Connections":
             proto = self.protocol.get()
-            for p in data["peers"]:
+            entries = self.matching_groups() if self.grouped() else ((p.key, p) for p in data["peers"])
+            for key, p in entries:
                 app, _, _, transport = p.key
                 if self.app not in (ALL, app) or (only and not p.changes):
                     continue
@@ -381,8 +473,8 @@ class Dashboard:
                     continue
                 change = bool(p.changes)
                 cells = (app, endpoint(p.key), transport.upper(), size(p.sent), size(p.received),
-                         "Changed" if change else p.activity, stamp(p.last))
-                yield p.key, cells, "change" if change else "", lambda p=p: peer_text(p)
+                         p.process_label or ("Changed" if change else p.activity), stamp(p.last))
+                yield key, cells, "change" if change else "", lambda p=p: peer_text(p)
         elif self.view == "Evidence":
             for s in reversed(data["signals"]):
                 if self.app not in (ALL, s.app) or (only and not s.changed):
@@ -434,7 +526,11 @@ class Dashboard:
         # Stable row IDs preserve selection and scrolling during live updates.
         rows = {}
         for key, cells, tag, detail in self.entries():
-            if query and query not in " ".join([*map(str, cells), *detail()]).casefold():
+            if self.view == "Connections" and query.startswith("="):
+                if query[1:] != cells[1].casefold():
+                    continue
+            elif (query and query not in " ".join(map(str, cells)).casefold()
+                    and query not in " ".join(detail()).casefold()):
                 continue
             rows[key] = cells, tag, detail
         for item, (key, _) in list(self.details.items()):
@@ -467,9 +563,12 @@ class Dashboard:
             self.empty.place(relx=.5, rely=.55, anchor="center")
         title = {"Connections": "Destinations", "Evidence": "Local evidence", "Coverage": "Monitor health",
                  "Inbox": "Alerts"}
+        if self.grouped():
+            title["Connections"] = "Groups"
         self.title.configure(text=f"{title[self.view]}   ·   {len(rows)}")
         self.note.configure(text={
-            "Connections": "TCP growth or socket I/O only. First readings appear below.  — means unknown.",
+            "Connections": (f"Interval/process · Whole group totals · TCP growth or I/O · {data['group_omissions']} groups omitted"
+                            if self.grouped() else "TCP growth or socket I/O only. First readings appear below.  — means unknown."),
             "Evidence": "Local records only. A log or cache entry does not identify which connection carried it.",
             "Inbox": f"30s groups. Select a harness to mute informational badges. {data['evicted']} older groups omitted.",
             "Coverage": "Session-wide notices and latest reported capabilities. Unavailable features provide no assurance."
@@ -501,7 +600,10 @@ class Dashboard:
         status = self.session.status()
         if self.version != status["revision"]:
             self.version = status["revision"]
-            self.snapshot = self.session.snapshot()
+            self.snapshot = self.session.snapshot(self.grouped())
+            self.refresh()
+        elif (self.grouped() and self.selectors[5].current() > 0
+              and time.monotonic() - self.filters_at >= 1):
             self.refresh()
         state, age, source = status["state"], status["age"], status["source"]
         if self.launcher.poll(state):

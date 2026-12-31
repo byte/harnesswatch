@@ -1,4 +1,5 @@
 """Opt-in macOS desktop smoke test using real loopback sockets and a controlled executable."""
+import contextlib
 from pathlib import Path
 import socket
 import subprocess
@@ -48,7 +49,8 @@ def exercise(client, failure=False):
                     server.settimeout(1)
                     port = server.getsockname()[1]
                     ports.add(port)
-                    for _ in range(100):
+                    for i in range(100):
+                        proc = clients[i % 2]
                         proc.stdin.write(f"{port}\n".encode())
                         proc.stdin.flush()
                         with server.accept()[0] as connection:
@@ -84,10 +86,35 @@ def exercise(client, failure=False):
                         assert all(r.app != "OpenCode" for r in ui.session.history_snapshot()[1])
                         chart.close()
                         assert ui.session.history is None
+                        ui.table.focus_force()
+                        root.update()
+                        ui.table.event_generate("<Return>")
+                        assert ui.grouped() and ui.search.get() == f"=127.0.0.1:{key[2]}"
+                        root.geometry("900x585")
+                        root.update_idletasks()
+                        assert ui.footer.winfo_ismapped() and ui.text.winfo_ismapped()
+                        assert ui.find_label.winfo_width() >= ui.find_label.winfo_reqwidth()
+                        assert ui.table.winfo_height() >= 102
+                        groups = [ui.snapshot["groups"][k] for k, _ in ui.details.values()]
+                        assert len(groups) == len({p.process_label for p in groups}) == 2
+                        assert all(p.flows == 50 and (p.sent or 0) + (p.initial_sent or 0) == 50 for p in groups)
+                        assert "Observed path" in ui.text.get("1.0", "end")
+                        assert all(box.winfo_ismapped() for box in ui.selectors)
+                        print("Two owners, 50 flows and 50 bytes each")
+                        assert set(ui.selectors[0].cget("values")[1:]) == {p.process_label for p in groups}
+                        ui.selectors[0].set(groups[0].process_label)
+                        ui.refresh()
+                        assert len(ui.details) == 1
+                        ui.upgrade_box.invoke()
+                        assert not ui.details
+                        ui.upgrade_box.invoke()
                         ui.preview_button.invoke()
                         preview = ui.preview
                         root.update_idletasks()
                         assert preview.window.winfo_ismapped()
+                        assert preview.peer.process_label == groups[0].process_label
+                        ui.group_button.invoke()
+                        assert len(ui.details) == 1
                         assert preview.document["rules"][0]["port"] == key[2]
                         assert "100 in address" in preview.totals.cget("text")
                         assert "Would deny" in preview.detail.get("1.0", "end")
@@ -148,11 +175,13 @@ def exercise(client, failure=False):
         root.after(100, check)
 
     with patch.object(sys, "argv", args), patch.object(dashboard.Dashboard, "__init__", setup):
-        with subprocess.Popen([client], stdin=subprocess.PIPE, stdout=subprocess.PIPE) as proc:
-            try:
-                result = harnesswatch.main()
-            finally:
-                proc.stdin.close()
+        with contextlib.ExitStack() as stack:
+            clients = []
+            for _ in range(2):
+                proc = stack.enter_context(subprocess.Popen([client], stdin=subprocess.PIPE, stdout=subprocess.PIPE))
+                stack.callback(proc.stdin.close)
+                clients.append(proc)
+            result = harnesswatch.main()
     if errors:
         raise errors[0]
     assert stages[-1] == ("unavailable" if failure else "done"), stages

@@ -5,6 +5,8 @@ from dataclasses import dataclass, field, replace
 from datetime import datetime
 import threading
 import time
+import weakref
+from time import monotonic
 
 from activity import History
 from inbox import Inbox
@@ -14,6 +16,7 @@ import versions
 
 
 MAX_PEERS = 2048
+MAX_GROUPS = 4096
 MAX_FLOWS = 16384
 MAX_SIGNALS = 256
 START = ("FIRST", "TARGET", "TCP_IO", "DECISION")
@@ -53,6 +56,19 @@ class Peer:
     attempted: int = None
     incomplete: bool = False
     recent: tuple = ()
+    process_label: str = ""
+    observed_at: float = 0
+    transition: bool = False
+    outcomes: tuple = ()
+
+    def options(self):
+        return (self.process_label, self.owner.get("component") or "Unknown",
+                self.owner.get("confidence") or "Unknown", self.destination.get("purpose") or "Unknown")
+
+    def matches(self, choices, outcome, since, transition):
+        return (self.observed_at >= since and (not transition or self.transition)
+                and (not outcome or outcome in (self.outcomes or ("Unknown",)))
+                and all(not selected or selected == actual for selected, actual in zip(choices, self.options())))
 
     def add(self, field, value):
         if value is not None:
@@ -61,6 +77,12 @@ class Peer:
     def update(self, row, changed):
         kind = row["event"]
         self.events += 1
+        if self.process_label:
+            self.observed_at = monotonic()
+            outcome = {"CONNECTED": "Connected", "ATTEMPT": "Attempt", "TARGET": "Attempt",
+                       "DECISION": row.get("outcome")}.get(kind)
+            if outcome and outcome not in self.outcomes:
+                self.outcomes += (outcome,)
         self.last = row["time"]
         if kind in START:
             self.owner = row.get("subject", {})
@@ -104,6 +126,25 @@ class Peer:
         self.recent = ((stamp(self.last), event), *self.recent[:23])
 
 
+def process_key(row, key):
+    owner = row.get("subject", {})
+    # A process token is meaningful only inside this watch and coverage interval.
+    identity = tuple(owner.get(field) for field in (
+        "process", "component", "role", "method", "confidence", "version", "image", "parent"))
+    parents = tuple(owner.get("parents") or ())
+    context = row.get("destination", {})
+    return (key, row["source"], row.get("interval"), identity, parents,
+            tuple(context.get(name) for name in reports.CONTEXT), row.get("outcome"),
+            row.get("version_context", {}).get("state"))
+
+
+def process_label(row):
+    token = row.get("subject", {}).get("process")
+    if type(token) is not int or token <= 0:
+        return "Unknown"
+    return f"{row.get('interval') or '?'}/P{token}"
+
+
 @dataclass
 class Signal:
     app: str
@@ -122,6 +163,8 @@ class Session:
         self.stop = threading.Event()
         self.lock = threading.Lock()
         self.peers = OrderedDict()
+        self.groups = OrderedDict()
+        self.group_omissions = 0
         self.flows = OrderedDict()
         self.signals = OrderedDict()
         self.inbox = Inbox()
@@ -272,36 +315,58 @@ class Session:
         ref = app, row.get("flow")
         if kind in START:
             key = reports.key(row)
+            peer = self.peers.get(key)
+            if peer is None:
+                peer = self.peers[key] = Peer(key, row["time"], row["time"])
+                if len(self.peers) > MAX_PEERS:
+                    self.peers.popitem(last=False)
+                    self.omitted += 1
+            index = process_key(row, key)
+            group = self.groups.get(index)
+            if group is None:
+                group = self.groups[index] = Peer(key, row["time"], row["time"], process_label=process_label(row))
+                if len(self.groups) > MAX_GROUPS:
+                    self.groups.popitem(last=False)
+                    self.group_omissions += 1
             if ref[1] is not None:
-                self.flows[ref] = key
+                # Never reattach late deltas to a replacement group after eviction.
+                self.flows[ref] = weakref.ref(peer), weakref.ref(group), index
                 if len(self.flows) > MAX_FLOWS:
                     self.flows.popitem(last=False)
                     self.omitted += 1
         else:
-            key = self.flows.get(ref)
+            link = self.flows.get(ref)
             if kind == "END" or (kind == "CLOSED" and "tcp_state" in row):
                 self.flows.pop(ref, None)
-            if key is None or key not in self.peers:
+            if link is None:
                 return
-        peer = self.peers.get(key)
-        if peer is None:
-            peer = self.peers[key] = Peer(key, row["time"], row["time"])
-            if len(self.peers) > MAX_PEERS:
-                self.peers.popitem(last=False)
-                self.omitted += 1
+            peer, group, index = link[0](), link[1](), link[2]
+            key = index[0]
+            if peer is None or self.peers.get(key) is not peer:
+                if group is not None and self.groups.get(index) is group:
+                    self.groups.move_to_end(index)
+                    group.update(row, changed)
+                return
+            if self.groups.get(index) is not group:
+                group = None
         self.peers.move_to_end(key)
         if kind in START:
             if "version_context" in row:
                 entry = row["version_context"]
                 label = versions.describe(entry)
                 peer.builds = (label, *(old for old in peer.builds if old != label))[:8]
+                group.builds = (label,)
                 if entry["state"] == versions.CHANGED:
+                    group.transition = True
                     self.inbox.add(row, label, lines=("Compared with the selected pin. Timing alone cannot show cause.",
                                                       "See Connections for individual changes."))
-            peer.notes = notes
+            group.notes = peer.notes = notes
             self.inbox.network(row, key, changed, notes)
             self.preview.record(row)
         peer.update(row, changed)
+        if group is not None:
+            self.groups.move_to_end(index)
+            group.update(row, changed)
         if self.history is not None:
             self.history.record(row, peer)
 
@@ -324,8 +389,10 @@ class Session:
                         revision=self.revision, gaps=self.gaps, unresolved=self.unresolved,
                         omitted=self.omitted, error=self.error, ended=self.ended)
 
-    def snapshot(self):
+    def snapshot(self, by_process=False):
         with self.lock:
-            return dict(**self.inbox.snapshot(), peers=[replace(p) for p in self.peers.values()],
+            groups = {k: replace(g) for k, g in self.groups.items()} if by_process else {}
+            return dict(groups=groups, group_omissions=self.group_omissions,
+                        **self.inbox.snapshot(), peers=[replace(p) for p in self.peers.values()],
                         signals=list(self.signals.values()), notices=list(self.notices),
                         coverage=self.coverage, checks=self.checks, unassigned=dict(self.unassigned))
