@@ -2,6 +2,12 @@
 
 These are local engineering results for the M1 CLI on macOS 14.7.8 (23H730), Intel Core i9-9880H, Python 3.14.4. The machine was shared with running development applications and concurrent workloads. Other macOS releases, Apple silicon, other operating systems and the full app-version matrix remain unqualified.
 
+## Qualification summary
+
+The 540 missing IPv4 TCP sends did not recur in the buffered mixed retest. Both the dedicated observer and the production CLI matched all tested sockets and removals in separate 60,000-socket runs. The CLI met the timing target at 100 new connections/s on a moderately loaded machine. Under severe scheduling pressure the mixed verifier still ran late, and the receiver could not sustain 100/s. See the individual results below before interpreting these numbers.
+
+Remaining limits include missing UDP peer and TCP state metadata, attribution of processes that exit before a same-user check, idle CPU, the cold-start and active-task matrix, and other operating systems and hardware. This is partial qualification. The monitor cannot certify the absence of transfers.
+
 ## Running applications
 
 The prepared CLI ran for 32 seconds with local evidence enabled. On the earlier M1 helper it reported 70 flows across Claude, Codex, Amp and Antigravity including startup inventory. Five independent lsof samples saw 11 distinct established public TCP peers by app, address and port. The event feed contained all 11. This session had no coverage notices. In an earlier run, a cache scan exceeded 15 seconds and recovered. The integration check also reviewed a private report, pinned a read-only baseline, exported counts, then compared a new session with a different workload.
@@ -146,6 +152,12 @@ For the Claude cache, five paired reads of 16,001 real entries found zero differ
 The ten-minute test (`python3 -B verify_display.py --attempts 60000`) exercised the buffered production CLI on the a0144c0 code path. The receiver verified 60,000 bytes on 60,000 TCP connections. At 100.00 attempts/s with peak one-minute host load of 4.80, all 60,000 FIRST and 60,000 END lines matched with no extras. Attempt-to-stdout p50/p95/p99 was 1.242/2.224/4.979 ms. This meets the latency target in that workload. There were 59,998 ATTEMPT and 59,997 CONNECTED events and one all-app coverage notice. Its reason was not retained. Exit 2 correctly flags partial evidence. Future runs retain fixed notice categories without raw output. This workload was under much lighter scheduling pressure than the prolonged mixed run.
 
 A subsequent 1,000-refusal test on the current-user build delivered all 1,000 FIRST and END lines, 374 ATTEMPT events and no CONNECTED events. Display p50/p95/p99 was 1.019/1.593/4.362 ms. The discrepancy between 1 and 374 explicit attempts across runs further illustrates why a missing state cannot be inferred from socket visibility.
+
+After the reader changes a second 600.73-second watch with evidence enabled observed 190 flows including startup inventory and one late-sighting warning. macOS time reported 14.11 user and 4.39 system seconds, averaging 3.08% of one core, and peak RSS of 33.69 MiB. The test generated no socket load. Temporary helper benchmarks and a separate scanner isolation test ran concurrently for part of the interval. The two runs had different background activity and do not isolate the effect of the code changes. The 1% target remains open.
+
+A separate 25-second-per-build helper comparison with ordinary activity used 0.436 CPU seconds with the standard build, 0.442 seconds with compiler optimization and 0.225 seconds with a three-second refresh. The shipped code keeps one-second refreshes. The longer interval was only an experiment.
+
+A controlled 30.008-second evidence reader stall during genuine app activity produced one overdue warning and one recovery. During the stall the network collector issued 120 TRANSFER, 57 FIRST (including inventory) and six END events. Six committed SQLite WAL-only records in a disposable fixture appeared at normal scan cadence in 1.997 to 9.886 seconds. Nearest-rank p50/p95/p99 was 6.992/9.886/9.886 seconds. Every post-commit snapshot matched byte-for-byte and by mtime after the read. A private canary did not appear in the emitted observations.
 
 ## Additional runtime checks
 
