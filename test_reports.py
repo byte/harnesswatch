@@ -47,6 +47,43 @@ class ReportTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "invalid report diagnostic"):
             list(diagnostics.describe(checks))
 
+    def test_snapshot_links_change_at_readiness_and_fallback(self):
+        first = dict(self.row, event="STATUS", journal="row", collector=reports.COLLECTOR,
+                     event_id=1, coverage=hw.engine.capabilities("events"), capabilities="events-1")
+        second = dict(first, event_id=2, coverage=hw.engine.capabilities("sampled"),
+                      source="sampled", capabilities="sampled-2")
+        final = dict(second, event_id=3, journal="end")
+        del final["coverage"]
+
+        def read(*rows):
+            self.file.write_text("".join(json.dumps(row) + "\n" for row in rows))
+            return list(reports.read(self.file))
+
+        self.assertEqual(read(first, second, final), [first, second, final])
+        for bad in (dict(final, source="events"), dict(final, capabilities="events-1"),
+                    dict(final, capabilities="sampled-3"), dict(final, collector="M1")):
+            with self.assertRaisesRegex(ValueError, "invalid report"):
+                read(first, second, bad)
+        for bad in (dict(second, event="GAP"), dict(second, coverage={}),
+                    dict(second, capabilities="sampled-1")):
+            with self.assertRaisesRegex(ValueError, "invalid report"):
+                read(first, bad, final)
+        old = [dict(r, collector="M1", capabilities=r["source"] + "-1")
+               for r in (first, second, final)]
+        self.assertEqual(read(*old), old)
+
+    def test_real_cli_replay_links_first_snapshot_and_ending(self):
+        recording = self.dir / "recording"
+        recording.write_text(json.dumps(["2026-01-02T00:00:00Z", "amp.1", "tcp4", 43,
+                                          "1.1.1.1", 443, 0, 1]) + "\n")
+        with contextlib.redirect_stdout(io.StringIO()), patch("sys.argv",
+                ["hw", "--replay", str(recording), "--save", str(self.pin)]):
+            self.assertEqual(hw.main(), 0)
+        rows = list(reports.read(self.pin))
+        self.assertEqual(rows[0]["coverage"]["collector"]["status"], "unavailable")
+        self.assertTrue(all(r["capabilities"] == "replay-1" for r in rows))
+        self.assertEqual(rows[-1]["journal"], "end")
+
     def test_partial_session_previews_only_and_rejects_sequence_damage(self):
         first = dict(self.row, journal="row", event_id=1)
         end = dict(first, event="STATUS", journal="end", event_id=2)

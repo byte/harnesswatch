@@ -11,6 +11,7 @@ import diagnostics
 import sift_fields
 
 
+COLLECTOR = "M1.1"
 APPS = ("Claude", "Codex", "Amp", "Antigravity")
 PROTOCOLS = ("tcp4", "tcp6", "udp4", "udp6")
 KINDS = ("FIRST", "ATTEMPT", "CONNECTED", "CLOSED", "END", "UNKNOWN",
@@ -117,7 +118,8 @@ class Journal:
 def read(path, preview=False):
     if path.is_symlink() or not path.is_file():
         raise ValueError("invalid report file")
-    tracking = finished = False
+    tracking = finished = linked = False
+    snapshot = source = None
     session = None
     number = 0
     with path.open("rb") as f:
@@ -132,8 +134,23 @@ def read(path, preview=False):
                 raise ValueError("invalid report schema")
             number += 1
             if number == 1:
+                linked = item.get("collector") == COLLECTOR
                 tracking = "journal" in item
                 session = item.get("session")
+            if linked or item.get("collector") == COLLECTOR:
+                # One pass, constant space. Never let a fallback or later
+                # capability change inherit the preceding source's status.
+                if not linked or not tracking or item.get("collector") != COLLECTOR:
+                    raise ValueError("invalid report collector sequence")
+                if "coverage" in item:
+                    coverage = item["coverage"]
+                    source = item.get("source")
+                    if (item.get("event") != "STATUS" or source not in ("events", "sampled", "history", "replay")
+                            or not isinstance(coverage, dict) or not isinstance(coverage.get("collector"), dict)):
+                        raise ValueError("invalid report capability snapshot")
+                    snapshot = f"{source}-{number}"
+                if not snapshot or item.get("source") != source or item.get("capabilities") != snapshot:
+                    raise ValueError("invalid report capability reference")
             if tracking or "journal" in item:
                 if (not tracking or finished or not session or item.get("session") != session
                         or type(item.get("event_id")) is not int or item["event_id"] != number

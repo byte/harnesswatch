@@ -47,6 +47,11 @@ def verify(fault, path):
     if not rows or any(r["event_id"] != i or r["journal"] != "row"
                        for i, r in enumerate(rows, 1)):
         raise RuntimeError("Damaged prefix or misleading completion marker")
+    if fault == "collector":
+        snapshots = [r for r in rows if "coverage" in r]
+        if (snapshots[-1]["coverage"]["collector"]["status"] != "unavailable"
+                or rows[-1]["capabilities"] != "events-" + str(snapshots[-1]["event_id"])):
+            raise RuntimeError("Interrupted monitor still claims a healthy collector")
     for flag in ([], ["--pin", str(path) + ".pin"], ["--share", str(path) + ".share"]):
         review = subprocess.run([sys.executable, "-B", harnesswatch.__file__,
                                  "--review", str(path), *flag], capture_output=True, timeout=10)

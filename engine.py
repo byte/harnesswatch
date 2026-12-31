@@ -191,7 +191,7 @@ def watch(monitor, evidence, args, sampled, select_mode):
         return sampled(monitor, evidence, args.seconds)
     readers = Readers(evidence, monitor.send)
     flows = Flows(monitor, args.include_local)
-    ready = False
+    ready = completed = False
     start = last_health = time.monotonic()
     last_pulse = None
     observed = set()
@@ -239,6 +239,7 @@ def watch(monitor, evidence, args, sampled, select_mode):
                                  ready_ms=round((time.monotonic() - start) * 1000))
                     readers.start()
                 flows.accept(row)
+        completed = True
     except Unavailable as exc:
         monitor.send("GAP", "Monitor", str(exc), last_heartbeat=last_pulse)
         if ready or args.backend == "events" or args.include_local or flows.active:
@@ -254,6 +255,8 @@ def watch(monitor, evidence, args, sampled, select_mode):
         readers.close()
         if ready:
             suffix, snapshot = readers.snapshot("events", observed)
+            if not completed:
+                snapshot["coverage"]["collector"] = dict(status="unavailable", reason="interrupted watch")
             monitor.send("STATUS", "Monitor",
                          f"{flows.counts['first']:,} observed flows with peers | "
                          f"{flows.counts['unknown']:,} unknown destinations | {len(flows.active):,} "

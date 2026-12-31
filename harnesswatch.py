@@ -904,8 +904,10 @@ def live(monitor, evidence, seconds):
             monitor.send("RECOVER", "Monitor", "Socket sampling resumed")
             stale = False
         if headers == 1:
+            coverage = engine.capabilities("sampled", diagnostics=bool(evidence))
+            coverage["collector"] = dict(status="sampled", reason="nettop header, awaiting process rows")
             monitor.send("STATUS", "Monitor", "LIVE sampled public sockets (~1s). "
-                         "Short flows may be missed. TLS fields hidden. Ctrl+C stops.")
+                         "Short flows may be missed. TLS fields hidden. Ctrl+C stops.", coverage=coverage)
             readers.start()
         if last_header - last_status >= 60:
             for sock in monitor.sockets.keys() - monitor.recent:
@@ -919,19 +921,23 @@ def live(monitor, evidence, seconds):
 
     worker.start()
     stream = feed(seconds, heartbeat)
+    completed = False
     try:
         parse_nettop(stream, monitor, tick)
         if headers < seconds:
             raise ValueError("nettop exited before all samples arrived")
+        completed = True
     except KeyboardInterrupt:
-        pass
+        completed = True
     finally:
         stop.set()
         stream.close()
         worker.join(timeout=1)
         readers.close()
-        suffix, snapshot = readers.snapshot("sampled",
-            ready=bool(headers and monitor.process_rows and index.frames and not index.failed))
+        usable = bool(headers and monitor.process_rows and index.frames and not index.failed)
+        suffix, snapshot = readers.snapshot("sampled", ready=usable)
+        if not completed or not usable:
+            snapshot["coverage"]["collector"] = dict(status="unavailable", reason="incomplete sample")
         monitor.send("STATUS", "Monitor", f"{monitor.observations:,} socket observations in "
                      f"{time.monotonic()-start:.1f}s{suffix}", **snapshot)
     if not headers or not monitor.process_rows or not index.frames or index.failed:
@@ -1016,6 +1022,7 @@ def main():
 
     session = uuid.uuid4().hex
     sequence = 0
+    snapshot_id = None
     source = "replay" if args.replay else "history" if args.scan else (
         "sampled" if args.backend == "sampled" else "events")
     output_lock = threading.RLock()
@@ -1027,8 +1034,10 @@ def main():
                 write(kind, app, detail, at, **extra)
 
     def write(kind, app, detail, at, **extra):
-        nonlocal sequence
+        nonlocal sequence, snapshot_id
         sequence += 1
+        if "coverage" in extra:
+            snapshot_id = sequence
         received = time.monotonic_ns()
         at = at or now()
         local_title = extra.pop("local_title", None)
@@ -1054,10 +1063,10 @@ def main():
         if args.verbose or kind not in ("TRANSFER", "END", "CLOSED"):
             print(f"{at}  {kind:<8} {app:<12}  {detail}{visible}", flush=True)
         if out and not out.failed:
-            record = dict(schema=1, collector="M1", source=source, session=session,
+            record = dict(schema=1, collector=reports.COLLECTOR, source=source, session=session,
                           event_id=sequence, time=at, observed=now(), received_ns=received,
                           clock_ns=time.monotonic_ns(),
-                          capabilities=source + "-1", event=kind, app=app, detail=detail, **extra)
+                          capabilities=f"{source}-{snapshot_id}", event=kind, app=app, detail=detail, **extra)
             record.setdefault("journal", "row")
             out.write(record)
 
@@ -1075,6 +1084,8 @@ def main():
 
     def select_mode(mode):
         nonlocal source
+        if sequence and source == mode:
+            return
         source = mode
         coverage = engine.capabilities(source, diagnostics=not args.network_only)
         emit("STATUS", "Monitor", f"Source {source}", coverage=coverage)
@@ -1088,8 +1099,7 @@ def main():
         if args.save:
             out = reports.Journal(args.save)
         monitor = Monitor(emit, ref)
-        if source != "sampled":
-            select_mode(source)
+        select_mode(source)
         if args.replay:
             emit("STATUS", "Monitor", "OFFLINE replay, name-only candidates")
             replay(args.replay, monitor)
