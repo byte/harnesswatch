@@ -349,7 +349,7 @@ class PortableTests(unittest.TestCase):
                 contextlib.redirect_stdout(io.StringIO()) as out:
             self.assertEqual(portable.probe("linux"), 1)
             self.assertNotIn("nettop", out.getvalue())
-        for args in (["--backend", "events"], ["--scan"], ["--chrome-default"],
+        for args in (["--scan"], ["--chrome-default"],
                      ["--include-local", "--scan"], ["--fields"], ["--prepare"]):
             with patch.object(sys, "platform", "linux"), patch.object(sys, "argv", ["hw", *args]), \
                     contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):

@@ -26,11 +26,26 @@ Linux samples public TCP and connected UDP peers in the current network namespac
 
 Linux also asks the local kernel for TCP data byte counts on those matched sockets. The first reading may include earlier traffic. Only comparable readings contribute to growth, and sent bytes include retransmissions. Check the TCP_INFO reading count for gaps. A blocked, stale or missing reading leaves bytes unknown. Closed or reused descriptors during lookup are reported as gaps. Busy UDP tables get one extra pass for previously held sockets missing from the first pass. UDP and Windows byte counts remain unavailable.
 
-Each experimental sampler polls once per second. Short sockets, permission restrictions, process races and shared descriptors can leave gaps. Neither sampler can establish direction, per-datagram recipients, complete byte totals or request fields. Neither scans app files. Linux refuses event mode. Both ports refuse app diagnostics. Add `--include-local` for a single watch to include loopback and LAN peers and record source ports when available. This can expose private addresses in terminal scrollback and saved reports. A proxy, VPN, resolver or VM can hide the final destination. Guest, container, WSL and remote workspace ownership are unsupported. Keep reports from different environments separate and avoid counting forwarded traffic twice.
+Each experimental sampler polls once per second. Short sockets, permission restrictions, process races and shared descriptors can leave gaps. Neither sampler can establish direction, per-datagram recipients, complete byte totals or request fields. Neither scans app files. Both ports refuse app diagnostics. Add `--include-local` for a single watch to include loopback and LAN peers and record source ports when available. This can expose private addresses in terminal scrollback and saved reports. A proxy, VPN, resolver or VM can hide the final destination. Guest, container, WSL and remote workspace ownership are unsupported. Keep reports from different environments separate and avoid counting forwarded traffic twice.
 
 With `--include-local`, a separate status line counts bound UDP sockets without a visible peer by app and address family. Windows counts all matching UDP bindings. Linux counts sockets with no remote endpoint in its table. Counts appear when they change and private review shows peaks. An idle socket and a socket that just sent data can look identical. These counts add no peers, transfers or bytes to the totals.
 
 On Windows and Linux the sampler keeps reading while the terminal is slow. Up to three completed snapshots can wait for display. If a newer snapshot replaces an older one, the monitor reports the number skipped and starts a new coverage interval. A skipped snapshot can contain any number of connections. A three-second wait without a fresh sample warns, and a ten-second stall stops the watch with a failure. The last sample time, age and interval appear in private status records. A recovered reader starts a fresh interval.
+
+### Linux event mode
+
+On a test system with the optional observer provisioned, use one foreground watch for all five families.
+
+```sh
+python3 harnesswatch.py --backend events --capabilities
+python3 harnesswatch.py --backend events
+```
+
+TARGET shows a TCP connect or UDP send attempt at a kernel hook. Failed connects can appear. Repeats group for 30 seconds. Use `--verbose` to see every attempt or `--save` for private review. The kernel reads the current executable name at the hook, so the process can exit before display. Exact candidates are `claude`, `codex`, `amp`, `agy`, `antigravity` and `opencode`. A matching name can be impersonated. Version-number executables, renamed binaries, scripts, shared workers, helpers, earlier connections and failures before the hook can be missed.
+
+The observer can show alternating UDP destinations. Coalescing can change event counts. Bytes, socket lifecycle, receipt and payloads remain unknown. Only same-user candidates in the current network namespace enter the local pipe. This includes numeric endpoints, source port, process ID, start time and inode. The reader filters local peers before queuing. Reports substitute session process numbers and omit source ports unless local scope is requested. GAP warns of detected loss. A quiet watch cannot establish full coverage.
+
+**Isolated Linux x86-64 testing only.** Use `CLANG=clang-18 sh build-linux.sh` with Python 3, Clang's BPF target, libbpf 1.x development files and Linux headers. This creates a new `harnesswatch-events` binary with embedded tracing code. It never installs anything or assigns privileges. The CLI requires a root-owned regular executable at `/usr/libexec/harnesswatch-events` with no set-ID bits. The entire path must be root-owned without symlinks or group or other writes. Run the CLI as an ordinary user in the initial user namespace. All three hooks, kernel BTF and tracing permission are required. The [guest test](VALIDATION.md#linux-event-source) used sensitive BPF and performance monitoring capabilities for the disposable binary only. Production packaging and privilege review are outstanding. Never grant privileges to Python. Missing prerequisites stop explicit event mode. The default sampler remains unprivileged.
 
 ### Windows event mode
 

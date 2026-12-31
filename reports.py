@@ -18,7 +18,7 @@ import sift_fields
 COLLECTOR = "M1.1"
 APPS = ("Claude", "Codex", "Amp", "Antigravity", "OpenCode")
 PROTOCOLS = ("tcp4", "tcp6", "udp4", "udp6")
-KINDS = ("DECISION", "FIRST", "ATTEMPT", "CONNECTED", "CLOSED", "END", "UNKNOWN",
+KINDS = ("TARGET", "DECISION", "FIRST", "ATTEMPT", "CONNECTED", "CLOSED", "END", "UNKNOWN",
          "TRANSFER", "PEER", "KNOWN", "NEW", "HISTORY", "CACHE", "MARKER",
          "LOG", "GAP", "RECOVER", "STATUS", "TOTAL", "UNVERIFIED")
 CONTEXT = ("host", "operator", "service", "purpose", "recipient")
@@ -458,6 +458,8 @@ class CaptureHealth:
                 raise ValueError("invalid report losses")
             for key, label in (("sequence", "missing native sequence numbers"),
                                ("native pipe drops", "dropped native frames"),
+                               ("Linux ring overflow", "Linux ring drops"),
+                               ("Linux target incomplete", "Linux incomplete targets"),
                                ("owner discontinuity", "owner changes or revalidation failures"),
                                ("unresolved", "unresolved sampled rows"),
                                ("closed or reused descriptor", "closed or reused descriptors"),
@@ -468,9 +470,10 @@ class CaptureHealth:
                                ("malformed", "malformed rows")):
                 if key in losses:
                     self.metrics[label] = measured(losses[key])
-        elif row["event"] in ("GAP", "DECISION"):
+        elif row["event"] in ("GAP", "DECISION", "TARGET"):
             for key, label in (("queue_delay_ms", "output delay ms"),
                                ("audit_delay_ms", "Windows audit delay ms"),
+                               ("kernel_delay_ms", "Linux target delay ms"),
                                ("heartbeat_age_ms", "heartbeat age ms"),
                                ("interrupted", "interrupted observations")):
                 if key in row:
@@ -591,17 +594,18 @@ class Comparison:
                     return ["historical signal absent from reference" if kind == "HISTORY" else
                             "new local signal vs reference, peer unknown"]
             return []
-        if kind not in ("FIRST", "DECISION", "PEER", "NEW", "KNOWN"):
+        if kind not in ("FIRST", "DECISION", "TARGET", "PEER", "NEW", "KNOWN"):
             return []
         peer = key(dict(fields, app=app))
         now = dt.datetime.now(dt.timezone.utc)
         context = current(self.entries.get(peer), now)
         fields["destination"] = dict({k: context.get(k) for k in CONTEXT},
                                      method=context.get("method", "Windows decision target" if kind == "DECISION"
+                                                        else "Linux outbound target" if kind == "TARGET"
                                                         else "numeric socket only"),
                                      confidence=context.get("confidence", "unknown"),
                                      expires=context.get("expires"), observed=now.isoformat())
-        if (not self.pinned.variants or (source == "events" and kind not in ("FIRST", "DECISION"))
+        if (not self.pinned.variants or (source == "events" and kind not in ("FIRST", "DECISION", "TARGET"))
                 or (source == "sampled" and "sampled_flow" in fields)):
             return []
         identity = fields.get("subject", {})
@@ -800,7 +804,7 @@ def review(path, pin=None, share=None):
         if not isinstance(row.get("time"), str) or not isinstance(row.get("session", ""), str):
             raise ValueError("invalid report timestamp or session")
         sessions.add(row.get("session"))
-        if kind in ("STATUS", "GAP", "DECISION"):
+        if kind in ("STATUS", "GAP", "DECISION", "TARGET"):
             capture.record(row)
         if kind == "STATUS" and "diagnostic_reads" in row:
             checks = tuple(diagnostics.describe(row["diagnostic_reads"]))
@@ -873,9 +877,9 @@ def review(path, pin=None, share=None):
                 counters[token].record(row)
             if kind == "END":
                 active.pop(ref)
-        if kind not in ("FIRST", "DECISION", "PEER", "KNOWN", "NEW"):
+        if kind not in ("FIRST", "DECISION", "TARGET", "PEER", "KNOWN", "NEW"):
             continue
-        if kind not in ("FIRST", "DECISION") and (source == "events" or
+        if kind not in ("FIRST", "DECISION", "TARGET") and (source == "events" or
                                                     (source == "sampled" and "sampled_flow" in row)):
             continue
         sources.add(source)
@@ -891,6 +895,12 @@ def review(path, pin=None, share=None):
                     or owner_method != "Windows audit and live image"
                     or any(k in row for k in ("first_sent", "first_received", "sent_delta", "received_delta"))):
                 raise ValueError("invalid report Windows decision")
+        elif kind == "TARGET":
+            if (source != "events" or row.get("direction") != "outbound" or flow is not None
+                    or row.get("outcome") != "unknown" or identity.get("confidence") != "name-only"
+                    or owner_method != "Linux kernel executable name"
+                    or any(k in row for k in ("first_sent", "first_received", "sent_delta", "received_delta"))):
+                raise ValueError("invalid report Linux target")
         elif owner_method not in ("kernel-path", "sampled kernel path", "exit snapshot and recent CLI image",
                                 "recent kernel-path and socket image"):
             owner_method = None
@@ -911,7 +921,7 @@ def review(path, pin=None, share=None):
         if not isinstance(chain, list) or any(p not in APPS for p in chain):
             raise ValueError("invalid report parent")
         if token not in peers:
-            if kind == "DECISION":
+            if kind in ("DECISION", "TARGET"):
                 decisions[token] = Counter()
             elif proto.startswith("udp"):
                 counters[token] = udp.setdefault((app, proto, "address observed"), PeerBytes())
@@ -926,7 +936,7 @@ def review(path, pin=None, share=None):
             entry["expires"] = dt.datetime.fromisoformat(entry["expires"]).isoformat()
         extend_range(entry, row["time"])
         entry["count"] += 1
-        if kind == "DECISION":
+        if kind in ("DECISION", "TARGET"):
             decisions[token][row["outcome"]] += 1
             continue
         counters[token].record(row)
@@ -970,9 +980,12 @@ def review(path, pin=None, share=None):
         item["first"] = item["first"].isoformat()
         item["last"] = item["last"].isoformat()
         print(item["app"], item["protocol"], item["ip"], item["port"],
+              "| attempts" if item["owner_method"] == "Linux kernel executable name" else
               "| decisions" if token in decisions else "| first sightings",
               item["count"], "|", item["first"], "through", item["last"])
-        if token in decisions:
+        if item["owner_method"] == "Linux kernel executable name":
+            print("  Linux outbound | bytes and delivery unknown")
+        elif token in decisions:
             print("  Windows outbound | permitted", decisions[token]["permitted"],
                   "| blocked", decisions[token]["blocked"], "| bytes and delivery unknown")
         elif item["protocol"].startswith("udp"):

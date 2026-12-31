@@ -112,6 +112,7 @@ class Monitor:
         self.received = collections.Counter()
         self.losses = collections.Counter()
         self.decisions = collections.Counter()
+        self.targets = collections.Counter()
 
     def loss(self, reason, count=1):
         self.losses[reason] += count
@@ -184,7 +185,10 @@ class Monitor:
             self.send("GAP", "Monitor", f"{n:,} {reason} {unit}, incomplete coverage")
         for app in APPS:
             count = sum(k[0] == app for k in self.seen)
-            if self.decisions and count:
+            if self.targets and count:
+                self.send("TOTAL", app, f"{count} targets | {self.targets[app]} outbound attempts"
+                          " | bytes and delivery unknown", peers=count, attempts=self.targets[app])
+            elif self.decisions and count:
                 permitted, blocked = self.decisions[app, "permitted"], self.decisions[app, "blocked"]
                 self.send("TOTAL", app, f"{count} decision targets | Windows permit records {permitted}"
                           f" | block records {blocked} | bytes unknown",
@@ -1047,7 +1051,7 @@ class Display:
             self.peers.clear()
         if kind in ("TRANSFER", "END", "CLOSED", "ATTEMPT", "CONNECTED"):
             return False
-        if kind not in ("FIRST", "NEW", "KNOWN", "PEER", "DECISION"):
+        if kind not in ("FIRST", "NEW", "KNOWN", "PEER", "DECISION", "TARGET"):
             return True
         owner = fields.get("subject", {})
         key = (app, fields["ip"], fields["port"], fields["protocol"],
@@ -1055,7 +1059,7 @@ class Display:
         identity = (owner.get("version"), owner.get("image"), owner.get("method"),
                     tuple(owner.get("parents", ())), fields.get("interval"))
         prior = self.peers.pop(key, None)
-        if kind not in ("FIRST", "DECISION"):
+        if kind not in ("FIRST", "DECISION", "TARGET"):
             # A newly observed peer is immediately followed by FIRST.
             self.peers[key] = (clock_ns, None)
             visible = True
@@ -1064,7 +1068,8 @@ class Display:
                        or prior[1] not in (None, identity) or bool(fields.get("changes"))
                        or bool(fields.get("counter_continuation"))
                        or owner.get("method") not in ("kernel-path", "sampled kernel path",
-                                                      "Windows audit and live image"))
+                                                      "Windows audit and live image",
+                                                      "Linux kernel executable name"))
             self.peers[key] = (clock_ns if visible else prior[0], identity)
         if len(self.peers) > 4096:
             self.peers.popitem(last=False)
@@ -1119,9 +1124,10 @@ def main():
             p.error("app diagnostics and native helper preparation require macOS")
         args.network_only = True
         if args.backend == "events":
-            if sys.platform != "win32":
-                p.error("this platform supports only sampled sockets")
-            import windowsaudit as audit
+            if sys.platform == "linux":
+                import linuxevents as audit
+            else:
+                import windowsaudit as audit
             if args.capabilities:
                 return audit.probe()
         else:
@@ -1182,7 +1188,7 @@ def main():
         if destination and destination["method"] == "local annotation":
             labels = [f"{k}={destination[k]}" for k in reports.CONTEXT if destination.get(k)]
             visible += " | unverified annotation " + ", ".join(labels)
-        if kind == "FIRST" and args.verbose and args.include_local:
+        if kind in ("FIRST", "TARGET") and args.verbose and args.include_local:
             visible += f" | local port {extra.get('local_port') or 'unknown'}"
         if kind == "FIRST" and "pipe_read_ns" in extra:
             presented = time.clock_gettime_ns(time.CLOCK_MONOTONIC)

@@ -17,7 +17,7 @@ Static inspection of the installed OpenCode 1.18.30 CLI identified the ShareNext
 | Port | Verified here | Native qualification pending |
 |---|---|---|
 | Windows | Offline IPv4 and IPv6 IP Helper byte layouts, truncated rows, owner refusal and path validation on macOS. | Windows 11 x64 and ARM64, API calls, ACLs, reparse refusal, Ctrl+C, each real app, native trace comparison and sampling miss rates. |
-| Linux | Non-root CLI in an isolated Ubuntu 24.04 x86-64 guest. Dual-stack socket tables, connected and unconnected UDP, TCP_INFO, loopback receiver comparison, controlled executable names, review and file modes. | Native events, actual vendor apps and helpers, full Ubuntu installations, Fedora, ARM64, resource targets and adverse environments. |
+| Linux | Non-root CLI in an isolated Ubuntu 24.04 x86-64 guest. Dual-stack socket tables, connected and unconnected UDP, TCP_INFO, optional native TCP and UDP attempts, loopback receiver comparison, controlled executable names, review and file modes. | Actual vendor apps and helpers, full Ubuntu installations, Fedora, ARM64, resource targets and adverse environments. |
 
 The Linux adapter uses the [network namespace view](https://man7.org/linux/man-pages/man5/proc_pid_net.5.html) and the [procfs socket table format](https://docs.kernel.org/networking/proc_net_tcp.html). Queue lengths are excluded from transfer counts. The kernel documents these TCP tables as deprecated. For TCP only, a [socket diagnostics query](https://man7.org/linux/man-pages/man7/sock_diag.7.html) for one endpoint pair requests [TCP_INFO](https://github.com/torvalds/linux/blob/v6.8/include/uapi/linux/tcp.h). The collector checks kernel sender, sequence, endpoints, UID and inode, then rechecks the descriptor and process. Socket cookies distinguish replacements in memory. Only counts reach the report. The collector stops issuing queries after 100 ms per pass, with a 25 ms socket timeout. Run `python3 -B -m unittest -q test_portable test_linuxdiag` for offline checks including mismatches, partial frames, permission errors and reuse. Initial and later readings were verified on held loopback sockets in the guest below. Retransmissions and other kernels remain unqualified.
 
@@ -45,6 +45,23 @@ The reader now confirms descriptors promptly and rechecks each process after col
 | UDP6 | 0 | 1 | 50 | 147 | 200 | 398 | 370/370 |
 
 The sampler saw 1,588/4,000 and missed 2,412. No duplicates, extras or receiver errors. Two closed or reused descriptors were withheld. The verifier returned **2, inconclusive**, because of those attribution gaps. Linux measured 1,899 of 1,995 TCP row observations across the test process, including receiver-side sockets. The remaining 96 readings were unknown. These counts cannot certify real-time coverage or the absence of telemetry.
+
+### Linux event source
+
+A separate run in the Ubuntu guest above used Clang 18, libbpf 1.3 and a fixed embedded [fentry](https://docs.kernel.org/bpf/libbpf/program_types.html) observer. It attaches to Linux 6.8 [tcp_connect](https://github.com/torvalds/linux/blob/v6.8/net/ipv4/tcp_output.c), [udp_send_skb](https://github.com/torvalds/linux/blob/v6.8/net/ipv4/udp.c) and [udp_v6_send_skb](https://github.com/torvalds/linux/blob/v6.8/net/ipv6/udp.c). No policy hooks or pinned attachments. The disposable helper started with [CAP_BPF and CAP_PERFMON](https://man7.org/linux/man-pages/man7/capabilities.7.html). Effective, permitted and ambient capabilities were zero at readiness. A writable installation hierarchy failed validation. Under no-new-privileges the CLI reported GAP and failed without fallback. Of three matching clients, only the same UID in the same network namespace appeared. A second user and a second network namespace were excluded.
+
+`python3 -Bu verify_linuxevents.py --attempts 1000 --rate 100` repeated the sampler workload with the production event reader and a private temporary copy of Python named `opencode`. This verifier opens loopback sockets and prints aggregates. Use an isolated test account.
+
+| Target | Receiver-confirmed matches | Under 10 ms |
+|---|---:|---:|
+| TCP4 | 1,000/1,000 | 200/200 |
+| UDP4 | 1,000/1,000 | 200/200 |
+| TCP6 | 1,000/1,000 | 200/200 |
+| UDP6 | 1,000/1,000 | 200/200 |
+
+No extras, duplicates, misses or GAP at 100 attempts/s per transport. Kernel hook to Python reader delay rounded down to whole milliseconds was 0 at p95 and 1 at maximum. This excludes display and report I/O. With the reader deliberately stalled for 24,000 UDP calls, the [ring buffer](https://docs.kernel.org/bpf/ringbuf.html) delivered 17,438 events and reported 6,562 drops. This checks accounting only. Losses before identifying a candidate need not reach those counters.
+
+Both Antigravity aliases and the four other names yielded 60 private TARGET rows for six short-lived clients, 34 grouped terminal rows and zero public-only targets. ClaudeNotes was excluded. Each made one refused TCP connect and four alternating unconnected UDP sends with verified receives per address family. Ctrl+C, review, pin, aggregate export and redaction passed. The guest ran 47 focused tests with one Windows skip. On macOS `python3 -B -W error::ResourceWarning -m unittest -q` ran 199 tests with one Windows skip. Real Linux harnesses, pre-hook failures, namespace movement, PID reuse, other kernels, privilege hardening and distribution remain unqualified.
 
 ### Windows decision source
 
