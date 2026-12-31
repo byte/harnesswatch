@@ -33,7 +33,7 @@ def listener(stack):
     return sock
 
 
-def run(folder, selective=False):
+def run(folder, selective=False, desktop=False):
     contents = folder / "Probe.app/Contents"
     executable = contents / "MacOS/amp"
     build(executable, "H")
@@ -122,6 +122,9 @@ def run(folder, selective=False):
                 or baseline.read_bytes() != prior or revised.stat().st_mode & 0o777 != 0o400):
             raise RuntimeError("unexpected pin changes")
         print("Selected version accepted, all other variants and original pin unchanged")
+        if desktop:
+            from verify_pin_window import exercise
+            exercise(folder, changed, baseline, revised, first.getsockname()[1])
         if selective:
             return
         sample("version-port", ["new port"], version="2", receiver=second)
@@ -139,6 +142,7 @@ def run(folder, selective=False):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--selective", action="store_true", help="only run the two watches needed for selective pinning")
+    parser.add_argument("--desktop", action="store_true", help="also verify desktop selection on the same reports")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory() as temporary:
-        run(Path(temporary), args.selective)
+        run(Path(temporary), args.selective, args.desktop)

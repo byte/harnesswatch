@@ -1,5 +1,6 @@
 """Explicitly select observed changes for a new comparison pin. No rule operations."""
 from collections import Counter, defaultdict
+from dataclasses import dataclass
 import hashlib
 import json
 
@@ -76,17 +77,95 @@ def describe(item):
                      for name in ("component", "version", "image", *reports.CONTEXT))
 
 
-def revise(baseline, header, rows, choices, output):
-    original = reports.read(baseline)
-    try:
-        previous = next(original, None)
-        platform, source = check_header(previous)
-        require((platform, source) == check_header(header))
-        old = list(original)
-    finally:
-        original.close()
-    require(old and rows and ("pin_count" not in previous or previous["pin_count"] == len(old)))
-    scope = check_pin(old[0], source)
+@dataclass(frozen=True)
+class Change:
+    token: str
+    app: str
+    topic: str
+    reason: str
+    item: dict = None
+    replacement: int = None
+    signal: str = None
+    indicators: tuple = ()
+
+    @property
+    def action(self):
+        if self.item is None:
+            return "add local evidence"
+        return "replace one variant" if self.replacement is not None else "add variant"
+
+    def details(self, old):
+        if self.item is None:
+            return ["Local evidence only. Delivery and network destination unknown.", *self.indicators]
+        item = self.item
+        lines = []
+        if self.replacement is not None:
+            prior = old[self.replacement]
+            for field in reports.ATTRIBUTES:
+                if prior[field] != item[field]:
+                    lines.append(f"{field.title()}   {prior[field] or 'unknown'} → {item[field] or 'unknown'}")
+            lines.append("Before   " + describe(prior))
+        lines.extend(("Observed   " + describe(item),
+                      f"Owner   {item['confidence']}   ·   {item['owner_method'] or 'unknown'}",
+                      f"Destination   {item['method']}   ·   Expires {item['expires'] or 'unknown'}",
+                      f"First {item['first']}   ·   Last {item['last']}   ·   {item['count']} observations"))
+        return lines
+
+
+@dataclass
+class Plan:
+    header: dict
+    old: list
+    scope: str
+    notices: list
+    changes: list
+
+    def save(self, output, choices):
+        selected = set(choices)
+        if (not selected or len(selected) != len(choices)
+                or selected - {change.token for change in self.changes}):
+            raise ValueError("invalid report selection, preview the current inputs again")
+        reference = dict(self.header)
+        signals = set(map(tuple, reference["signals"]))
+        rows = list(self.old)
+        for change in self.changes:
+            if change.token not in selected:
+                continue
+            if change.signal:
+                signals.add((change.app, change.signal))
+                if change.indicators:
+                    field = reports.SIFT_KEYS[change.signal]
+                    reference[field] = sorted(set(reference.get(field, ())).union(change.indicators))
+            elif change.replacement is None:
+                rows.append(change.item)
+            else:
+                rows[change.replacement] = change.item
+        if not rows:
+            raise ValueError("pin requires at least one destination")
+        reference.update(signals=sorted(signals), pin_count=len(rows))
+        with reports.private_file(output, frozen=True) as f:
+            print(json.dumps(reference), file=f)
+            for row in rows:
+                print(json.dumps(row), file=f)
+
+
+def prepare(baseline, header, rows):
+    platform, source = check_header(header)
+    if baseline:
+        original = reports.read(baseline)
+        try:
+            previous = next(original, None)
+            require((platform, source) == check_header(previous))
+            old = list(original)
+        finally:
+            original.close()
+        require(old and ("pin_count" not in previous or previous["pin_count"] == len(old)))
+    else:
+        old = []
+        previous = {k: v for k, v in header.items() if k not in reports.SIFT_KEYS.values()}
+        previous["signals"] = []
+    require(rows)
+    scope = check_pin(rows[0], source)
     index = reports.PinIndex()
     variants = defaultdict(list)
     for i, item in enumerate(old):
@@ -96,73 +175,66 @@ def revise(baseline, header, rows, choices, output):
     for item in rows:
         require(check_pin(item, source) == scope)
     batch = fingerprint([previous, *old], [header, *rows])
-    selected = set(choices)
-    if bool(selected) != bool(output) or len(selected) != len(choices):
-        raise ValueError("invalid report selection, choose unique changes and a fresh --pin")
-    ids = set()
+    changes = []
+    notices = ["Retaining the original coverage and diagnostic states." if baseline else
+               "First pin includes the watch's collector and diagnostic states."]
+    notices.extend(reports.coverage_changes(previous["collector_snapshot"], header["collector_snapshot"]))
 
-    def propose(description):
-        token = f"{len(ids)+1}-{batch}"
-        ids.add(token)
-        print("Change", token, "|", description)
-        return token in selected
+    def propose(*args, **kwargs):
+        changes.append(Change(f"{len(changes)+1}-{batch}", *args, **kwargs))
 
-    print("Private comparison", platform, *scope, "| No network permissions change.")
-    print("Retaining the original coverage and diagnostic states. Observations do not prove delivery.")
-    for change in reports.coverage_changes(previous["collector_snapshot"], header["collector_snapshot"]):
-        print("Coverage", change)
     current = Counter(map(family, rows))
-    additions = []
     for item in rows:
         peer = reports.key(item)
         diff = index.compare(peer, reports.attributes(item))
         if not diff:
             continue
         candidates = variants[family(item)]
-        replace = len(candidates) == current[family(item)] == 1
-        action = "replace one variant" if replace else "add variant"
+        target = candidates[0] if len(candidates) == current[family(item)] == 1 else None
         app, addr, port, protocol = peer
-        chosen = propose(f"{action} | {app} {protocol} {addr} port {port} | " + ", ".join(diff))
-        if replace:
-            print("  Before", describe(old[candidates[0]]))
-        print("  Observed", describe(item), "|", item["confidence"], "| gaps", item["gaps"])
-        if chosen:
-            if replace:
-                old[candidates[0]] = item
-            else:
-                additions.append(item)
+        propose(app, f"{protocol} {addr} port {port}", ", ".join(diff) if baseline else "Observed destination",
+                item=item, replacement=target)
 
     # A detector result is independent of every socket in this report.
     signals = set(map(tuple, previous["signals"]))
     if (previous["enabled"] == header["enabled"]
             and previous.get("diagnostic_states") == header.get("diagnostic_states")):
         for app, signal in sorted(set(map(tuple, header["signals"])) - signals):
-            field = reports.SIFT_KEYS.get(signal)
-            indicators = header.get(field, ())
-            description = f"add local evidence | {app} {signal} | delivery unknown"
-            if indicators:
-                description += " | " + ", ".join(indicators)
-            if propose(description):
-                signals.add((app, signal))
-                if indicators:
-                    previous[field] = indicators
+            indicators = tuple(header.get(reports.SIFT_KEYS.get(signal), ()))
+            propose(app, signal, "delivery unknown", signal=signal, indicators=indicators)
         for signal, field in reports.SIFT_KEYS.items():
             if field not in previous or field not in header:
                 continue
             for indicator in sorted(set(header[field]) - set(previous[field])):
-                if propose(f"add local evidence | Claude {signal} | {indicator}"):
-                    previous[field] = sorted([*previous[field], indicator])
+                propose("Claude", signal, indicator, signal=signal, indicators=(indicator,))
     else:
-        print("Local evidence coverage differs. Existing signal reference retained.")
+        notices.append("Local evidence coverage differs. Existing signal reference retained.")
+    gaps = rows[0]["gaps"]
+    profile = (f"{platform}   ·   {source}   ·   {scope[1]} / {scope[2]}   ·   {scope[3]}   ·   "
+               f"{gaps} coverage gap{'s' if gaps != 1 else ''}")
+    return Plan(previous, old, profile, notices, changes)
 
+
+def revise(baseline, header, rows, choices, output):
+    plan = prepare(baseline, header, rows)
+    print("Private comparison", plan.scope, "| No network permissions change.")
+    for note in plan.notices:
+        print(note)
+    for change in plan.changes:
+        print("Change", change.token, "|", change.action, "|", change.app, change.topic, "|", change.reason)
+        for line in change.details(plan.old):
+            print(" ", line)
     if not output:
-        print("Preview only. Repeat --accept-change ID for each choice with --pin NEW." if ids
+        if choices:
+            raise ValueError("invalid report selection, provide a new --pin")
+        print("Preview only. Repeat --accept-change ID for each choice with --pin NEW." if plan.changes
               else "No selectable changes.")
         return
-    if selected - ids:
-        raise ValueError("invalid report selection, preview the current inputs again")
-    previous.update(signals=sorted(signals), pin_count=len(old) + len(additions))
-    with reports.private_file(output, frozen=True) as f:
-        for item in (previous, *old, *additions):
-            print(json.dumps(item), file=f)
-    print(f"Pinned {len(selected)} selected changes. Choose the previous file to roll back.")
+    plan.save(output, choices)
+    print(f"Pinned {len(choices)} selected changes. Choose the previous file to roll back.")
+
+
+def save_reviewed(report, baseline, output, choices):
+    # Re-read both files on save. IDs bind the selected variants and all
+    # normalized comparison rows, so a stale screen cannot accept new data.
+    reports.review(report, baseline=baseline, plan_only=True).save(output, choices)

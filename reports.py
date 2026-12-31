@@ -916,8 +916,9 @@ class PeerBytes:
                 f"{growth} | continued sockets skipped {self.continued}")
 
 
-def review(path, pin=None, share=None, simulation=None, uploads=None, *, baseline=None, choices=()):
-    if (choices and not baseline) or (baseline and (share or simulation or uploads)):
+def review(path, pin=None, share=None, simulation=None, uploads=None, *, baseline=None, choices=(), plan_only=False):
+    if ((choices and not baseline) or (baseline and (share or simulation or uploads))
+            or (plan_only and (pin or choices or share or simulation or uploads))):
         raise ValueError("invalid report revision options")
     counts = Counter()
     capture = CaptureHealth()
@@ -943,8 +944,8 @@ def review(path, pin=None, share=None, simulation=None, uploads=None, *, baselin
     enabled = set()
     checks = ()
     check_states = check_changes = None
-    for row in read(path, preview=not (pin or share or simulation or uploads or baseline)):
-        if simulation or uploads or baseline:
+    for row in read(path, preview=not (pin or share or simulation or uploads or baseline or plan_only)):
+        if simulation or uploads or baseline or plan_only:
             if row.get("collector") != COLLECTOR or row.get("source") not in ("sampled", "events"):
                 raise ValueError("invalid report for analysis, need a complete live journal")
             if simulation:
@@ -1151,6 +1152,31 @@ def review(path, pin=None, share=None, simulation=None, uploads=None, *, baselin
             active[ref] = token
     if not counts:
         raise ValueError("empty report")
+    if pin or baseline or plan_only:
+        if len(sessions) != 1 or None in sessions or len(sources) != 1 or not sources <= {"events", "sampled"}:
+            raise ValueError("pin requires one live report with peers")
+        if len(enabled) > 1 or (signals and enabled == {False}):
+            raise ValueError("invalid report evidence setting")
+        reference = None
+        if enabled:
+            reference = dict(schema=1, event="SIGNALS", enabled=True in enabled,
+                             signals=sorted(signals))
+            if capture.snapshot:
+                reference["collector_snapshot"] = capture.snapshot
+            if check_states and reference["enabled"]:
+                reference["diagnostic_states"] = check_states
+            for signal, field in SIFT_KEYS.items():
+                if sift[signal] and signal not in incomplete_sift:
+                    reference[field] = sorted(sift[signal])
+
+        def pinned():
+            for item in peers.values():
+                yield dict(item, schema=1, event="PIN", gaps=counts["GAP"],
+                           first=item["first"].isoformat(), last=item["last"].isoformat())
+
+        if plan_only:
+            from pin_review import prepare
+            return prepare(baseline, reference, list(pinned()))
     # Rebuild from a fixed enum. Never copy user-controlled labels or details.
     safe = json.dumps(dict(schema=1, counts=dict(counts)), sort_keys=True)
     print("Aggregate event counts", safe)
@@ -1187,12 +1213,10 @@ def review(path, pin=None, share=None, simulation=None, uploads=None, *, baselin
         print(app, "| growth without a single confirmed peer")
         print(values.describe(growth_only=True))
     for token, item in peers.items():
-        item["first"] = item["first"].isoformat()
-        item["last"] = item["last"].isoformat()
         print(item["app"], item["protocol"], item["ip"], item["port"],
               "| observations" if token in linux else
               "| decisions" if token in decisions else "| first sightings",
-              item["count"], "|", item["first"], "through", item["last"])
+              item["count"], "|", item["first"].isoformat(), "through", item["last"].isoformat())
         if token in linux:
             totals = linux[token]
             if totals.calls:
@@ -1218,26 +1242,6 @@ def review(path, pin=None, share=None, simulation=None, uploads=None, *, baselin
         for field in CONTEXT:
             print(" ", field, item[field] or "unknown")
     if pin or baseline:
-        if len(sessions) != 1 or None in sessions or len(sources) != 1 or not sources <= {"events", "sampled"}:
-            raise ValueError("pin requires one live report with peers")
-        if len(enabled) > 1 or (signals and enabled == {False}):
-            raise ValueError("invalid report evidence setting")
-        reference = None
-        if enabled:
-            reference = dict(schema=1, event="SIGNALS", enabled=True in enabled,
-                             signals=sorted(signals))
-            if capture.snapshot:
-                reference["collector_snapshot"] = capture.snapshot
-            if check_states and reference["enabled"]:
-                reference["diagnostic_states"] = check_states
-            for signal, field in SIFT_KEYS.items():
-                if sift[signal] and signal not in incomplete_sift:
-                    reference[field] = sorted(sift[signal])
-
-        def pinned():
-            for item in peers.values():
-                yield dict(item, schema=1, event="PIN", gaps=counts["GAP"])
-
         if baseline:
             from pin_review import revise
             return revise(baseline, reference, list(pinned()), choices, pin)

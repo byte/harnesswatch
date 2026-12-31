@@ -55,6 +55,8 @@ class Controls:
         bottom = tk.Frame(body, bg="white")
         bottom.pack(fill="x")
         ttk.Button(bottom, text="Dismiss", command=win.withdraw).pack(side="left")
+        self.pins = ttk.Button(bottom, text="Review pins", command=self.review)
+        self.pins.pack(side="left", padx=6)
         self.stop = ttk.Button(bottom, text="Stop & close all", command=parent.close)
         self.stop.pack(side="right")
 
@@ -73,6 +75,10 @@ class Controls:
             ui.app = "All harnesses"
             ui.switch("Inbox")
         ui.table.focus_set()
+
+    def review(self):
+        self.dashboard()
+        self.parent.review_pins()
 
     def toggle(self):
         self.parent.toggle()

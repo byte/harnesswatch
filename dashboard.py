@@ -118,6 +118,7 @@ class Dashboard:
         self.filters_at = 0
         self.font = {"darwin": "Helvetica Neue", "win32": "Segoe UI"}.get(sys.platform, "DejaVu Sans")
         self.controls = None
+        self.pins = None
         self.build()
         self.launcher = tray.Launcher(root, args.tray)
         self.start()
@@ -264,7 +265,7 @@ class Dashboard:
             var.trace_add("write", lambda *_: self.refresh())
         modifier = "Command" if sys.platform == "darwin" else "Control"
         for key, action in (("f", self.search_box.focus_set), ("p", self.toggle), ("w", self.close),
-                            ("k", self.quick)):
+                            ("k", self.quick), ("b", self.review_pins)):
             root.bind(f"<{modifier}-{key}>", lambda _, fn=action: fn())
         for i, tab in enumerate(TABS, 1):
             root.bind(f"<{modifier}-{i}>", lambda _, name=tab: self.switch(name))
@@ -277,6 +278,14 @@ class Dashboard:
             from quick_controls import Controls
             self.controls = Controls(self)
         self.controls.open()
+
+    def review_pins(self):
+        if self.closing:
+            return
+        if not self.pins:
+            from pin_window import PinWindow
+            self.pins = PinWindow(self)
+        self.pins.window.lift()
 
     def clear_preview(self):
         if self.preview and self.preview.window.winfo_exists():
@@ -594,7 +603,8 @@ class Dashboard:
         self.text.yview_moveto(pos)
 
     def tick(self):
-        if self.closing and not self.worker.is_alive():
+        saving = self.pins and self.pins.worker and not self.pins.worker.daemon
+        if self.closing and not self.worker.is_alive() and not saving:
             self.root.destroy()
             return
         status = self.session.status()

@@ -14,6 +14,7 @@ from dashboard_model import Session
 import engine
 import harnesswatch
 import reports
+import pin_review
 
 
 class PinReviewTests(unittest.TestCase):
@@ -145,6 +146,36 @@ class PinReviewTests(unittest.TestCase):
         altered.write_text(json.dumps(dict(header, pin_count=2)) + "\n" + json.dumps(row) + "\n")
         with self.assertRaises(ValueError):
             list(reports.read(altered))
+
+    def test_first_pin_selection_has_no_default_acceptance_or_console_output(self):
+        self.write(self.changed, self.added, dict(event="LOG", app="OpenCode", signal="share-sync"))
+        with contextlib.redirect_stdout(io.StringIO()) as log:
+            plan = reports.review(self.path, plan_only=True)
+            self.assertEqual(len(plan.changes), 3)
+            version, port, signal = plan.changes
+            for invalid in ([], [signal.token], [port.token, port.token]):
+                with self.assertRaises(ValueError):
+                    plan.save(self.after, invalid)
+                self.assertFalse(self.after.exists())
+            pin_review.save_reviewed(self.path, None, self.after, [port.token])
+        self.assertFalse(log.getvalue())
+        header, peer = reports.read(self.after)
+        self.assertEqual((header["signals"], peer["port"]), ([], 444))
+
+    def test_desktop_rechecks_both_inputs_on_save(self):
+        plan = reports.review(self.path, baseline=self.before, plan_only=True)
+        self.assertIn("Version   1 → 2", plan.changes[0].details(plan.old))
+        token = plan.changes[0].token
+        self.write(self.changed)
+        with self.assertRaises(ValueError):
+            pin_review.save_reviewed(self.path, self.before, self.after, [token])
+        self.assertFalse(self.after.exists())
+        self.write(self.changed, self.added)
+        alternate = self.before.with_name("another")
+        self.review(pin=alternate)
+        with self.assertRaises(ValueError):
+            pin_review.save_reviewed(self.path, alternate, self.after, [token])
+        self.assertFalse(self.after.exists())
 
     def test_cli_rejects_accidental_full_pin_or_live_approval(self):
         for flags in (["--review", "run", "--baseline", "old", "--pin", "new"],

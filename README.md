@@ -186,6 +186,10 @@ The comparison calls out transport, port, address, application and available con
 
 ### Accept individual changes
 
+In the dashboard, open **Quick controls → Review pins** or press Command/Ctrl + B. Choose a completed private JSONL watch made with `--save`. To revise an existing reference, choose **Compare to pin…**. Without a comparison, include at least one destination for a first pin. A new pin includes the watch’s coverage and diagnostic states. A revision keeps the existing coverage and unselected variants.
+
+Review the proposed action and any coverage gaps. Use Space, Return or **Include** to select individual changes. Filtering keeps earlier choices selected. **Clear choices** resets all pages. **Save new pin…** confirms the selection count, rechecks the input files and refuses to overwrite. The comparison reads files offline. An active watch continues independently. Selecting a pin never changes network permissions or the current watch.
+
 Preview a completed live journal against a structured pin from the same platform, collector source, profile, workload and public/local scope. The preview lists each candidate as `Change ID`. To keep specific changes, copy their IDs into a second command. Replace `ID` with the value shown and repeat `--accept-change ID` for additional choices.
 
 ```sh
