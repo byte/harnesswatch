@@ -26,6 +26,27 @@ class ReportTests(unittest.TestCase):
                         detail="CANARY", destination=dict(host="service.example", operator="old"))
         self.file.write_text(json.dumps(self.row) + "\n")
 
+    def test_diagnostic_review_accepts_only_known_sources_and_states(self):
+        import diagnostics
+        checks = diagnostics.Health().snapshot()
+        status = dict(self.row, event="STATUS", diagnostic_reads=checks)
+        self.file.write_text(json.dumps(status) + "\n")
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            reports.review(self.file)
+            reports.review(self.file, share=self.pin)
+        self.assertIn("Amp log | pending | no successful read", output.getvalue())
+        self.assertNotIn("Amp log", self.pin.read_text())
+        for field in ("state", "last_success_s"):
+            checks["Amp log"][field] = "CANARY"
+            self.file.write_text(json.dumps(status) + "\n")
+            with self.assertRaisesRegex(ValueError, "invalid report diagnostic"):
+                reports.review(self.file)
+            checks["Amp log"] = diagnostics.Health().snapshot()["Amp log"]
+        checks["CANARY"] = checks.pop("Amp log")
+        with self.assertRaisesRegex(ValueError, "invalid report diagnostic"):
+            list(diagnostics.describe(checks))
+
     def test_partial_session_previews_only_and_rejects_sequence_damage(self):
         first = dict(self.row, journal="row", event_id=1)
         end = dict(first, event="STATUS", journal="end", event_id=2)

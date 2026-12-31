@@ -1,0 +1,98 @@
+"""Fixed local diagnostic sources. A successful check does not imply a signal."""
+from functools import wraps
+import threading
+import time
+
+
+MARKERS = ("umber-finch.json", "umber-finch-2.json", "umber-finch-3.json")
+SOURCES = {
+    "logs": {f"{app} log": (f"{app} log",) for app in ("Claude", "Antigravity", "Amp")},
+    "statsig": {"Codex Statsig database": ("Codex Statsig database",)},
+    "worker_markers": {"Claude marker check": MARKERS},
+    "summit": {"Claude storage": ("Claude local storage", "Claude tables")},
+    "pixels": {"Claude Sift cache": ("Claude desktop cache", "Claude cache entries")},
+}
+NAMES = tuple(name for sources in SOURCES.values() for name in sources)
+STATES = ("checked", "unavailable", "permission denied", "stale", "pending", "incomplete")
+
+
+class Health:
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.last = {}
+        self.good = {}
+        self.errors = {}
+
+    def wrap(self, reader, gaps, denied):
+        @wraps(reader)
+        def scan():
+            started = time.monotonic()
+            with self.lock:
+                for name in SOURCES[reader.__name__]:
+                    self.last[name] = started
+            completed = False
+            try:
+                reader()
+                completed = True
+            finally:
+                with self.lock:
+                    for name, keys in SOURCES[reader.__name__].items():
+                        if not completed:
+                            self.errors[name] = "incomplete"
+                        elif any(key in denied for key in keys):
+                            self.errors[name] = "permission denied"
+                        elif any(key in gaps for key in keys):
+                            self.errors[name] = "unavailable"
+                        else:
+                            self.errors.pop(name, None)
+                            # Conservatively count time from the start of the read.
+                            self.good[name] = started
+        return scan
+
+    def snapshot(self, unfinished=()):
+        with self.lock:
+            now = time.monotonic()
+            result = {}
+            for reader, sources in SOURCES.items():
+                for name in sources:
+                    attempt = round(now - self.last[name], 2) if name in self.last else None
+                    age = round(now - self.good[name], 2) if name in self.good else None
+                    state = self.errors.get(name, "pending" if age is None else
+                                            "stale" if now - self.good[name] > 15 else "checked")
+                    if reader in unfinished:
+                        state = "incomplete"
+                    result[name] = dict(state=state, last_attempt_s=attempt, last_success_s=age)
+            return result
+
+
+def summary(rows):
+    checked = sum(row["state"] == "checked" for row in rows.values())
+    issues = ", ".join(f"{name} {rows[name]['state']}" for name in NAMES
+                       if rows[name]["state"] != "checked")
+    detail = " | " + issues if issues else ""
+    return f"Local checks {checked}/{len(rows)} within 15s{detail} | signal delivery unverified"
+
+
+def capability(rows):
+    states = {row["state"] for row in rows.values()}
+    status = ("verified" if states == {"checked"} else
+              "permission denied" if "permission denied" in states else
+              "untested" if states == {"pending"} else "unavailable")
+    return dict(status=status, reason=summary(rows))
+
+
+def describe(rows):
+    """Build review lines only from recognized sources, states and bounded ages."""
+    if not isinstance(rows, dict) or set(rows) != set(NAMES):
+        raise ValueError("invalid report diagnostic sources")
+    for name in NAMES:
+        row = rows[name]
+        if not isinstance(row, dict) or row.get("state") not in STATES:
+            raise ValueError("invalid report diagnostic status")
+        age = row.get("last_success_s")
+        if age is None and row["state"] in ("checked", "stale"):
+            raise ValueError("invalid report missing diagnostic age")
+        if age is not None and (type(age) not in (int, float) or not 0 <= age <= 10**10):
+            raise ValueError("invalid report diagnostic age")
+        when = "no successful read" if age is None else f"successful scan age {age:.2f}s at snapshot"
+        yield f"{name} | {row['state']} | {when}"

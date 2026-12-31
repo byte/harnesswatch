@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import re
 
+import diagnostics
 import sift_fields
 
 
@@ -354,6 +355,7 @@ def review(path, pin=None, share=None):
     latest = {}
     omitted = 0
     enabled = set()
+    checks = ()
     for row in read(path, preview=not (pin or share)):
         kind = row["event"]
         if kind not in KINDS:
@@ -367,6 +369,8 @@ def review(path, pin=None, share=None):
         if not isinstance(row.get("time"), str) or not isinstance(row.get("session", ""), str):
             raise ValueError("invalid report timestamp or session")
         sessions.add(row.get("session"))
+        if kind == "STATUS" and "diagnostic_reads" in row:
+            checks = tuple(diagnostics.describe(row["diagnostic_reads"]))
         if kind == "STATUS" and "evidence_enabled" in row:
             if type(row["evidence_enabled"]) is not bool:
                 raise ValueError("invalid report evidence setting")
@@ -447,6 +451,10 @@ def review(path, pin=None, share=None):
         with private_file(share) as f:
             print(safe, file=f)
         return
+    if checks:
+        print("Last local checks | ages at capture, not signal delivery times")
+        for line in checks:
+            print(" ", line)
     if summaries:
         print("Local evidence | no peer attribution | counts are records, not requests")
     for (kind, app, summary), number in sorted(summaries.items()):

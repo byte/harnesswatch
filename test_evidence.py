@@ -28,6 +28,45 @@ class EvidenceTests(unittest.TestCase):
         self.reader = hw.Evidence(self.home, lambda *a, **kw: self.events.append(a))
         self.addCleanup(self.reader.close)
 
+    def test_diagnostic_health_preserves_last_success_across_denial_and_recovers(self):
+        import diagnostics
+        from unittest.mock import patch
+        log = self.home / ".cache/amp/logs/cli.log"
+        log.parent.mkdir(parents=True)
+        log.touch()
+        logs = self.reader.readers()[0]
+        health = self.reader.health
+        self.assertEqual(diagnostics.capability(health.snapshot())["status"], "untested")
+        with patch("diagnostics.time.monotonic", return_value=10):
+            logs()
+            self.assertEqual(health.snapshot()["Amp log"]["state"], "checked")
+            self.assertEqual(health.snapshot()["Claude log"]["state"], "unavailable")
+        with patch("diagnostics.time.monotonic", return_value=18), \
+                patch("localfiles.metadata", side_effect=PermissionError("PRIVATE")):
+            logs()
+            rows = health.snapshot()
+            self.assertEqual(rows["Amp log"], dict(state="permission denied",
+                                                  last_attempt_s=0, last_success_s=8))
+            self.assertEqual(diagnostics.capability(rows)["status"], "permission denied")
+            self.assertIn("Amp log permission denied", diagnostics.summary(rows))
+            self.assertNotIn("PRIVATE", str(self.events) + str(rows))
+        with patch("diagnostics.time.monotonic", return_value=20):
+            logs()
+            self.assertEqual(health.snapshot()["Amp log"]["state"], "checked")
+        with patch("diagnostics.time.monotonic", return_value=36):
+            self.assertEqual(health.snapshot()["Amp log"]["state"], "stale")
+            self.assertEqual(health.snapshot(["logs"])["Amp log"]["state"], "incomplete")
+
+    def test_partial_storage_scan_does_not_refresh_success(self):
+        folder = self.reader.claude / "Local Storage/leveldb"
+        folder.mkdir(parents=True)
+        (folder / "0.ldb").write_bytes(b"bad")
+        self.reader.poll()
+        row = self.reader.health.snapshot()["Claude storage"]
+        self.assertEqual(row["state"], "unavailable")
+        self.assertIsNone(row["last_success_s"])
+        self.assertIsNotNone(row["last_attempt_s"])
+
     def test_linked_evidence_and_fifo_are_skipped_then_recover(self):
         log = self.home / ".cache/amp/logs/cli.log"
         log.parent.mkdir(parents=True)

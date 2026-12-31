@@ -292,6 +292,10 @@ Run `python3 -B verify_stop.py` to test terminal interrupts in a disposable CLI 
 
 A separate `verify_display.py --attempts 1000 --with-evidence` test during load matched 999/1,000 TCP sends and removals at 99.98/s. Output delayed, sequence gap and pipe drop notices were visible, with p95 705.661 ms at peak one-minute load 19.09. This failure occurred during the run. The pressure checks below isolate a reproducible mechanism.
 
+### Local source health
+
+An event watch with `--seconds 25 --fields` under heavy load recorded 62 flows and three warnings. Six of seven checks were current. The Sift cache reader was unfinished at stop and had no successful read. A separate `--scan --fields` in a temporary process sandbox denying reads of the Amp CLI log marked it permission denied. The nested Statsig worker was unavailable in that sandbox. The remaining five checks were already stale after the slow cache pass. In both sessions the seven fixed names, states and last successful ages in private review matched the final snapshots. Neither test changes the app files or system permission settings. This measures access and freshness, independent of which signals were present.
+
 ### Native pipe pressure
 
 Run `python3 -B verify_pressure.py` to withhold reads while a separate loopback receiver confirms each connected UDP socket's one-byte datagram and source port. At c85b1ed, 0.666 s without reads lost 425/1,000 sockets and the sequence and drop counters both reported 851 frames. A serial writer now keeps up to 4,096 outstanding frames off the callback queue. With 0.838 s without reads the test matched all 1,000 sockets and removals, no warnings, and recovered in 0.861 s. The stop test also matched 1,000/1,000 and both open-socket cases.

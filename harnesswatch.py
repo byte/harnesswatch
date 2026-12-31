@@ -17,6 +17,7 @@ import time
 import uuid
 from urllib.parse import parse_qs, urlsplit
 
+import diagnostics
 import engine
 import localfiles
 import reports
@@ -497,6 +498,8 @@ class Evidence:
         self.handles = {}
         self.markers = {}
         self.gaps = {}
+        self.denied = set()
+        self.health = diagnostics.Health()
         self.ready = set()
         self.db_id = self.db_identity = None
         self.db_worker = None
@@ -511,8 +514,12 @@ class Evidence:
     def __del__(self):
         self.close()
 
-    def gap(self, item, source=None):
+    def gap(self, item, source=None, error=None):
         source = source or item
+        if isinstance(error, PermissionError):
+            self.denied.add(source)
+        else:
+            self.denied.discard(source)
         if source not in self.gaps:
             self.gaps[source] = item
             self.send("GAP", "Monitor", item)
@@ -520,6 +527,7 @@ class Evidence:
     def recover(self, source):
         historical = source not in self.ready or source in self.gaps
         self.ready.add(source)
+        self.denied.discard(source)
         if source in self.gaps:
             self.send("RECOVER", "Monitor", f"{source} readable again")
             del self.gaps[source]
@@ -537,8 +545,8 @@ class Evidence:
             if cache.is_symlink() and os.readlink(cache) == "Cache.noindex":
                 folder = self.claude / "Cache.noindex/Cache_Data"
             directory = localfiles.directory(self.home, folder)
-        except OSError:
-            self.gap("Claude desktop cache unavailable", "Claude desktop cache")
+        except OSError as exc:
+            self.gap("Claude desktop cache unavailable", "Claude desktop cache", exc)
             return
         try:
             new = cache_index(directory, self.cache_chunks)
@@ -567,8 +575,8 @@ class Evidence:
                     incomplete = True
             for name in retry:
                 del new[name]
-        except OSError:
-            self.gap("Claude desktop cache unavailable", "Claude desktop cache")
+        except OSError as exc:
+            self.gap("Claude desktop cache unavailable", "Claude desktop cache", exc)
             return
         finally:
             os.close(directory)
@@ -619,8 +627,8 @@ class Evidence:
                 self.read_log(active, path, app, pattern, label,
                               source not in self.ready or source in self.gaps)
                 self.recover(source)
-            except OSError:
-                self.gap(f"{app} log unavailable", source)
+            except OSError as exc:
+                self.gap(f"{app} log unavailable", source, exc)
 
     def read_log(self, handle, path, app, pattern, label, historical):
         off = self.offsets.get(path, 0)
@@ -659,8 +667,8 @@ class Evidence:
             check = localfiles.metadata(self.home, path)
             if (check.st_dev, check.st_ino) != identity:
                 raise ValueError("database replaced during read")
-        except (sqlite3.Error, subprocess.SubprocessError, OSError, ValueError):
-            self.gap(source + " unavailable, busy or unsafe to read. Freshness unknown", source)
+        except (sqlite3.Error, subprocess.SubprocessError, OSError, ValueError) as exc:
+            self.gap(source + " unavailable, busy or unsafe to read. Freshness unknown", source, exc)
             return
         historical = self.recover(source) or prior is None or top < prior
         for label, count, latest in rows:
@@ -679,8 +687,8 @@ class Evidence:
                 files = [folder / name for name in os.listdir(directory)]
             finally:
                 os.close(directory)
-        except OSError:
-            self.gap("Claude local storage unavailable", source)
+        except OSError as exc:
+            self.gap("Claude local storage unavailable", source, exc)
             return
         historical = self.recover(source)
         incomplete = False
@@ -720,16 +728,16 @@ class Evidence:
             self.recover("Claude tables")
 
     def worker_markers(self):
-        for name in ("umber-finch.json", "umber-finch-2.json", "umber-finch-3.json"):
+        for name in diagnostics.MARKERS:
             path = self.claude / name
             try:
                 st = localfiles.metadata(self.home, path)
             except FileNotFoundError:
                 self.markers.pop(path, None)
-                self.ready.add(name)
+                self.recover(name)
                 continue
-            except OSError:
-                self.gap(f"{name} unavailable", name)
+            except OSError as exc:
+                self.gap(f"{name} unavailable", name, exc)
                 continue
             historical = self.recover(name)
             sig = st.st_ino, st.st_mtime_ns, st.st_size
@@ -739,7 +747,9 @@ class Evidence:
                           f"Found {name} | delivery unverified", signal="finch-record")
 
     def readers(self):
-        return self.logs, self.statsig, self.worker_markers, self.summit, self.pixels
+        return tuple(self.health.wrap(reader, self.gaps, self.denied)
+                     for reader in (self.logs, self.statsig, self.worker_markers,
+                                    self.summit, self.pixels))
 
     def poll(self):
         for reader in self.readers():
@@ -806,11 +816,10 @@ def live(monitor, evidence, seconds):
         stream.close()
         worker.join(timeout=1)
         readers.close()
+        suffix, snapshot = readers.snapshot("sampled",
+            ready=bool(headers and monitor.process_rows and index.frames and not index.failed))
         monitor.send("STATUS", "Monitor", f"{monitor.observations:,} socket observations in "
-                     f"{time.monotonic()-start:.1f}s",
-                     coverage=engine.capabilities("sampled",
-                         ready=bool(headers and monitor.process_rows and index.frames and not index.failed),
-                         diagnostics=bool(evidence)))
+                     f"{time.monotonic()-start:.1f}s{suffix}", **snapshot)
     if not headers or not monitor.process_rows or not index.frames or index.failed:
         raise ValueError("incomplete live coverage, check process and nettop access")
 
@@ -963,7 +972,11 @@ def main():
             if args.scan:
                 emit("STATUS", "Monitor", "Reading historical evidence locally")
                 evidence.poll()
-                emit("STATUS", "Monitor", "Scan complete. Missing evidence cannot exclude activity.")
+                checks = evidence.health.snapshot()
+                coverage = engine.capabilities("history")
+                coverage["diagnostics"] = diagnostics.capability(checks)
+                emit("STATUS", "Monitor", "Scan complete. Missing evidence cannot exclude activity. "
+                     + diagnostics.summary(checks), coverage=coverage, diagnostic_reads=checks)
                 return finish(0)
             emit("STATUS", "Monitor", "Starting live collector")
             try:

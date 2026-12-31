@@ -5,6 +5,7 @@ import signal
 import threading
 import time
 
+import diagnostics
 from eventsource import buffered, helper, stream, Unavailable
 from flows import Flows
 
@@ -102,6 +103,7 @@ class Readers:
         self.evidence = evidence
         self.completed = {}
         self.started = None
+        self.unfinished = set()
 
     def start(self):
         self.started = time.monotonic()
@@ -136,12 +138,22 @@ class Readers:
         return {t.name: (None if t.name not in self.completed else
                          round(now - self.completed[t.name], 2)) for t in self.threads}
 
+    def snapshot(self, mode, observed=(), ready=True):
+        coverage = capabilities(mode, observed, ready, bool(self.evidence))
+        tracker = getattr(self.evidence, "health", None)
+        if tracker is None:
+            return "", dict(coverage=coverage)
+        rows = tracker.snapshot(self.unfinished)
+        coverage["diagnostics"] = diagnostics.capability(rows)
+        return " | " + diagnostics.summary(rows), dict(coverage=coverage, diagnostic_reads=rows)
+
     def close(self):
         self.stop.set()
         deadline = time.monotonic() + 1
         for thread in self.threads:
             thread.join(timeout=max(0, deadline - time.monotonic()))
             if thread.is_alive():
+                self.unfinished.add(thread.name)
                 self.send("GAP", "Monitor", f"{thread.name} scan incomplete at stop")
 
 
@@ -204,8 +216,9 @@ def watch(monitor, evidence, args, sampled, select_mode):
                         monitor.send("RECOVER", "Monitor", f"{name} scan completed")
                     slow = late
                     if current - last_health >= 30:
-                        monitor.send("STATUS", "Monitor", f"Events active | {len(flows.active)} tracked",
-                                     evidence_scan_age_s=ages, last_heartbeat=last_pulse,
+                        suffix, snapshot = readers.snapshot("events", observed)
+                        monitor.send("STATUS", "Monitor", f"Events active | {len(flows.active)} tracked{suffix}",
+                                     **snapshot, evidence_scan_age_s=ages, last_heartbeat=last_pulse,
                                      losses=dict(monitor.losses), interval=flows.interval)
                         last_health = current
                 if row["kind"] == "pulse" and not ready:
@@ -232,11 +245,12 @@ def watch(monitor, evidence, args, sampled, select_mode):
     finally:
         readers.close()
         if ready:
+            suffix, snapshot = readers.snapshot("events", observed)
             monitor.send("STATUS", "Monitor",
                          f"{flows.counts['first']:,} observed flows with peers | "
                          f"{flows.counts['unknown']:,} unknown destinations | {len(flows.active):,} "
-                         f"still tracked | {time.monotonic() - start:.1f}s elapsed",
-                         coverage=capabilities("events", observed, True, bool(evidence)),
+                         f"still tracked | {time.monotonic() - start:.1f}s elapsed{suffix}",
+                         **snapshot,
                          counts=dict(flows.counts), active=len(flows.active),
                          last_heartbeat=last_pulse, interval=flows.interval,
                          late_first_sightings=flows.late_flows,
