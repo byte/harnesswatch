@@ -1,5 +1,15 @@
 # Platform validation
 
+## Linux execution and cgroup attribution
+
+On a disconnected Ubuntu 24.04 x86-64 guest, kernel 6.8.0-31, the current R5ST helper read the [Linux exec generation](https://github.com/torvalds/linux/blob/v6.8/fs/exec.c#L1302) of the group leader and [current cgroup ID](https://docs.ebpf.io/linux/helper-function/bpf_get_current_cgroup_id/) at the observed hook. The guest had loopback only. Only its temporary helper held BPF and performance capabilities, and the observer ran as UID 1000. This does not qualify another kernel, a signed package, native Linux desktop UI, container attribution or a vendor installation.
+
+- `python3 -Bu verify_linuxevents.py --identity` received all three one-byte UDP sends on one inherited socket. The first two, from separate threads, shared an execution number. Executing the same file again changed that number and preserved the cgroup number. No gaps.
+- A separate guest-only controller moved one temporary client between two cgroup v2 groups. Four sends across A, B, B, A produced one execution number and two group numbers in the expected order in the private CLI report. The verbose display identified all four observations. No raw cgroup, exec ID, inode or PID fields in the target records. The helper excluded the other UID and another network namespace in separate negative controls.
+- `python3 -Bu verify_linuxevents.py --attempts 1000 --rate 100` matched all 4,000 controlled loopback attempts across TCP and UDP on IPv4 and IPv6, including 800 under 10 ms. No duplicates, extras or gaps. All 2,000 TCP writes and reads and 2,000 attempted UDP sizes matched. All 2,000 TCP establishments and 2,002 closures matched, including two refusals. Hook-to-reader delay rounded down to milliseconds was 0 at p95 and 1 at maximum. This excludes display.
+- The guest passed 62 tests across `test_linuxevents`, `test_opencode`, `test_dashboard` and `test_windowsaudit`. These include the OpenCode rotation reader on real Linux files. Windows tests here cover fixtures only.
+- On Intel macOS 14.7.8 the regression suite ran 353 tests with one Windows skip. A stopped Aqua Tk dashboard at 900 × 585 with controlled Linux-shaped records showed one combined peer. Filtering by each of two group numbers and the unknown group yielded 2, 2 and 1 bytes respectively. This was a display check only.
+
 ## Distinguishing evidence gaps from network gaps
 
 On Intel macOS 14.7.8, `uv run --offline --python 3.13 python -Bu verify_dashboard.py --share-log` limited the reader to one fixture line, then rotated the temporary log. The selected harness showed **Partial log**. Both local warnings remained visible in the compact 900 × 585 dashboard footer and coverage stayed degraded. Both controlled clients still matched their 50 one-byte TCP sends. The alert linked to the one new sync record from the old file. The harness, session and share signals were controlled test inputs.

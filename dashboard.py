@@ -60,6 +60,11 @@ def peer_text(p):
             lines.append("Parent unknown. The initiating tool may be different.")
     elif owner.get("parents"):
         lines.append("Latest observed chain   " + " → ".join([*reversed(owner["parents"]), app]))
+    if "cgroup_token" in owner:
+        group = owner["cgroup_token"]
+        lines.append(("Linux task cgroup   " if p.process_label else "Latest Linux task cgroup   ") +
+                     (f"G{group}" if group else "Unknown") +
+                     "   ·   Current network namespace   ·   Container identity unknown")
     if owner.get("role") == "shared":
         lines.append("Shared host   The initiating client is unknown.")
     if p.key[3].startswith("udp"):

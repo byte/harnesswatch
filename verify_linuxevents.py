@@ -17,6 +17,53 @@ import linuxevents
 from verify_sampling import Trial
 
 
+# The same executable, PID and open socket survive the exec. No harness is run.
+REEXEC = """
+import os, socket, sys, threading
+sock = socket.socket(fileno=int(sys.argv[1]))
+sock.send(b'a')
+worker = threading.Thread(target=sock.send, args=(b'b',))
+worker.start()
+worker.join()
+os.execv(sys.executable, [sys.executable, '-B', '-c',
+         'import os,sys; os.write(int(sys.argv[1]), b"c")', sys.argv[1]])
+"""
+
+
+def identity(client):
+    labels = []
+    received = []
+    gaps = []
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as receiver:
+        receiver.bind(("127.0.0.1", 0))
+        receiver.settimeout(2)
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sender:
+            sender.connect(receiver.getsockname())
+            endpoint = receiver.getsockname()[1], sender.getsockname()[1]
+
+            def collect(kind, app, detail, **data):
+                if kind == "STATUS" and detail.startswith("LIVE events"):
+                    fd = sender.fileno()
+                    subprocess.run([client, "-B", "-c", REEXEC, str(fd)], pass_fds=(fd,),
+                                   check=True, timeout=4)
+                    received.extend(receiver.recv(8) for _ in range(3))
+                elif kind == "GAP":
+                    gaps.append(kind)
+                elif (app == "OpenCode" and kind == "TARGET" and data["protocol"] == "udp4"
+                      and (data["port"], data["local_port"]) == endpoint):
+                    owner = data["subject"]
+                    labels.append((owner["process"], owner.get("cgroup_token")))
+
+            linuxevents.watch(Monitor(collect, include_local=True), 2)
+    complete = received == [b"a", b"b", b"c"] and len(labels) == 3
+    threads = complete and labels[0] == labels[1]
+    split = complete and labels[1][0] != labels[2][0]
+    group = complete and all(g and g == labels[0][1] for _, g in labels)
+    print("UDP received", len(received), "observed", len(labels), "same execution across threads", threads,
+          "new execution after exec", split, "stable cgroup", group, "gaps", len(gaps))
+    return int(not (threads and split and group and not gaps))
+
+
 def exercise(attempts, rate):
     trial = Trial(attempts, rate)
     delays = []
@@ -190,12 +237,15 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--attempts", type=int, default=100)
     parser.add_argument("--rate", type=int, default=100)
-    parser.add_argument("--recovery", action="store_true",
+    checks = parser.add_mutually_exclusive_group()
+    checks.add_argument("--identity", action="store_true",
+                        help="verify sibling threads and same-image exec on one inherited UDP socket")
+    checks.add_argument("--recovery", action="store_true",
                         help="pause the verifier's own helper and check heartbeat recovery instead of load")
     args = parser.parse_args()
     if sys.platform != "linux" or not os.getuid() or min(args.attempts, args.rate) <= 0:
         parser.error("run as an ordinary Linux user with positive counts")
-    if Path(sys.executable).name == "opencode":
+    if not args.identity and Path(sys.executable).name == "opencode":
         try:
             return recovery() if args.recovery else exercise(args.attempts, args.rate)
         except engine.Unavailable as exc:
@@ -205,6 +255,12 @@ def main():
         client = Path(folder) / "opencode"
         shutil.copyfile(sys.executable, client)
         client.chmod(0o700)
+        if args.identity:
+            try:
+                return identity(client)
+            except engine.Unavailable as exc:
+                print(exc)
+                return 2
         return subprocess.run([client, "-B", __file__, *sys.argv[1:]]).returncode
 
 

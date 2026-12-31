@@ -28,6 +28,33 @@ class LinuxEventsTests(unittest.TestCase):
                 patch.object(events.os, "read", side_effect=[*chunks, b""]):
             return list(events.feed(proc, 0, lambda: True, False))
 
+    def test_exec_generation_and_cgroup_stay_local_and_separate(self):
+        line = (frame().replace("E ", "U ") + " 1 ").encode()
+        raw = line + b"!19001122:800000019\n"
+        for version in events.SCOPED:
+            rows = self.read(version + b"\n", raw + b"END\n")
+            self.assertEqual(rows[1]["lifetime"][-1], 19001122)
+            self.assertEqual(rows[1]["task_group"], 800000019)
+        for suffix in (b"", b"!1", b"!1:x", b"!-5:4", b"!4:18446744073709551616", b"!2:3 !5:6"):
+            with self.assertRaises(engine.Unavailable):
+                self.read(b"R5ST\n", line + suffix + b"\nEND\n")
+        with self.assertRaises(engine.Unavailable):
+            self.read(b"R4T\n", raw + b"END\n")
+        rows = self.read(b"R5ST\n", raw * 2 + raw.replace(b":800000019", b":800000020") +
+                         raw.replace(b"!19001122", b"!19001123") + b"P 1 0\n" + raw +
+                         raw.replace(b":800000019", b":0") + b"END\n")
+        out = []
+        monitor = hw.Monitor(lambda kind, app, detail, **data: out.append((kind, detail, data)))
+        with patch.object(events, "helper", return_value=contextlib.nullcontext()), \
+                patch.object(events, "feed", return_value=iter(rows)):
+            events.watch(monitor, 0)
+        owners = [item["subject"] for kind, _, item in out if kind == "TARGET"]
+        self.assertEqual([(o["process"], o["cgroup_token"]) for o in owners],
+                         [(1, 1), (1, 1), (1, 3), (4, 1), (5, 5), (5, None)])
+        self.assertTrue(all(o["confidence"] == "name-only" for o in owners))
+        for value in ("800000019", "800000020", "19001122", "19001123", "77777777", "88888888"):
+            self.assertNotIn(value, str(out))
+
     def test_state_frames_require_negotiation_and_ordered_time(self):
         stamp = time.monotonic_ns()
         attempt = frame(app=1).replace(" 4 17 ", " 4 6 ").split()

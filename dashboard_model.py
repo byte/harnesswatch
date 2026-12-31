@@ -138,7 +138,7 @@ def process_key(row, key):
     owner = row.get("subject", {})
     # A process token is meaningful only inside this watch and coverage interval.
     identity = tuple(owner.get(field) for field in (
-        "process", "component", "role", "method", "confidence", "version", "image", "parent"))
+        "process", "component", "role", "method", "confidence", "version", "image", "parent", "cgroup_token"))
     parents = tuple(owner.get("parents") or ())
     context = row.get("destination", {})
     return (key, row["source"], row.get("interval"), identity, parents, reports.bundle_function(owner),
@@ -150,7 +150,11 @@ def process_label(row):
     token = row.get("subject", {}).get("process")
     if type(token) is not int or token <= 0:
         return "Unknown"
-    return f"{row.get('interval') or '?'}/P{token}"
+    label = f"{row.get('interval') or '?'}/P{token}"
+    owner = row["subject"]
+    if "cgroup_token" in owner:
+        label += f"/G{owner['cgroup_token'] or '?'}"
+    return label
 
 
 @dataclass

@@ -29,10 +29,10 @@ static int emit(void *unused, void *data, size_t size)
         return -1;
     char join[16] = {};
     if (t->thread) snprintf(join, sizeof(join), " @%u", t->thread);
-    return printf("%c %u %u %llu %llu %llu %u %u %u %u %s %d%s%.15s%s\n", t->operation,
+    return printf("%c %u %u %llu %llu %llu %u %u %u %u %s %d%s%.15s%s !%llu:%llu\n", t->operation,
                   t->app, t->pid, t->start, t->inode, t->time, t->version,
                   t->protocol, t->local, t->remote, addr, t->amount,
-                  t->release[0] ? " " : "", t->release, join) < 0 ? -1 : 0;
+                  t->release[0] ? " " : "", t->release, join, t->exec_id, t->cgroup) < 0 ? -1 : 0;
 }
 
 static int drop_caps(void)
@@ -112,7 +112,7 @@ static int watch(struct scope scope, int tcp_io, int lifecycle)
     result = 2;
     if (drop_caps()) goto done;
     setvbuf(stdout, NULL, _IOLBF, 0);
-    const char *version = lifecycle ? (tcp_io ? "R4T" : "R4") : (tcp_io ? "R3T" : "R3");
+    const char *version = lifecycle ? (tcp_io ? "R5ST" : "R5S") : (tcp_io ? "R5T" : "R5");
     if (puts(version) < 0) goto done;
     struct pollfd stop = { .fd = STDIN_FILENO, .events = POLLIN };
     time_t last = 0;

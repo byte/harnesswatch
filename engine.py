@@ -64,19 +64,28 @@ class EventIntervals:
         self.monitor = monitor
         self.number = 1
         self.processes = {}
+        self.cgroups = {}
         self.last = None
         self.interrupted = False
 
+    @staticmethod
+    def _token(index, key, serial):
+        if key not in index:
+            if len(index) >= 4096:
+                index.pop(next(iter(index)))
+            index[key] = serial
+        return index[key]
+
     def process(self, lifetime, serial):
-        if lifetime not in self.processes:
-            if len(self.processes) >= 4096:
-                self.processes.pop(next(iter(self.processes)))
-            self.processes[lifetime] = serial
-        return self.processes[lifetime]
+        return self._token(self.processes, lifetime, serial)
+
+    def cgroup(self, group, serial):
+        return self._token(self.cgroups, group, serial)
 
     def reset(self, reason, **fields):
         self.number += 1
         self.processes.clear()
+        self.cgroups.clear()
         self.interrupted = True
         fields.setdefault("missing_flows", None)
         self.monitor.send("GAP", "Monitor", f"{reason} | new coverage interval {self.number}",

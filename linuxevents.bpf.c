@@ -19,7 +19,7 @@ struct task_struct {
     struct task_struct *group_leader;
     struct nsproxy *nsproxy;
     const struct cred *cred;
-    __u64 start_boottime;
+    __u64 start_boottime, self_exec_id;
 };
 struct in6_addr { __u8 bytes[16]; };
 struct sock {
@@ -146,6 +146,11 @@ static __always_inline int observe(struct sock *sk, void *flow, int udp_version,
     t.pid = bpf_get_current_pid_tgid() >> 32;
     t.start = BPF_CORE_READ(task, group_leader, start_boottime);
     t.inode = BPF_CORE_READ(exe, f_inode, i_ino);
+    /* An exec of the very same file can retain PID, start time and inode.
+       Use the group leader so sibling threads share an execution identity. */
+    if (BPF_CORE_READ_INTO(&t.exec_id, task, group_leader, self_exec_id))
+        goto unresolved;
+    t.cgroup = bpf_get_current_cgroup_id();
     int err;
     if (!udp_version) {
         t.protocol = 6;

@@ -18,9 +18,12 @@ from flows import scoped_peer
 HELPER = Path("/usr/libexec/harnesswatch-events")
 APPS = {1: "Claude", 2: "Codex", 3: "Amp", 4: "Antigravity", 5: "OpenCode"}
 METHOD = "Linux kernel executable name"
-LIFECYCLE = (b"R4", b"R4T")
-TCP_IO = (b"R2T", b"R3T", b"R4T")
-VERSIONED = (b"R3", b"R3T", *LIFECYCLE)
+# R5 always distinguishes exec generations and carries cgroup context.
+# S and T advertise independently attached TCP state and I/O hooks.
+SCOPED = (b"R5", b"R5T", b"R5S", b"R5ST")
+LIFECYCLE = (b"R4", b"R4T", b"R5S", b"R5ST")
+TCP_IO = (b"R2T", b"R3T", b"R4T", b"R5T", b"R5ST")
+VERSIONED = (b"R3", b"R3T", b"R4", b"R4T", *SCOPED)
 TRACK_LIMIT = 16384
 
 
@@ -43,6 +46,8 @@ def coverage(observed=(), ready=False, version=b"R"):
                              f"TCP {state} for observed outbound attempts only")
     if version in VERSIONED:
         caps["owner"]["reason"] = "current user and net namespace, basename or Claude version path"
+    if version in SCOPED:
+        caps["owner"]["reason"] += ", exec generation and task cgroup when available"
     if version != b"R":
         caps["bytes"] = cell("verified" if "measured" in observed else "untested",
                              ("TCP write/read returns and UDP attempted lengths" if version in TCP_IO
@@ -113,6 +118,15 @@ def transition(parts, clock, boundary):
 
 def target(parts, include_local, version_tag=b"R", clock=None, boundary=0):
     op = parts[0]
+    generation = group = None
+    if version_tag in SCOPED:
+        scope = re.fullmatch(r"!([0-9]{1,20}):([0-9]{1,20})", parts[-1])
+        if not scope:
+            raise ValueError
+        generation, group = map(int, scope.groups())
+        if max(generation, group) >= 2**64:
+            raise ValueError
+        parts = parts[:-1]
     thread = None
     if version_tag in LIFECYCLE and op == "E" and parts[-1].startswith("@"):
         thread = int(parts[-1][1:])
@@ -155,7 +169,11 @@ def target(parts, include_local, version_tag=b"R", clock=None, boundary=0):
     if peer:
         if thread is not None:
             extra["join"] = (stamp, thread)
-        return dict(kind="target", app=name, lifetime=(pid, start, inode),
+        lifetime = pid, start, inode
+        if generation is not None:
+            lifetime += (generation,)
+            extra["task_group"] = group
+        return dict(kind="target", app=name, lifetime=lifetime,
                     **timing(stamp, clock, boundary),
                     protocol=transport + str(ipaddress.ip_address(peer[0]).version),
                     ip=peer[0], port=port, local_port=local if include_local else None, **extra)
@@ -289,6 +307,8 @@ def watch(monitor, seconds):
                              "TCP reads and writes, UDP attempted sizes" if version in TCP_IO else
                              "UDP attempted sizes, TCP byte hooks unavailable")
                     identity = "executable name or Claude version path" if version in VERSIONED else "executable name only"
+                    if version in SCOPED:
+                        identity += ", exec and cgroup tracking"
                     states = "TCP state tracking" if version in LIFECYCLE else "no TCP state tracking"
                     status(f"LIVE events | Linux | {meter} | {identity} | {states}"
                            " | current user and network namespace | no payloads or delivery proof")
@@ -342,6 +362,7 @@ def watch(monitor, seconds):
                                      kernel_delay_ms=item["kernel_delay_ms"])
                     app = item.pop("app")
                     lifetime = item.pop("lifetime")
+                    task_group = item.pop("task_group", None)
                     if not monitor.include_local:
                         item.pop("local_port")
                     proto, ip, port = item["protocol"], item["ip"], item["port"]
@@ -371,6 +392,11 @@ def watch(monitor, seconds):
                     owner = dict(component="Linux event candidate", confidence="name-only", method=METHOD,
                                  process=token, lifetime="process start and executable inode",
                                  user_scope="current user", role="candidate")
+                    if task_group is not None:
+                        owner["lifetime"] = "process start, executable inode and exec generation"
+                        owner["network_namespace"] = "current"
+                        owner["cgroup_token"] = (intervals.cgroup(task_group, monitor.observations)
+                                                  if task_group else None)
                     release = item.pop("release", None)
                     basis = "name only"
                     if release:

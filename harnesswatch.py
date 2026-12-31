@@ -1430,6 +1430,9 @@ def execute(args, adapter, audit, desktop=None):
         if destination and destination["method"] == "local annotation":
             labels = [f"{k}={destination[k]}" for k in reports.CONTEXT if destination.get(k)]
             visible += " | unverified annotation " + ", ".join(labels)
+        if kind in ("TARGET", "TCP_IO") and args.verbose and "cgroup_token" in extra["subject"]:
+            owner = extra["subject"]
+            visible += f" | execution {extra['interval']}/P{owner['process']}/G{owner['cgroup_token'] or '?'}"
         if kind in ("FIRST", "TARGET", "TCP_IO") and args.verbose and args.include_local:
             visible += f" | local port {extra.get('local_port') or 'unknown'}"
         if kind == "FIRST" and "pipe_read_ns" in extra:

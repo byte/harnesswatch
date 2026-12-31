@@ -139,6 +139,17 @@ class DesktopTests(unittest.TestCase):
         self.assertEqual((peer.initial_sent, peer.sent, peer.attempted), (None, None, 3))
         self.assertEqual(self.session.snapshot()["unassigned"], {"OpenCode": 2})
 
+    def test_cgroup_move_splits_process_view_only(self):
+        for token in (4, 8, 4, None):
+            self.send("TCP_IO", ip="127.0.0.1", port=443, protocol="tcp4", interval=2,
+                      subject={"process": 5, "cgroup_token": token}, operation="write", tcp_bytes=3)
+        self.assertEqual(self.peer().sent, 12)
+        self.assertEqual([(g.process_label, g.sent) for g in self.groups()],
+                         [("2/P5/G8", 3), ("2/P5/G4", 6), ("2/P5/G?", 3)])
+        text = " ".join(dashboard.peer_text(self.groups()[1]))
+        self.assertIn("Linux task cgroup   G4", text)
+        self.assertIn("Container identity unknown", text)
+
     def test_portable_targets_keep_distinct_meanings(self):
         target = dict(ip="::1", port=443, protocol="tcp6")
         self.send("TARGET", **target, flow=7)
