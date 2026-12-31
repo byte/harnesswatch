@@ -30,6 +30,10 @@ class Flows:
     def subject(self, owner):
         # Kernel unique IDs are transient join keys, never stored in a report.
         name = owner["process"]
+        prior = self.processes.get(name)
+        if prior and prior[2] != owner["image"]:
+            # exec can preserve a process identifier but replace the image.
+            del self.processes[name]
         if name not in self.processes:
             if len(self.processes) >= 4096:
                 stale, _ = self.processes.popitem(last=False)
@@ -78,6 +82,15 @@ class Flows:
                     self.close(source, at, "UDP idle 60s (estimated)")
             return
         source = e["id"]
+        if kind == "unverified":
+            self.serial += 1
+            self.monitor.loss("unverified owner")
+            self.monitor.send("UNVERIFIED", "Monitor",
+                              f"flow {self.serial} | {e['proto']} | name hint {e['hint']} | "
+                              "owner unavailable, destination withheld", at=at, flow=self.serial,
+                              subject=dict(confidence="name-only", candidate=e["hint"]),
+                              protocol=e["proto"].lower(), source_sequence=e["seq"])
+            return
         if kind == "end":
             self.close(source, at, "source removed")
             return
@@ -86,6 +99,8 @@ class Flows:
         owner = e["owner"]
         app = owner["app"]
         if not e["port"] or not e["ip"]:
+            if source in self.active and self.active[source]["peer"] is not None:
+                self.close(source, at, "peer no longer visible")
             if source not in self.active:
                 self.serial += 1
                 self.active[source] = dict(token=self.serial, app=app, peer=None, counter=None,

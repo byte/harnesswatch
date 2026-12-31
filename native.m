@@ -101,9 +101,12 @@ static NSDictionary *subject(NSDictionary *d) {
         key != idn.unique || proc_pidinfo(pid,PROC_PIDTBSDINFO,0,&bsd,sizeof(bsd)) != sizeof(bsd) ||
         proc_pidpath(pid,buf,sizeof(buf)) <= 0 || ![path isEqual:@(buf)]) {
         NSString *name = d[@"processName"];
-        if (app || family(name) || [@[@"Claude",@"Claude Helper",@"Codex",@"Codex (Aperitif",
-            @"ChatGPT",@"Antigravity",@"Antigravity Hel",@"language_server"] containsObject:name])
-            return @{@"app":@"unresolved"};
+        NSDictionary *aliases = @{@"Claude":@"Claude", @"Claude Helper":@"Claude",
+            @"Codex":@"Codex", @"Codex (Aperitif":@"Codex", @"ChatGPT":@"Codex",
+            @"Antigravity":@"Antigravity", @"Antigravity Hel":@"Antigravity",
+            @"language_server":@"unknown"};
+        NSString *hint = family(name) ?: (name ? aliases[name] : nil);
+        if (app || hint) return @{@"app":@"unresolved", @"hint":hint ?: @"unknown"};
         return nil;
     }
     if (bsd.pbi_uid != getuid()) return nil;
@@ -143,7 +146,10 @@ static void watch(Ref src) {
             if (unknown && (![d[@"provider"] isEqual:@"UDP"] ||
                 ![d[@"txBytes"] unsignedLongLongValue])) return;
             if ([owner[@"app"] isEqual:@"unresolved"]) {
-                emit(@{@"kind":@"gap",@"reason":@"identity"});
+                // A dead task's user and executable can no longer be checked.
+                // Do not expose its destination or count it as a trusted peer.
+                emit(@{@"kind":@"unverified", @"hint":owner[@"hint"],
+                       @"id":@(token), @"proto":d[@"provider"] ?: @"unknown"});
                 owner = nil;
                 return;
             }

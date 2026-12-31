@@ -54,6 +54,20 @@ class EventTests(unittest.TestCase):
         self.assertFalse(self.f.active)
         self.assertEqual(self.m.losses["native pipe drops"], 2)
 
+    def test_exited_process_is_visible_but_cannot_enter_baseline(self):
+        self.f.accept(dict(kind="unverified", id=88, at=40, seq=1, hint="Amp", proto="TCP"))
+        self.assertIn("UNVERIFIED", self.kinds())
+        self.assertEqual(self.events[-1][1]["subject"]["confidence"], "name-only")
+        self.assertNotIn("ip", self.events[-1][1])
+        self.assertFalse(self.m.seen)
+        self.assertFalse(self.m.traffic)
+
+    def test_exec_replaces_the_owner_token(self):
+        first = row()["owner"]
+        one = self.f.subject(first)
+        two = self.f.subject(dict(first, image="another-image"))
+        self.assertNotEqual(one["process"], two["process"])
+
     def test_local_filter_and_counter_reset(self):
         e = row()
         e["ip"] = "::ffff:127.0.0.1"

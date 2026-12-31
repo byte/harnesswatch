@@ -12,7 +12,7 @@ APPS = ("Claude", "Codex", "Amp", "Antigravity")
 PROTOCOLS = ("tcp4", "tcp6", "udp4", "udp6")
 KINDS = ("FIRST", "ATTEMPT", "CONNECTED", "CLOSED", "END", "UNKNOWN",
          "TRANSFER", "PEER", "KNOWN", "NEW", "HISTORY", "CACHE", "MARKER",
-         "LOG", "GAP", "RECOVER", "STATUS", "TOTAL", "CHANGE")
+         "LOG", "GAP", "RECOVER", "STATUS", "TOTAL", "UNVERIFIED")
 CONTEXT = ("host", "operator", "service", "purpose", "recipient")
 
 
