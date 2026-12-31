@@ -97,6 +97,10 @@ class ReportTests(unittest.TestCase):
         self.assertEqual(comparison.annotate("events", "FIRST", "Claude", fields),
                          ["host unavailable", "operator unavailable"])
         self.assertFalse(comparison.annotate("events", "FIRST", "Claude", fields))
+        args.include_local = True
+        local = reports.Comparison(args)
+        self.assertIn("scope changed", local.annotate("events", "FIRST", "Claude", fields))
+        self.assertEqual(self.pin.read_bytes(), original)
 
     def test_signal_changes_do_not_inherit_endpoints_or_raw_values(self):
         rows = [self.row, dict(self.row, event="STATUS", evidence_enabled=True),
@@ -154,7 +158,9 @@ class ReportTests(unittest.TestCase):
         prior = dict(self.row, host="old.example", operator="old", purpose="telemetry",
                      component="bundle", version="4")
         for attr, value in [("operator", "new"), ("host", "new.example"), ("version", "5"),
-                            ("purpose", "sync"), ("source", "sampled"), ("component", "cli")]:
+                            ("purpose", "sync"), ("source", "sampled"), ("component", "cli"),
+                            ("scope", "local-and-public"), ("profile", "guest"),
+                            ("workload", "idle"), ("service", "gateway"), ("recipient", "other")]:
             self.assertEqual(reports.changes([prior], reports.key(prior), dict(prior, **{attr: value})),
                              [attr + " changed"])
         self.assertEqual(reports.changes([prior], ("Claude", "8.8.8.8", 443, "tcp4"), prior),

@@ -8,6 +8,19 @@ The 540 missing IPv4 TCP sends did not recur in the buffered mixed retest. Both 
 
 Remaining limits include missing UDP peer and TCP state metadata, attribution of processes that exit before a same-user check, idle CPU, the cold-start and active-task matrix, and other operating systems and hardware. This is partial qualification. The monitor cannot certify the absence of transfers.
 
+### Qualification by scenario
+
+| Check | Evidence on this Mac | Scope still open |
+|---|---|---|
+| Vendor integration | Three passive process-level comparisons and separate CLI report runs | Cold start, approved tasks, helper use and shutdown by variant |
+| Short sockets | Receiver reconciliation, overlapping closes, refusals, exec changes, queue pressure | TCP state omissions, unconnected UDP destinations, processes exiting before the first user check |
+| Attribution and replay | Strict name fixtures, inferred owner checks, real inherited TCP socket | Complete shared host and intermediary proxy matrix |
+| Diagnostics | Rotation, schema drift, WAL, reader stall, genuine Claude and Codex signals | Positive signal per detector and app version |
+| Baselines | Nine controlled CLI sessions, immutable rollback, independent field and coverage tests | Changes during genuine vendor upgrades |
+| Privacy | Redaction, private output, restricted SQLite worker, passive observer socket snapshots | Independent DNS and short outbound activity checks across installation and all modes |
+| Recovery | Delayed output, terminated helper, filesystem write limit, watch recovery | System sleep, OS permission revocation and actual disk exhaustion |
+| Compatibility | Offline replay, legacy baselines, CLI stop and report tests | Desktop history and graph checks await those features |
+
 ## Running applications
 
 The prepared CLI ran for 32 seconds with local evidence enabled. On the earlier M1 helper it reported 70 flows across Claude, Codex, Amp and Antigravity including startup inventory. Five independent lsof samples saw 11 distinct established public TCP peers by app, address and port. The event feed contained all 11. This session had no coverage notices. In an earlier run, a cache scan exceeded 15 seconds and recovered. The integration check also reviewed a private report, pinned a read-only baseline, exported counts, then compared a new session with a different workload.
