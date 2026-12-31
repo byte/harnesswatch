@@ -21,6 +21,10 @@ The Linux adapter uses the [network namespace view](https://man7.org/linux/man-p
 
 Windows uses [owner-PID TCP tables](https://learn.microsoft.com/en-us/windows/win32/api/iphlpapi/nf-iphlpapi-getextendedtcptable) and [process times](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-getprocesstimes). The [UDP owner row](https://learn.microsoft.com/en-us/windows/win32/api/udpmib/ns-udpmib-mib_udprow_owner_pid) has no remote peer. Reports request [OBJ_DONT_REPARSE](https://learn.microsoft.com/en-us/windows/win32/api/ntdef/ns-ntdef-_object_attributes) for the entire path below the drive root. Run `py -3 -B -m unittest -q test_windows test_portable` on Windows. The NTFS test is skipped elsewhere.
 
+### Experimental sampler health
+
+On the Intel Mac, the portable polling worker waited on a deliberately blocked pipe in place of the second OS read. Using production deadlines it warned after 3.110 seconds, reported sample age 3,109 ms, resumed in interval two at 3.112 seconds, and stopped after 4.001 seconds without a remaining sampler thread. No application traffic or native Windows/Linux access was involved in this stall test. An independent test blocked terminal delivery while the worker produced five further snapshots. Three remained queued and the journal fields correctly reported the other two as dropped. Additional short tests cover startup failure, timeout, redaction and clearing flow identity on recovery.
+
 ### Local peer scope
 
 A two-sample macOS CLI watch with `--backend sampled --network-only --include-local` recorded one FIRST for a controlled client named amp. A separate IPv4 loopback receiver confirmed the byte and the exact source port. Offline checks exercise public-only redaction, IPv4 and IPv6, mapped addresses, invalid peers, per-session opt-in and both platform table formats. Linux and Windows local peer behavior still needs native tests.

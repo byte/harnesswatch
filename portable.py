@@ -1,5 +1,8 @@
 """Foreground M2 socket snapshots. No application files or remote lookups."""
+from collections import deque
+from contextlib import contextmanager
 from dataclasses import dataclass, field
+import threading
 import time
 
 import engine
@@ -69,12 +72,85 @@ def boundary(platform, include_local=False):
             " | no WSL, VM, container or remote attribution")
 
 
+# Keep polling independent of terminal output. The worker never touches the
+# journal or terminal. Only three completed snapshots may wait for display.
+STALE = 3.0
+TIMEOUT = 10.0
+
+
+def pause(stop, delay):
+    stop.wait(max(0, delay))
+
+
+@contextmanager
+def snapshots(platform, include_local, seconds, now):
+    stop = threading.Event()
+    pending = deque(maxlen=3)
+    changed = threading.Condition()
+    finished = False
+    failure = None
+
+    def sample():
+        nonlocal finished, failure
+        start = time.monotonic()
+        number = 0
+        try:
+            while not stop.is_set():
+                tick = time.monotonic()
+                if number and seconds and tick - start >= seconds:
+                    break
+                data = collect(platform, include_local)
+                number += 1
+                row = number, tick, time.monotonic(), now(), time.time(), data
+                with changed:
+                    pending.append(row)
+                    changed.notify()
+                due = min(tick + 1, start + seconds) if seconds else tick + 1
+                pause(stop, due - time.monotonic())
+        except Exception as exc:
+            failure = "permission denied" if isinstance(exc, PermissionError) else "collector failed"
+        finally:
+            with changed:
+                finished = True
+                changed.notify()
+
+    def receive():
+        with changed:
+            if not pending and not finished:
+                changed.wait(0.2)
+            if pending:
+                return pending.popleft()
+            if finished:
+                if failure:
+                    raise engine.Unavailable(failure)
+                return None
+            return ()  # heartbeat tick while waiting for the OS
+
+    worker = threading.Thread(target=sample, daemon=True, name="socket-sampler")
+    worker.start()
+    try:
+        yield receive, stop
+    finally:
+        stop.set()
+        worker.join(timeout=0.25)
+
+
 def probe(platform, include_local=False):
     print(boundary(platform, include_local))
+    started = time.monotonic()
     try:
-        sample = collect(platform, include_local)
-    except (OSError, ValueError, engine.Unavailable) as exc:
-        print("Sample unavailable", type(exc).__name__)
+        with snapshots(platform, include_local, 1, lambda: None) as (read, _):
+            while time.monotonic() - started < TIMEOUT:
+                row = read()
+                if row is None:
+                    raise engine.Unavailable("no samples")
+                if row:
+                    sample = row[-1]
+                    break
+            else:
+                raise engine.Unavailable("probe timed out")
+    except engine.Unavailable as exc:
+        print("Sample unavailable", exc)
         return 1
     for name, cell in sample.coverage(platform).items():
         print(f"{name:<19} {cell['status']:<14} {cell['reason']}")
@@ -88,42 +164,85 @@ def watch(monitor, platform, seconds, now):
     start = time.monotonic()
     previous = wall = last_status = None
     current = None
-    cadence = None
     prior_problems = set()
+    sequence = 0
+    stale = delayed = False
+    cadence = stamp = None
 
-    def status(label, final=False):
-        fields = dict(coverage=current.coverage(platform), interval=flows.interval,
-                      sample=flows.sample, sample_interval_ms=cadence, losses=dict(monitor.losses))
+    def health():
+        age = None if previous is None else round((time.monotonic() - previous) * 1000)
+        return dict(last_sample=stamp, sample_age_ms=age, sample_interval_ms=cadence,
+                    sample=flows.sample, interval=flows.interval, losses=dict(monitor.losses))
+
+    def status(label, final=False, unavailable=False):
+        coverage = (current or Snapshot()).coverage(platform)
+        if unavailable:
+            coverage["collector"] = dict(status="unavailable", reason="sampling interrupted")
+        fields = dict(coverage=coverage, **health())
         if final:
             fields["active"] = len(flows.active)
         monitor.send("STATUS", "Monitor", label, **fields)
 
-    with engine.interrupts(lambda: previous is not None) as stopping:
-        while not stopping():
-            tick = time.monotonic()
-            if previous is not None and seconds and tick - start >= seconds:
-                break
+    with engine.interrupts(lambda: previous is not None) as stopping, \
+            snapshots(platform, monitor.include_local, seconds, now) as (read, stop):
+        while True:
+            if stopping():
+                stop.set()
             try:
-                sample = collect(platform, monitor.include_local)
-            except (OSError, ValueError, engine.Unavailable) as exc:
-                monitor.send("GAP", "Monitor", f"Socket sampling stopped ({type(exc).__name__})")
-                raise engine.Unavailable from None
-            completed, stamp, clock = time.monotonic(), now(), time.time()
+                row = read()
+                if row is None:
+                    break
+                if not row:
+                    elapsed = time.monotonic() - (start if previous is None else previous)
+                    if elapsed >= STALE and not stale:
+                        stale = True
+                        monitor.send("GAP", "Monitor", "No new socket sample for three seconds",
+                                     interrupted=len(flows.active), missing_flows=None, **health())
+                        flows.reset()
+                        status("Socket sampling stalled", unavailable=True)
+                    if elapsed >= TIMEOUT:
+                        raise engine.Unavailable("sample timed out")
+                    continue
+            except engine.Unavailable as exc:
+                status("Sampling stopped", True, True)
+                monitor.send("GAP", "Monitor", f"Socket sampling stopped ({exc})", **health())
+                raise
+            number, tick, completed, stamp, clock, sample = row
+            dropped = number - sequence - 1
+            sequence = number
             cadence = None if previous is None else round((completed - previous) * 1000)
-            if ((previous is not None and (cadence > 2000 or abs(clock - wall - cadence / 1000) > 2))
-                    or completed - tick > 2):
-                monitor.send("GAP", "Monitor", "Late sample or clock change, continuity unknown",
-                             interrupted=len(flows.active), sample_interval_ms=cadence)
+            lag = time.monotonic() - completed
+            if lag >= 0.5 and not delayed:
+                delayed = True
+                monitor.send("GAP", "Monitor", "Sample display delayed",
+                             queue_delay_ms=round(lag * 1000))
+            elif lag < 0.1 and delayed:
+                delayed = False
+                monitor.send("RECOVER", "Monitor", "Sample display caught up")
+            if dropped:
+                monitor.loss("dropped sample", dropped)
+            if not stale and (dropped or completed - tick > 2 or
+                              (previous is not None and
+                               (cadence > 2000 or abs(clock - wall - cadence / 1000) > 2))):
+                monitor.send("GAP", "Monitor", "Sampling interrupted, continuity unknown",
+                             interrupted=len(flows.active), sample_interval_ms=cadence,
+                             dropped_samples=dropped, missing_flows=None)
                 flows.reset()
-            changed = current is None or current.protocols != sample.protocols
+            changed = stale or current is None or current.protocols != sample.protocols
             previous, wall, current = completed, clock, sample
             if "sampled" not in sample.protocols.values():
                 status("No readable socket table", True)
                 monitor.send("GAP", "Monitor", "All socket tables unavailable")
                 raise engine.Unavailable
+            flows.begin()
+            if stale:
+                stale = False
+                monitor.send("RECOVER", "Monitor", "Socket sampling resumed", **health())
             if changed or completed - last_status >= 30:
                 available = ", ".join(p for p, s in sample.protocols.items() if s == "sampled")
-                status(f"LIVE sampled | {available} | {boundary(platform, monitor.include_local)}")
+                timing = f" | interval {cadence} ms" if cadence is not None else ""
+                status(f"LIVE sampled | {available} | {boundary(platform, monitor.include_local)}"
+                       f"{timing} | age {round(lag * 1000)} ms")
                 last_status = completed
             problems = {p for p, s in sample.protocols.items() if s != "sampled"}
             for p in sorted(problems - prior_problems):
@@ -131,7 +250,6 @@ def watch(monitor, platform, seconds, now):
             for p in sorted(prior_problems - problems):
                 monitor.send("RECOVER", "Monitor", f"{p} readable again")
             prior_problems = problems
-            flows.begin()
             for reason, count in (("unresolved", sample.unresolved), ("access denied", sample.denied),
                                   ("malformed", sample.malformed), ("missing table", len(problems))):
                 if count:
@@ -141,7 +259,4 @@ def watch(monitor, platform, seconds, now):
                 flows.observe(stamp, app, identity, proto, local, peer, None, None, component,
                               local_port=endpoint[1] if monitor.include_local else None)
             flows.complete()
-            remaining = min(tick + 1, start + seconds) if seconds else tick + 1
-            if not stopping():
-                time.sleep(max(0, remaining - time.monotonic()))
     status(f"{flows.sample} samples | {monitor.observations} matched observations", True)

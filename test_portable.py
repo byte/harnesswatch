@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import sys
 import tempfile
+import threading
 import unittest
 from unittest.mock import patch
 
@@ -127,14 +128,95 @@ class PortableTests(unittest.TestCase):
                 sample.rows.add(("OpenCode", (101, 8), "tcp4", key, ("1.1.1.1", 443), "cli"))
                 with patch.object(sys, "platform", platform), patch.object(sys, "argv", args), \
                         patch.object(portable, "collect", return_value=sample) as collect, \
-                        patch.object(portable.time, "sleep"), \
                         patch.object(portable.engine, "interrupts") as interrupts, \
                         contextlib.redirect_stdout(io.StringIO()) as out:
-                    interrupts.return_value.__enter__.return_value.side_effect = [False, True, True]
+                    interrupts.return_value.__enter__.return_value.side_effect = iter([False] + [True] * 10)
                     self.assertEqual(hw.main(), 0)
                 collect.assert_called_once_with(platform, local)
                 self.assertEqual("local peers included" in out.getvalue(), local)
                 self.assertNotIn("2390", out.getvalue())
+
+    def test_stale_source_splits_lifetimes_and_recovers(self):
+        stale = threading.Event()
+        events = []
+        sample = portable.Snapshot(protocols={"tcp4": "sampled"})
+        sample.rows.add(("Amp", (11, 22), "tcp4", ("127.0.0.1", 333), ("1.1.1.1", 443), "cli"))
+        def receive(kind, app, detail, **fields):
+            events.append((kind, fields))
+            if kind == "GAP":
+                stale.set()
+        polls = []
+        def collect(*args):
+            if polls and not stale.wait(2):
+                raise RuntimeError
+            polls.append(1)
+            return sample
+        def pause(stop, delay):
+            if len(polls) >= 2:
+                stop.set()
+        with patch.object(portable, "collect", side_effect=collect), \
+                patch.object(portable, "STALE", 0.02), patch.object(portable, "pause", pause):
+            portable.watch(hw.Monitor(receive), "win32", 0, hw.now)
+        first = [fields for kind, fields in events if kind == "FIRST"]
+        self.assertEqual([fields["interval"] for fields in first], [1, 2])
+        self.assertEqual([fields["flow"] for fields in first], [1, 2])
+        gap, = [f for k, f in events if k == "GAP"]
+        self.assertEqual(gap["interrupted"], 1)
+        self.assertIsNotNone(gap["last_sample"])
+        self.assertIsNone(gap["missing_flows"])
+        self.assertIn("RECOVER", [k for k, _ in events])
+        self.assertEqual([f["coverage"]["collector"]["status"] for k, f in events
+                          if k == "STATUS"], ["sampled", "unavailable", "sampled", "sampled"])
+
+    def test_timeout_and_exception_are_bounded_and_redacted(self):
+        for failure in (True, False):
+            release = threading.Event()
+            messages = []
+            def collect(*args):
+                if failure:
+                    raise PermissionError("CANARY")
+                release.wait(2)
+                return portable.Snapshot(protocols={"tcp4": "sampled"})
+            def receive(kind, app, detail, **fields):
+                messages.append((kind, detail, fields))
+                if kind == "GAP" and "stopped" in detail:
+                    release.set()
+            with patch.object(portable, "collect", side_effect=collect), \
+                    patch.object(portable, "TIMEOUT", .15), patch.object(portable, "STALE", .05):
+                with self.assertRaises(hw.engine.Unavailable):
+                    portable.watch(hw.Monitor(receive), "linux", 0, hw.now)
+            self.assertTrue(release.is_set())
+            self.assertNotIn("CANARY", str(messages))
+            self.assertNotIn("LIVE", str(messages))
+            self.assertIn("permission denied" if failure else "timed out", str(messages))
+            self.assertFalse(any(t.name == "socket-sampler" for t in threading.enumerate()))
+
+    def test_slow_terminal_reports_exact_discard_count(self):
+        printing, full = threading.Event(), threading.Event()
+        events, polls = [], []
+        def collect(*args):
+            polls.append(1)
+            return portable.Snapshot(protocols={"tcp4": "sampled"})
+        def pause(stop, delay):
+            if len(polls) == 1:
+                if not printing.wait(2):
+                    raise RuntimeError
+            if len(polls) == 6:
+                stop.set()
+                full.set()
+        def receive(kind, app, detail, **fields):
+            if not printing.is_set() and kind == "STATUS":
+                printing.set()
+                self.assertTrue(full.wait(2))
+            events.append((kind, fields))
+        with patch.object(portable, "collect", side_effect=collect), \
+                patch.object(portable, "pause", pause):
+            portable.watch(hw.Monitor(receive), "linux", 0, hw.now)
+        self.assertEqual([f["dropped_samples"] for _, f in events if "dropped_samples" in f], [2])
+        final = events[-1][1]
+        self.assertEqual(final["sample"], 4)
+        self.assertEqual(final["losses"], {"dropped sample": 2})
+        self.assertEqual(final["interval"], 2)
 
     def test_unavailable_and_refused(self):
         with patch.object(portable, "collect", return_value=portable.Snapshot()), \
@@ -153,7 +235,7 @@ class PortableTests(unittest.TestCase):
         sample.rows.add(("Claude", (10, 11), "tcp4", ("CANARY", 999), ("1.1.1.1", 443),
                          "Linux executable candidate"))
         clock = [1]
-        def sleep(seconds):
+        def pause(stop, seconds):
             clock[0] += seconds
         with tempfile.TemporaryDirectory() as d, contextlib.redirect_stdout(io.StringIO()) as out:
             saved, pin = Path(d).resolve() / "report", Path(d).resolve() / "pin"
@@ -162,7 +244,7 @@ class PortableTests(unittest.TestCase):
                     patch.object(portable, "collect", side_effect=[sample, sample,
                         portable.Snapshot(protocols={"tcp4": "sampled", "tcp6": "sampled"})]), \
                     patch.object(portable.time, "monotonic", side_effect=lambda: clock[0]), \
-                    patch.object(portable.time, "sleep", side_effect=sleep), \
+                    patch.object(portable, "pause", side_effect=pause), \
                     patch.object(hw, "Evidence", side_effect=AssertionError):
                 self.assertEqual(hw.main(), 0)
             rows = list(reports.read(saved))
