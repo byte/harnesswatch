@@ -92,12 +92,17 @@ class Inbox:
         lines = [f"{addr}:{port}   ·   {proto.upper()}",
                  f"Owner   {reports.owner_label(owner)}   ·   {owner.get('confidence') or 'unknown'}",
                  f"Host   {dest.get('host') or 'unknown'}   ·   Operator   {dest.get('operator') or 'unknown'}",
+                 f"Service   {dest.get('service') or 'unknown'}   ·   Possible recipient   {dest.get('recipient') or 'unknown'}",
                  f"Purpose   {dest.get('purpose') or 'unknown'}   ·   {dest.get('confidence') or 'unknown'}",
-                 sending, *notes]
+                 "At first detection   ·   " + sending, *notes]
         hint = network_ranges.lookup(key[1])
         if hint:
             lines.append("At detection · " + hint.describe(network_ranges.today()))
-        identity = key, reports.owner_label(owner), owner.get("image"), owner.get("version"), tuple(notes)
+        # An expired annotation can change the claimed recipient at the same
+        # numeric endpoint. Do not carry that label into later detections.
+        identity = (key, reports.owner_label(owner), owner.get("image"), owner.get("version"),
+                    owner.get("confidence"), tuple(dest.get(k) for k in reports.CONTEXT),
+                    dest.get("confidence"), tuple(notes))
         self.add(row, reason, identity, lines, important=decision and row["outcome"] == "blocked",
                  quiet=quiet and not decision, target=("Connections", key))
 

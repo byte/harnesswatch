@@ -26,6 +26,46 @@ class InboxTests(TestCase):
             self.assertIn(label, details)
         self.assertNotIn("canary", details)
 
+    def test_alert_reports_retained_totals_for_exact_harness_and_endpoint_only(self):
+        self.session.record(self.first, True)
+        alert, = self.session.snapshot()["alerts"]
+        self.session.record(dict(self.first, app="Claude", first_sent=999), True)
+        self.session.record(dict(self.first, port=444, flow=6, first_sent=999), True)
+        self.session.record(dict(self.first, protocol="udp4", flow=7, first_sent=999), True)
+        self.session.record(dict(self.first, flow=8, first_sent=10,
+                                 subject=dict(component="other")), True)
+        self.session.record(dict(self.first, event="TRANSFER", sent_delta=19, received_delta=3))
+        peers = {p.key: p for p in self.session.snapshot()["peers"]}
+        details = " ".join(dashboard.alert_text(alert, peers))
+        for value in ("At first detection", "All Amp owners", "2 observed flows", "↑ 19 B",
+                      "↓ 3 B", "First readings   Sent 14 B"):
+            self.assertIn(value, details)
+        self.assertNotIn("999", details)
+        del peers[alert.target[1]]
+        self.assertIn("no longer retained", " ".join(dashboard.alert_text(alert, peers)))
+
+    def test_later_linux_writes_are_visible_without_claiming_delivery(self):
+        self.session.record(dict(self.first, event="TARGET", first_sent=None), True)
+        self.session.record(dict(self.first, event="TCP_IO", first_sent=None, flow=None,
+                                 operation="write", tcp_bytes=42), True)
+        data = self.session.snapshot()
+        alert, = data["alerts"]
+        text = " ".join(dashboard.alert_text(alert, {p.key: p for p in data["peers"]}))
+        self.assertEqual(alert.count, 2)
+        self.assertIn("Prior transfer unknown", text)
+        self.assertIn("Written 42 B", text)
+        self.assertIn("Delivery unknown", text)
+        self.assertNotIn("First readings", text)
+
+    def test_recipient_change_cannot_reuse_an_earlier_label(self):
+        self.session.record(dict(self.first, destination=dict(service="API", recipient="One")), True)
+        self.session.record(dict(self.first, destination=dict(service="API", recipient="Two")), True)
+        self.session.record(self.first, True)
+        expired, second, first = self.session.snapshot()["alerts"]
+        for group, value in ((first, "One"), (second, "Two"), (expired, "unknown")):
+            self.assertIn("Possible recipient   " + value, " ".join(group.lines))
+        self.assertNotIn("API", " ".join(expired.lines))
+
     def test_function_filters_and_alerts_preserve_shared_scope(self):
         for flow, hint in enumerate(("Updater", "private canary"), 1):
             subject = dict(component="shared-host", role="shared", function=hint, process=1)
@@ -88,6 +128,7 @@ class InboxTests(TestCase):
         self.assertEqual(alert.target[0], "Evidence")
         self.assertEqual(alert.target[1][:2], ("Claude", "New record"))
         self.assertNotIn("127.0.0.1", repr(alert.target))
+        self.assertNotIn("totals", " ".join(dashboard.alert_text(alert, {})))
         self.assertNotIn("canary", repr(alert))
 
     def test_evidence_jump_requires_exact_redacted_origin_and_summary(self):

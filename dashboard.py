@@ -29,14 +29,8 @@ def endpoint(key):
     return f"[{host}]:{port}" if ":" in host else f"{host}:{port}"
 
 
-def peer_text(p):
-    app, ip, port, proto = p.key
-    owner, dest = p.owner, p.destination
-    lines = [f"{app}   /   {endpoint(p.key)}   ·   {proto.upper()}",
-             f"First seen {p.first}     Last seen {p.last}     {p.events:,} records",
-             "Changes   " + (", ".join(p.changes) or "None flagged"),
-             f"Latest owner   {owner_label(owner)}   ·   {owner.get('confidence') or 'unknown'}"
-             f"   ·   {owner.get('method') or 'unknown'}   ·   Version {owner.get('version') or 'unknown'}"]
+def peer_totals(p):
+    proto = p.key[3]
     totals = []
     if p.flows:
         totals.append(f"{p.flows:,} observed flows   ·   TCP growth   ↑ {size(p.sent)}   ↓ {size(p.received)}"
@@ -56,7 +50,25 @@ def peer_text(p):
         decisions = [f"{label} {n:,}" for label, n in (
             ("permitted", p.permitted), ("blocked", p.blocked)) if n]
         totals.append("Windows decisions   " + "   ·   ".join(decisions) + "   ·   Delivery unknown")
-    lines[2:2] = totals
+    if p.flows and proto.startswith("udp"):
+        totals.append("UDP   A socket peer can be cached. Socket totals are not assigned to this address.")
+    elif p.flows:
+        totals.append(f"First readings   Sent {size(p.initial_sent)}   Received {size(p.initial_received)}"
+                      "   ·   May include earlier activity")
+    if p.incomplete:
+        totals.append("Some byte readings were interrupted.")
+    return totals
+
+
+def peer_text(p):
+    app, ip, port, proto = p.key
+    owner, dest = p.owner, p.destination
+    lines = [f"{app}   /   {endpoint(p.key)}   ·   {proto.upper()}",
+             f"First seen {p.first}     Last seen {p.last}     {p.events:,} records",
+             "Changes   " + (", ".join(p.changes) or "None flagged"),
+             f"Latest owner   {owner_label(owner)}   ·   {owner.get('confidence') or 'unknown'}"
+             f"   ·   {owner.get('method') or 'unknown'}   ·   Version {owner.get('version') or 'unknown'}"]
+    lines[2:2] = peer_totals(p)
     for label in reversed(p.builds):
         lines.insert(3, label)
     if p.process_label or owner.get("role") == "tool":
@@ -84,13 +96,6 @@ def peer_text(p):
                      "   ·   Current network namespace   ·   Container identity unknown")
     if owner.get("role") == "shared":
         lines.append("Shared host   The initiating client is unknown.")
-    if p.flows and proto.startswith("udp"):
-        lines.append("UDP   A socket peer can be cached. Socket totals are not assigned to this address.")
-    elif p.flows:
-        lines.append(f"First readings   Sent {size(p.initial_sent)}   Received {size(p.initial_received)}"
-                     "   ·   May include earlier activity")
-    if p.incomplete:
-        lines.append("Some byte readings were interrupted.")
     lines.append(f"Destination evidence   {dest.get('method') or 'Unknown'}   ·   {dest.get('confidence') or 'unknown'}")
     if p.network:
         lines.append(p.network.describe(network_ranges.today()))
@@ -152,16 +157,23 @@ def evidence_text(s):
     return lines
 
 
-def alert_text(alert):
-    action = []
+def alert_text(alert, peers=None):
+    action, totals = [], []
     if alert.target:
-        view, _ = alert.target
+        view, key = alert.target
+        if view == "Connections" and peers is not None:
+            peer = peers.get(key)
+            if peer:
+                totals = [f"Current totals   ·   All {alert.app} owners at this endpoint",
+                          *peer_totals(peer)]
+            else:
+                totals = ["Endpoint totals no longer retained."]
         detail = {"Connections": "all observed owners at this endpoint",
                   "Evidence": "this local evidence group", "Coverage": "session coverage"}[view]
         action.append("Return or double-click to open " + detail + ".")
     return [f"{alert.app}   /   {alert.reason}", *action,
             f"First detected {alert.first}     Last {alert.last}     {alert.count:,} records",
-            "Observe only   ·   No HarnessWatch rule applied", *alert.lines,
+            "Observe only   ·   No HarnessWatch rule applied", *alert.lines, *totals,
             "Recent detections   ·   Newest first", *alert.recent]
 
 
@@ -682,11 +694,12 @@ class Dashboard:
                 yield (s.app, s.origin, s.summary), (s.app, s.origin, title, s.count, s.times.discovery["last"].astimezone().strftime("%H:%M:%S")), (
                     "issue" if s.sensitive or s.sharing else "change" if s.changed else ""), lambda s=s: evidence_text(s)
         elif self.view == "Inbox":
+            peers = {p.key: p for p in data["peers"]}
             for alert in data["alerts"]:
                 if self.app not in (ALL, alert.app) and alert.app != "Monitor":
                     continue
                 cells = (alert.app, alert.reason, alert.count, stamp(alert.last))
-                yield alert.number, cells, "issue" if alert.important else "", lambda a=alert: alert_text(a)
+                yield alert.number, cells, "issue" if alert.important else "", lambda a=alert: alert_text(a, peers)
         else:
             for i, (when, kind, message) in enumerate(data["notices"]):
                 yield ("notice", when, i), (when, kind, message), "issue", (

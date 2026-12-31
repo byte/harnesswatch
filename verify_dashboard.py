@@ -255,7 +255,11 @@ def exercise(client, failure=False, tools=None, share_log=False, report_failure=
                         print("TCP growth", peer.sent, "bytes, upload alerts", len(alerts))
                         ui.search.set(f"127.0.0.1:{key[2]}")
                         assert len(ui.details) == 1
-                        assert "100 records" in ui.text.get("1.0", "end")
+                        notice = ui.text.get("1.0", "end")
+                        assert "100 records" in notice and "100 observed flows" in notice
+                        assert "All OpenCode owners at this endpoint" in notice
+                        assert f"↑ {dashboard.size(peer.sent)}" in notice
+                        assert f"First readings   Sent {dashboard.size(peer.initial_sent)}" in notice
                         ui.table.focus_force()
                         root.update()
                         ui.table.event_generate("<Return>")

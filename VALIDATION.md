@@ -1,5 +1,11 @@
 # Platform validation
 
+## Inbox transfer evidence
+
+On Intel macOS 14.7.8, `uv run --offline --python 3.13 python -Bu verify_dashboard.py` exercised the Aqua Inbox with a live network-only event watch, two disposable OpenCode-named clients and a TCP loopback receiver. One destination alert displayed 100 observed flows. The inspector agreed with the connection view on 34 bytes of first readings and 66 bytes of subsequent growth. Each client accounted for 50 receiver-confirmed bytes. The jump to both owners, keyboard reading, pause, restart and unavailable collector paths passed. No genuine OpenCode traffic is implied.
+
+`python3 -B -m unittest -q test_inbox test_dashboard test_activity test_services` passed 45 tests. Fixtures include Linux TCP writes following attempts, recipient changes, expired annotations, peer eviction, app and protocol separation and local evidence without a destination.
+
 ## Linux duplicate descriptors and TCP counter load
 
 On Ubuntu 24.04 x86-64, kernel 6.8.0-31, a disconnected RAM-only guest ran as UID 1000 with two CPUs, 1,536 MiB RAM and loopback only. No event hooks were attached. `python3 -B -m unittest -q test_linuxdiag test_portable` passed 28 tests on both macOS and the guest.
