@@ -1,4 +1,5 @@
 """Opt-in macOS loopback regression for TCP sockets inherited across exec."""
+import argparse
 from pathlib import Path
 import socket
 import subprocess
@@ -19,7 +20,14 @@ CLIENT = r"""
 
 static int finish(int fd, int delay) {
     if (send(fd, "0123456789", 10, 0) != 10) return 5;
+#ifdef RESUME
+    sleep(2);
+    if (send(fd, "later", 5, 0) != 5) return 6;
+    char c;
+    if (read(0, &c, 1) != 1) return 7;
+#else
     if (delay) sleep(2);
+#endif
     close(fd);
     return 0;
 }
@@ -118,9 +126,69 @@ def trial(folder, mode):
         raise RuntimeError("ownership or lifecycle mismatch")
 
 
+def sampled_trial(folder, target):
+    # Keep the same process start and TCP tuple, optionally the same basename.
+    # Hold the connection through the final sample.
+    from harnesswatch import live
+    second = folder / "other" / target.lower()
+    second.parent.mkdir(exist_ok=True)
+    for binary, flags in ((folder / "amp", ["-DFIRST"]), (second, ["-DRESUME"])):
+        subprocess.run(["/usr/bin/clang", *flags, "-x", "c", "-", "-o", binary],
+                       input=CLIENT.encode(), check=True, timeout=60)
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        listener.listen()
+        listener.settimeout(5)
+        port = listener.getsockname()[1]
+        first, growth, breaks = [], [], []
+
+        def emit(kind, app, detail, **row):
+            if row.get("ip") != "127.0.0.1" or row.get("port") != port:
+                return
+            if kind == "FIRST":
+                first.append((app, row["first_sent"], row["subject"]["process"]))
+                if len(first) == 1:
+                    client.stdin.write(b"x")
+                    client.stdin.flush()
+                if row.get("discontinuity"):
+                    breaks.append(row["flow"])
+            if kind == "TRANSFER":
+                growth.append((app, row["sent_delta"]))
+
+        with subprocess.Popen([folder / "amp", str(port), second, "1"], stdin=subprocess.PIPE) as client:
+            try:
+                conn, _ = listener.accept()
+                with conn:
+                    conn.settimeout(4)
+                    if conn.recv(3, socket.MSG_WAITALL) != b"abc":
+                        raise RuntimeError("wrong starting bytes")
+                    live(Monitor(emit, include_local=True), None, 5)
+                    if conn.recv(15, socket.MSG_WAITALL) != b"0123456789later":
+                        raise RuntimeError("wrong inherited socket bytes")
+                    client.stdin.write(b"x")
+                    client.stdin.flush()
+                    if client.wait(timeout=3):
+                        raise RuntimeError("client failed")
+            finally:
+                if client.poll() is None:
+                    client.kill()
+    print("Sampled Amp to", target, "| receiver bytes 18 | first readings", [n for _, n, _ in first],
+          "| growth", growth, "| breaks", len(breaks))
+    if ([(app, n) for app, n, _ in first] != [("Amp", 3), (target, None)] or first[0][2] == first[1][2]
+            or growth != [(target, 5)] or len(breaks) != 1):
+        raise RuntimeError("sampled image transition not isolated")
+
+
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--sampled", action="store_true", help="check same-name and cross-app exec with nettop")
+    args = parser.parse_args()
     with tempfile.TemporaryDirectory() as tmp:
         folder = Path(tmp)
+        if args.sampled:
+            sampled_trial(folder, "Amp")
+            sampled_trial(folder, "OpenCode")
+            return
         for name, flags in (("amp", ["-DFIRST"]), ("claude", [])):
             subprocess.run(["/usr/bin/clang", *flags, "-x", "c", "-", "-o", folder / name],
                            input=CLIENT.encode(), check=True, timeout=60)

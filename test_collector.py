@@ -156,6 +156,8 @@ class CollectorTests(unittest.TestCase):
                 frames = iter([(99, 501, 501, 1), (actual, uid, real, start)])
 
                 def info(pid, flavor, arg, buf, size):
+                    if flavor == 17:
+                        return 0
                     seen, effective, ruid, when = next(frames)
                     struct.pack_into("=5I", buf, 12, seen, 1, effective, 1, ruid)
                     buf[-2] = when
@@ -163,6 +165,55 @@ class CollectorTests(unittest.TestCase):
 
                 kernel.proc_pidinfo.side_effect = info
                 self.assertFalse(macos.processes(hw.classify, only=99))
+
+    def test_sampled_image_change_during_lookup_rejects_owner(self):
+        import struct
+        with patch("macos.ctypes.CDLL") as library, patch("macos.os.getuid", return_value=501):
+            kernel = library.return_value
+            images = iter([1, 2])
+            def path(pid, buf, size):
+                buf.value = b"/bin/amp"
+                return len(buf.value)
+            def info(pid, flavor, arg, buf, size):
+                if flavor == 17:
+                    buf[0], buf[2] = next(images), 11
+                else:
+                    struct.pack_into("=5I", buf, 12, 99, 1, 501, 1, 501)
+                    buf[-2] = 1
+                return size
+            kernel.proc_pidpath.side_effect = path
+            kernel.proc_pidinfo.side_effect = info
+            self.assertFalse(macos.processes(hw.classify, only=99))
+            images = iter([0, 0])
+            self.assertEqual(macos.processes(hw.classify, only=99)[99].identity, (11, None))
+
+    def test_sampled_image_break_withholds_both_directions_and_resumes(self):
+        for family, identity in (("Amp", (55, "NEW")), ("Amp", None), ("Amp", (56, "OLD")),
+                                 ("Claude", (55, "NEW")), ("Codex", None)):
+            captured = []
+            monitor = hw.Monitor(lambda k, a, d, **f: captured.append((k, a, d, f)))
+            tracker = hw.engine.SampledFlows(monitor)
+            old = macos.Owner("Amp", 3, "CLI candidate", identity=(55, "CANARY"))
+            new = macos.Owner(family, 3, "CLI candidate", identity=identity)
+            owners = iter([old, new, new])
+            rows = []
+            for rx, tx in ((25, 42), (100, 111), (106, 115)):
+                rows.extend([self.header, "amp.99", self.good.replace("25,42", f"{rx},{tx}")])
+            hw.parse_nettop(rows, monitor, lambda: {99: next(owners)}, tracker)
+            first, second = [f for k, a, d, f in captured if k == "FIRST"]
+            self.assertNotEqual(first["subject"]["process"], second["subject"]["process"])
+            self.assertTrue(second["discontinuity"] and second["counter_continuation"])
+            for k, a, d, f in captured:
+                if k in ("FIRST", "PEER") and f["first_sent"] != 42:
+                    self.assertIsNone(f["first_sent"])
+                    self.assertIsNone(f["first_received"])
+            self.assertNotIn("CANARY", str(captured))
+            self.assertEqual(monitor.losses["owner discontinuity"], 1)
+            self.assertEqual(sum(monitor.initial.values()), 42)
+            self.assertEqual(sum(monitor.initial_received.values()), 25)
+            self.assertEqual(monitor.traffic[family], 4)
+            self.assertEqual(monitor.received[family], 6)
+            self.assertEqual(len(tracker.active), 1)
 
     def test_kernel_path_over_label(self):
         # The kernel identifies Amp, despite a conflicting process display name.

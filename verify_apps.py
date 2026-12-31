@@ -2,7 +2,6 @@
 import argparse
 from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor
-import ctypes
 from dataclasses import dataclass
 import ipaddress
 import os
@@ -18,23 +17,10 @@ from reports import APPS, bundle_function
 from versions import numeric
 
 
-def identity(pid):
-    # PROC_PIDUNIQIDENTIFIERINFO. Keep the raw lifetime and image in memory.
-    info = (ctypes.c_uint64 * 7)()
-    size = ctypes.sizeof(info)
-    if ctypes.CDLL("/usr/lib/libproc.dylib").proc_pidinfo(
-            pid, 17, ctypes.c_uint64(0), info, size) != size:
-        return None
-    if not info[2]:
-        return None
-    image = uuid.UUID(bytes=bytes(info)[:16])
-    return info[2], str(image).upper() if image.int else None
-
-
 def owners():
     found = {}
     for pid, owner in processes(classify).items():
-        lifetime = identity(pid)
+        lifetime = owner.identity
         role = {"CLI candidate": "cli", "shared ChatGPT host": "shared-host",
                 "Codex helper": "bundle", "bundle component": "bundle",
                 "language server candidate": "language server candidate"}[owner.component]

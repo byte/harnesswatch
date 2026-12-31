@@ -11,6 +11,7 @@ import subprocess
 import threading
 import time
 import tty
+import uuid
 from typing import NamedTuple, Optional
 
 
@@ -100,6 +101,18 @@ class Owner(NamedTuple):
     start: float
     component: str
     function: Optional[str] = None
+    identity: Optional[tuple] = None
+
+
+def process_identity(lib, pid):
+    # PROC_PIDUNIQIDENTIFIERINFO. A zero UUID conveys no image evidence.
+    # Older systems can still fall back to the checked path and start time.
+    info = (ctypes.c_uint64 * 7)()
+    size = ctypes.sizeof(info)
+    if lib.proc_pidinfo(pid, 17, ctypes.c_uint64(0), info, size) != size or not info[2]:
+        return None
+    image = uuid.UUID(bytes=bytes(info)[:16])
+    return info[2], str(image).upper() if image.int else None
 
 
 def processes(classify, only=None):
@@ -140,8 +153,9 @@ def processes(classify, only=None):
         if start is None or start <= 0 or start > time.time():
             continue
         before = path.value
+        identity = process_identity(lib, pid)
         if (lib.proc_pidpath(pid, path, len(path)) <= 0 or path.value != before
-                or read_start(pid) != start):
+                or read_start(pid) != start or process_identity(lib, pid) != identity):
             continue
         role = "language server candidate" if exe.endswith("/language_server") else "CLI candidate"
         function = None
@@ -151,7 +165,7 @@ def processes(classify, only=None):
                 function = "Language server"
         if "/ChatGPT.app/Contents/" in exe:
             role = "Codex helper" if os.path.basename(exe) in CODEX_HELPERS else "shared ChatGPT host"
-        result[pid] = Owner(app, start, role, function)
+        result[pid] = Owner(app, start, role, function, identity)
     return result
 
 

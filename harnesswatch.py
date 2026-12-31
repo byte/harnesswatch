@@ -201,6 +201,9 @@ class Monitor:
         status = "PEER" if self.baseline is None else (
             "KNOWN" if key in self.baseline else "NEW")
         hint = HINTS.get((app, ip)) if port == 443 else None
+        if sampled_flow is not None and prior_socket == (None, None):
+            # A newly seen app can inherit a socket from another image.
+            rx = tx = None
         value = "unknown" if tx is None else f"{tx:,} B"
         counter = "continued socket sent counter" if prior_socket else "first sent counter"
         msg = f"{ip} port {port} {proto} | {counter} {value}"
@@ -366,6 +369,8 @@ def parse_nettop(stream, monitor, tick, samples=None):
                 app = getattr(owner, "app", owner)
                 token = (pid, getattr(owner, "start", None))
                 fields = {}
+                if samples and hasattr(owner, "identity"):
+                    fields["process_identity"] = owner.identity or (None, None)
                 if samples and getattr(owner, "function", None):
                     fields["function"] = owner.function
                 if samples and monitor.include_local:

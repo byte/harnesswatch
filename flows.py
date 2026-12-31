@@ -5,7 +5,7 @@ import ipaddress
 import os
 import time
 
-from reports import bundle_function, image_id
+from reports import APPS, bundle_function, image_id
 import toolmap
 
 
@@ -156,22 +156,38 @@ class SampledFlows:
         self.before = None
 
     def observe(self, stamp, app, pid, proto, local, peer, rx, tx, component, local_port=None,
-                socket_id=None, counter_layer=None, function=None):
+                socket_id=None, counter_layer=None, function=None, process_identity=None):
         sock = (app, *peer), pid, proto, local
         hint = bundle_function(dict(component=component, function=function)) if function else None
-        process = app, pid, component, hint
+        process = app, pid, component, hint, process_identity
+        previous_sock = sock
         previous = self.active.get(sock)
+        if previous is None and process_identity is not None:
+            # An inherited tuple can also move between two harness families.
+            # Check only the same PID/start pair and exact socket addresses.
+            for family in APPS:
+                other = (family, *peer), pid, proto, local
+                if other in self.active:
+                    previous_sock, previous = other, self.active[other]
+                    break
         old = self.monitor.sockets.get(sock)
         reset = old is not None and any(
             value is not None and prior is not None and value < prior
             for value, prior in zip((rx, tx), old))
         replaced = bool(previous and previous[3] is not None and socket_id is not None
                         and previous[3] != socket_id)
+        changed = bool(previous and (previous_sock != sock or previous[2][-1] != process_identity))
         if previous and (reset or replaced or process != previous[2]):
-            reason = "socket identity changed" if replaced else (
-                "counters decreased" if reset else "component changed")
-            self.end(sock, reason)
-            self.monitor.discontinuities[app] += 1
+            if changed:
+                reason = "process identity changed or unavailable"
+                self.monitor.losses["owner discontinuity"] += 1
+                self.monitor.send("GAP", "Monitor", "Sampled process identity changed or became unavailable. "
+                                  "Bytes across the change withheld.", flow=previous[0], interval=self.interval)
+            else:
+                reason = "socket identity changed" if replaced else (
+                    "counters decreased" if reset else "component changed")
+                self.monitor.discontinuities[app] += 1
+            self.end(previous_sock, reason)
             previous = None
         if not previous:
             self.serial += 1
@@ -183,7 +199,7 @@ class SampledFlows:
             socket_id = previous[3]
         self.active[sock] = flow, self.sample, process, socket_id
         self.monitor.observe(stamp, app, pid, proto, local, peer, rx, tx, component,
-                             sampled_flow=flow)
+                             prior_socket=(None, None) if changed else None, sampled_flow=flow)
         fields = dict(at=stamp, flow=flow, ip=peer[0], port=peer[1], protocol=proto,
                       sample=self.sample, interval=self.interval, direction=None,
                       time_basis=self.time_basis,
@@ -204,8 +220,14 @@ class SampledFlows:
             if hint:
                 owner["function"] = hint
                 label += " | inferred " + hint
+            if changed:
+                # These cumulative counters may include the previous image's
+                # traffic. Keep them only as a reference for the next sample.
+                fields["counter_continuation"] = True
+                label += " | process identity break, earlier bytes withheld"
+                rx = tx = None
             self.monitor.send("FIRST", app, label, **fields, first_sent=tx, first_received=rx,
-                              subject=owner, discontinuity=reset or replaced)
+                              subject=owner, discontinuity=reset or replaced or changed)
         elif old != (rx, tx):
             ds, dr = delta(tx, old[1]), delta(rx, old[0])
             if proto.startswith("udp"):

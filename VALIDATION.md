@@ -1,5 +1,13 @@
 # Platform validation
 
+## Sampled executable changes
+
+On Intel macOS 14.7.8, `python3 -Bu verify_exec.py --sampled` runs two disposable clients through the live nettop fallback. Each trial keeps the same PID, process start and TCP socket across an executable change. A receiver verifies 3 bytes before the change, 10 after it and 5 later. On 0e6d06b, the same-name case yielded a single first reading of 3 and two increases of 10 and 5 with no identity break.
+
+With the kernel process lifetime and image checks, the Amp-to-Amp and Amp-to-OpenCode trials each had two process tokens, one identity break, first readings of 3 and unknown, and a 5-byte increase for the second image only. All 18 bytes reached the receiver. The 10 bytes between observations cannot safely be assigned by sampling. These were controlled loopback executables. No vendor was launched. Tests also cover a changed image during lookup, zero UUID, disappearing identity evidence, redaction, both byte directions and the new peer summary.
+
+After the lookup change, `python3 -Bu verify_apps.py --quick` matched 110/110 checks across 55 distinct public TCP tuples in two snapshots. Claude had 2, Codex 21, Amp 29 and Antigravity 3. There were no unstable observations, source notices or observed verifier/helper Internet sockets. Exit 2 reflects three missing Antigravity UUIDs and no stable OpenCode process. A matching process snapshot cannot detect every intervening executable change. `python3 -B -W error::ResourceWarning -m unittest -q` ran 396 tests with one skip and no failures.
+
 ## Unchanged cache inventory
 
 On macOS 14.7.8, Intel Core i9-9880H, Aqua Tk with Python 3.13, a 24.032-second passive minimized timing probe on fee537e ran normal diagnostics with per-reader thread timing. After the first 10.015 seconds, combined CPU averaged 1.922% of one core including 0.882% for helpers. Two warm desktop cache scans used 56.83 ms of thread CPU. Sampled RSS peaked at 104.582 MiB. The dashboard retained 60 flows with all eight checks completed and a partial log history notice. No test connections were generated for that measurement.
