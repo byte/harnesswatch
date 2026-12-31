@@ -33,12 +33,20 @@ STATSIG = {
     "Statsig network request failed": "statsig-failure",
 }
 SIFT_KEYS = {"sift-cache": "sift_indicators", "sift-chrome": "chrome_sift_indicators"}
+OPENCODE = {
+    "catalog-fetch-failed": "Model catalog GET models.dev/api.json failed",
+    "share-create": "Session share creation started | success unknown",
+    "share-sync": "Share sync started | may include messages and diffs | delivery unknown",
+    "share-remove": "Session share removal started | removal unconfirmed",
+    "share-sync-error": "Session share sync failed | delivery unknown",
+    "share-sync-http-error": "Share sync returned HTTP error | data receipt unknown",
+}
 SIGNALS = {
     "Claude": ("sift-cache", "sift-chrome", "finch-worker", "finch-record", "summit-next", "summit-last"),
     "Amp": ("telemetry-failure",),
     "Codex": tuple(STATSIG.values()),
     "Antigravity": ("clearcut-response",),
-    "OpenCode": ("catalog-fetch-failed",),
+    "OpenCode": tuple(OPENCODE),
 }
 
 
@@ -661,8 +669,9 @@ def signal_summary(row):
     for description, key_name in STATSIG.items():
         if key_name == signal:
             return description
-    return {"catalog-fetch-failed": "Model catalog GET models.dev/api.json failed",
-            "telemetry-failure": "Telemetry send failed",
+    if signal in OPENCODE:
+        return OPENCODE[signal]
+    return {"telemetry-failure": "Telemetry send failed",
             "finch-worker": "Umber Finch worker started",
             "finch-record": "Umber Finch record, delivery unverified",
             "summit-next": "Glistening Summit next trace",

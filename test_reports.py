@@ -181,6 +181,23 @@ class ReportTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             reports.valid_signal("OpenCode", "telemetry-failure")
 
+    def test_opencode_share_signals_are_allowlisted_in_review_and_pin(self):
+        first = dict(self.row, app="OpenCode")
+        rows = [first, dict(self.row, event="STATUS", evidence_enabled=True)]
+        for signal in reports.OPENCODE:
+            rows.append(dict(first, event="LOG", signal=signal, entries=1))
+            with self.assertRaises(ValueError):
+                reports.valid_signal("Claude", signal)
+        self.file.write_text("".join(json.dumps(row) + "\n" for row in rows))
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            reports.review(self.file, pin=self.pin)
+        for signal, label in reports.OPENCODE.items():
+            self.assertIn(label, out.getvalue())
+            self.assertIn(signal, self.pin.read_text())
+        self.assertNotIn("CANARY", out.getvalue() + self.pin.read_text())
+        with self.assertRaises(ValueError):
+            reports.valid_signal("OpenCode", "share-upload-confirmed")
+
     def test_snapshot_links_change_at_readiness_and_fallback(self):
         first = dict(self.row, event="STATUS", journal="row", collector=reports.COLLECTOR,
                      event_id=1, coverage=hw.engine.capabilities("events"), capabilities="events-1")

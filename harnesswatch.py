@@ -751,8 +751,7 @@ class Evidence:
             ("Claude", roots / "Claude/main.log", "Umber Finch worker started"),
             ("Antigravity", roots / "Antigravity/language_server.log", "Clearcut HTTP"),
             ("Amp", self.home / ".cache/amp/logs/cli.log", "telemetry send failed"),
-            ("OpenCode", self.home / ".local/share/opencode/log/opencode.log",
-             "Model catalog GET models.dev/api.json failed"),
+            ("OpenCode", self.home / ".local/share/opencode/log/opencode.log", None),
         )
         for app, path, label in jobs:
             source = f"{app} log"
@@ -794,12 +793,16 @@ class Evidence:
         else:
             self.recover(f"{app} log records")
         for code, n in matches.items():
+            if app == "OpenCode":
+                signal, description, status = code, reports.OPENCODE[code], None
+            else:
+                signal = {"Amp": "telemetry-failure", "Claude": "finch-worker",
+                          "Antigravity": "clearcut-response"}[app]
+                status = int(code) if code else None
+                description = f"{label} {code}".rstrip()
             self.send("HISTORY" if historical else "LOG", app,
-                      f"{label} {code} | {n} log records",
-                      signal={"Amp": "telemetry-failure", "Claude": "finch-worker",
-                              "Antigravity": "clearcut-response",
-                              "OpenCode": "catalog-fetch-failed"}[app],
-                      response_status=int(code) if code else None, entries=n)
+                      f"{description} | {n} log records",
+                      signal=signal, response_status=status, entries=n)
 
     def statsig(self):
         import statsig

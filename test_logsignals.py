@@ -46,7 +46,47 @@ class LogSignalsTests(unittest.TestCase):
                  line.replace(b"models.dev/", b"models.dev.invalid/"),
                  line.replace(b"api.json", b"api.json?token=CANARY"),
                  b'message="File read" file=telemetry.js', b""]
-        self.assertEqual(self.check("OpenCode", b"\n".join(lines)), ({"": 1}, 0))
+        self.assertEqual(self.check("OpenCode", b"\n".join(lines)), ({"catalog-fetch-failed": 1}, 0))
+
+    def test_opencode_share_lifecycle_private_and_not_replayed(self):
+        header = b'timestamp=2026-01-01T00:00:00.123Z level=INFO run=abcdef12 message='
+        session = b' sessionID=ses_000000123456CANARY12345678'
+        create = header + b'"creating share"' + session
+        sync = header + b'"full sync"' + session
+        error = header.replace(b"INFO", b"ERROR") + b'"share flush failed"' + session
+        response = (header.replace(b"INFO", b"WARN") + b'"failed to sync share"' + session
+                    + b' shareID=CANARY status=503')
+        remove = header + b'"removing share"' + session
+        rejected = [b"quoted " + create, sync.replace(b"ses_", b"msg_"),
+                    create.replace(b"INFO", b"WARN"), sync + b"X",
+                    header + b'"full sync"', header + b'"creating share now"' + session,
+                    response.replace(b"503", b"201"), response + b"0",
+                    response.replace(b"shareID=", b"url="), error.replace(b"ERROR", b"INFO")]
+        self.assertEqual(self.check("OpenCode", b"\n".join(rejected) + b"\n"), ({}, 0))
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            path = root / ".local/share/opencode/log/opencode.log"
+            path.parent.mkdir(parents=True)
+            path.write_bytes(create + b"\n" + sync)
+            seen = []
+            def capture(kind, app, detail, **fields):
+                if app == "OpenCode":
+                    seen.append((kind, detail, fields))
+            reader = hw.Evidence(root, capture)
+            self.addCleanup(reader.close)
+            reader.logs()
+            with path.open("ab") as handle:
+                handle.write(b"\n" + response + b"\n" + error + b' cause="CANARY"\n' +
+                             error.replace(b"flush", b"full sync") + b"\n" + remove + b"\n")
+            reader.logs()
+            reader.logs()
+            self.assertEqual([(k, f["signal"], f["entries"]) for k, _, f in seen], [
+                ("HISTORY", "share-create", 1), ("LOG", "share-sync", 1),
+                ("LOG", "share-sync-http-error", 1), ("LOG", "share-sync-error", 2),
+                ("LOG", "share-remove", 1)])
+            self.assertNotIn("CANARY", str(seen) + str(reader.offsets))
+            self.assertIn("delivery unknown", seen[1][1])
+            self.assertIn("removal unconfirmed", seen[-1][1])
 
     def test_worker_start_is_not_a_text_mention(self):
         header = b"2026-12-31 13:10:30.455 [info] "

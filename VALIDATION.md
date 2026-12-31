@@ -10,6 +10,8 @@ On Intel macOS, `python3 -Bu verify_display.py --attempts 100 --client opencode`
 
 Two passes over an installed OpenCode log yielded a single historical aggregate of seven model catalog GET failures and no duplicate signal. The bounded scan reported a skipped prefix. Tests cover embedded mentions, wrong method, lookalike hostname, query text, cross-app signal rejection and compatibility with diagnostic snapshots predating this detector. The log format is specific to those retained records. Positive native vendor traffic, current-version diagnostic coverage and non-macOS installations remain unqualified.
 
+Static inspection of the installed OpenCode 1.18.30 CLI identified the ShareNext create, sync and remove log messages, the generated session ID format and the structured logger. The full synchronization path can include session metadata, messages, parts, code diffs and model data. This describes a capability. The retained log contained no matching sharing records. The updated reader found the same seven catalog failures on its initial limited scan and no repeats on its second scan. Share detection remains fixture-tested only. `python3 -B -m unittest -q test_logsignals test_reports test_collector` passed 66 tests including partial records, lookalikes, invalid HTTP statuses, first versus later sightings, canary exclusion, review and pinning.
+
 ## M2 development matrix
 
 | Port | Verified here | Native qualification pending |
