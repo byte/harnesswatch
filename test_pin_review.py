@@ -75,6 +75,22 @@ class PinReviewTests(unittest.TestCase):
         with self.assertRaises(FileExistsError):
             self.review(baseline=self.before, choices=[port], pin=self.after)
 
+    def test_rotated_label_adds_a_peer_without_replacing_the_old_one(self):
+        labels = dict(method="local annotation", host="api.example", operator="Example",
+                      expires="2030-01-01T00:00:00Z")
+        self.write(dict(self.first, destination=labels))
+        baseline = self.before.with_name("labeled")
+        self.review(pin=baseline)
+        self.write(dict(self.first, ip="192.0.2.2", destination=dict(labels, operator="Different")))
+        preview = self.review(baseline=baseline)
+        self.assertIn("different address for pinned host label", preview)
+        self.assertIn("operator differs for pinned host label", preview)
+        self.review(baseline=baseline, choices=self.ids(baseline), pin=self.after)
+        _, *rows = reports.read(self.after)
+        self.assertEqual({(r["ip"], r["operator"]) for r in rows},
+                         {("192.0.2.1", "Example"), ("192.0.2.2", "Different")})
+        self.assertFalse(self.ids(self.after))
+
     def test_multiple_observations_do_not_retire_an_existing_variant(self):
         self.write(self.first, self.changed, self.added)
         self.review(baseline=self.before, choices=self.ids(), pin=self.after)

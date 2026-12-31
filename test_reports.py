@@ -675,6 +675,35 @@ class ReportTests(unittest.TestCase):
             self.assertEqual(index.compare(("Codex", "1.1.1.1", 443, "tcp4"), values),
                              ["first app"])
 
+    def test_hostname_comparison_needs_matching_scope_and_real_labels(self):
+        first = dict(self.row, host="api.example", component="cli", operator="One", purpose="sync",
+                     method="local annotation", first=self.row["time"], expires="2026-12-31T00:00:00Z")
+        moved = dict(first, ip="2001:db8::1", protocol="tcp6", host="API.EXAMPLE.",
+                     operator="Two", purpose="updates")
+        address = ["new address", "different address for pinned host label"]
+        differences = ["operator differs for pinned host label", "purpose differs for pinned host label"]
+
+        def compare(row, prior=None):
+            return reports.changes(prior or [first], reports.key(row), row)
+
+        self.assertEqual(compare(moved), address + differences)
+        self.assertEqual(compare(dict(moved, purpose="unknown", operator=None)), address)
+        self.assertEqual(compare(dict(moved, protocol="udp6")), address)
+        self.assertEqual(compare(dict(moved, port=8443)), ["new address", "new port", address[1]])
+        self.assertEqual(compare(dict(first, host="other.example", port=8443)),
+                         ["new port", "new host label on pinned address"])
+        for attrs in (dict(profile="lab"), dict(component="helper"), dict(scope="local-and-public"),
+                      dict(workload="changed"), dict(source="sampled"), dict(host="evilapi.example"),
+                      dict(method="numeric socket only"), dict(host=None), dict(host="192.0.2.1"),
+                      dict(expires=None), dict(expires=first["first"])):
+            with self.subTest(attrs=attrs):
+                self.assertEqual(compare(dict(moved, **attrs)), ["new address"])
+                self.assertEqual(compare(moved, [dict(first, **attrs)]), ["new address"])
+        self.assertEqual(compare(dict(moved, app="Amp")), ["first app"])
+        self.assertEqual(compare(moved, [first, dict(first, ip="192.0.2.2", operator="Two")]),
+                         address + [differences[1]])
+        self.assertFalse(compare(moved, [first, moved]))
+
     def test_context_diffs(self):
         prior = dict(self.row, host="old.example", operator="old", purpose="telemetry",
                      component="bundle", version="4")

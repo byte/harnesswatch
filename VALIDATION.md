@@ -1,5 +1,11 @@
 # Platform validation
 
+## Address changes for a labeled host
+
+On Intel macOS 14.7.8, `python3 -Bu verify_baselines.py --rotation` exercised two actual event watches. A disposable Amp-named client sent one byte to IPv4 loopback, then a second build sent one to IPv6 loopback on the same TCP port. Each receiver checked its byte. The host name, operator and purpose were controlled annotations. Live output in the journal and offline selective review both distinguished the new address, previous host label, different operator and different purpose. The original pin was byte-for-byte unchanged. This exercises annotated comparisons across address families, without establishing a DNS record or an actual operator change.
+
+`python3 -B -m unittest -q test_reports test_pin_review test_versions test_network_ranges test_policy test_services` passed 81 tests. Cases include expired labels at capture, missing and lookalike names, different components and scopes, multiple pinned addresses, port and transport boundaries, version summaries and selective pin retention.
+
 ## Offline network hints
 
 On Intel macOS 14.7.8 with Aqua Tk, `uv run --offline --python 3.13 python -Bu verify_dashboard.py` found seven live peer groups in the [bundled public ranges](README.md#network-hints) in one run. Search and details identified the matched groups. Two controlled processes made 100 real connections to one independent loopback receiver. All 100 flows and 100 bytes were counted and the loopback peer had no range label. By process kept the address, range and process visible at 900 × 585. Pause, restart and unavailable input passed. This tests lookup and display, without establishing the service using any address.

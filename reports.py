@@ -344,6 +344,61 @@ def attributes(row):
     return tuple(row.get(field) for field in ATTRIBUTES)
 
 
+class HostLabels:
+    """Compare explicit labels in like scopes. Never bind an IP to another peer's host."""
+    def __init__(self):
+        self.hosts = {}
+        self.addresses = {}
+        self.labels = {}
+
+    @staticmethod
+    def context(app, row):
+        if not row or row.get("method") != "local annotation" or not row.get("expires"):
+            return None
+        if row.get("first"):
+            first, expires = report_time(row["first"]), report_time(row["expires"])
+            if not first.tzinfo or not expires.tzinfo or expires <= first:
+                return None
+        host = network_ranges.hostname(row.get("host"))
+        scope = (app, *(row.get(k) for k in ("source", "profile", "workload", "scope", "component")))
+        return (scope, host) if host and all(scope) else None
+
+    def add(self, peer, row):
+        app, address, port, proto = peer
+        context = self.context(app, row)
+        if not context:
+            return
+        scope, host = context
+        self.hosts.setdefault((scope, address), set()).add(host)
+        self.addresses.setdefault(context, set()).add(address)
+        for field in ("operator", "purpose"):
+            value = row.get(field)
+            if value and value.casefold() != "unknown":
+                self.labels.setdefault((context, port, proto[:3], field), set()).add(value)
+
+    def compare(self, peer, row):
+        app, address, port, proto = peer
+        context = self.context(app, row)
+        if not context:
+            return []
+        scope, host = context
+        result = []
+        hosts = self.hosts.get((scope, address))
+        if hosts and host not in hosts:
+            result.append("new host label on pinned address")
+        addresses = self.addresses.get(context)
+        if addresses and address not in addresses:
+            result.append("different address for pinned host label")
+            # Across addresses, only compare labels for the same named
+            # endpoint, port and TCP/UDP transport. IPv4/IPv6 may differ.
+            for field in ("operator", "purpose"):
+                previous = self.labels.get((context, port, proto[:3], field))
+                value = row.get(field)
+                if previous and value and value.casefold() != "unknown" and value not in previous:
+                    result.append(field + " differs for pinned host label")
+        return result
+
+
 class PinIndex:
     """Index only the dimensions used for comparison, never report prose."""
     def __init__(self):
@@ -351,6 +406,7 @@ class PinIndex:
         self.ports = {}
         self.endpoints = set()
         self.variants = {}
+        self.labels = HostLabels()
 
     def add(self, row):
         peer = key(row)
@@ -363,17 +419,19 @@ class PinIndex:
         self.ports.setdefault(app, set()).add(port)
         self.endpoints.add(peer[:3])
         self.variants.setdefault(peer, set()).add(values)
+        self.labels.add(peer, row)
         return peer
 
-    def compare(self, peer, values):
+    def compare(self, peer, values, annotation=None):
         app, address, port, _ = peer
         same = self.variants.get(peer)
         if same is None:
             if app not in self.ports:
                 return ["first app"]
+            extra = self.labels.compare(peer, annotation)
             if (app, address) not in self.addresses:
-                return ["new address"] + ([] if port in self.ports[app] else ["new port"])
-            return ["new transport" if peer[:3] in self.endpoints else "new port"]
+                return ["new address"] + ([] if port in self.ports[app] else ["new port"]) + extra
+            return ["new transport" if peer[:3] in self.endpoints else "new port"] + extra
         if values in same:
             return []
         # Compare only variants at this peer. Do not assemble an apparently
@@ -382,14 +440,18 @@ class PinIndex:
         for i, (field, value) in enumerate(zip(ATTRIBUTES, values)):
             if all(previous[i] != value for previous in same):
                 result.append(field + (" unavailable" if value is None else " changed"))
-        return result or ["new combination of known attributes"]
+        result = result or ["new combination of known attributes"]
+        for change in self.labels.compare(peer, annotation):
+            if change != "new host label on pinned address" or "host changed" not in result:
+                result.append(change)
+        return result
 
 
 def changes(pinned, peer, current_row):
     index = PinIndex()
     for row in pinned:
         index.add(row)
-    return index.compare(peer, attributes(current_row))
+    return index.compare(peer, attributes(current_row), current_row)
 
 
 # Only allowlisted statuses enter a pin. Never trust report reason strings.
@@ -720,7 +782,10 @@ class Comparison:
                     token = (*variant, "snoozed")
         if token in self.notified:
             return []
-        result = self.pinned.compare(*variant)
+        comparable = (snapshot and snapshot.get("platform") and self.reference_collector
+                      and snapshot["platform"] == self.reference_collector.get("platform")
+                      and source == snapshot["source"] == self.reference_collector["source"])
+        result = self.pinned.compare(*variant, annotation=row if comparable else None)
         self.builds.check(source, app, fields, self.reference_collector, result)
         if result:
             self.notified.add(token)

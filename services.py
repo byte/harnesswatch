@@ -1,10 +1,10 @@
 """Offline purpose hints. No resolver, policy decisions or learned address bindings."""
 from dataclasses import dataclass
 from datetime import date, datetime, timezone
-import ipaddress
 import json
 import re
 
+from network_ranges import hostname
 import reports
 
 
@@ -24,21 +24,6 @@ SIGNALS = {
     "catalog-fetch-failed": ("updates", "models.dev"),
     **{name: ("sync", None) for name in reports.OPENCODE if name.startswith("share-")},
 }
-
-
-def hostname(value):
-    if not isinstance(value, str) or not value.isascii():
-        return None
-    host = value.lower().removesuffix(".")
-    if len(host) > 253 or "." not in host or host.split(".")[-1].isdigit():
-        return None
-    if any(not re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", part) for part in host.split(".")):
-        return None
-    try:
-        ipaddress.ip_address(host)
-    except ValueError:
-        return host
-    return None
 
 
 @dataclass(frozen=True)

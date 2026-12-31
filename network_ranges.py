@@ -3,6 +3,7 @@ from bisect import bisect_right
 from dataclasses import dataclass
 from datetime import date, datetime, timezone
 from ipaddress import ip_address, ip_network
+import re
 
 
 # UTC retrieval date. The review interval is local, not a promise by a provider.
@@ -54,6 +55,21 @@ PUBLISHED = {
         2620:120:e000::/40 2800:3f0::/32 2a00:1450::/32 2a03:ace0::/32 2c0f:fb50::/32
     """.split(),
 }
+
+
+def hostname(value):
+    if not isinstance(value, str) or not value.isascii():
+        return None
+    host = value.lower().removesuffix(".")
+    if len(host) > 253 or "." not in host or host.split(".")[-1].isdigit():
+        return None
+    if any(not re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", part) for part in host.split(".")):
+        return None
+    try:
+        ip_address(host)
+    except ValueError:
+        return host
+    return None
 
 
 @dataclass(frozen=True)

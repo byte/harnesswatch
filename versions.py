@@ -5,9 +5,10 @@ import re
 
 METHODS = ("kernel-path", "Linux version path")
 CATEGORIES = {
-    "destination": ("new address", "new port", "new transport"),
-    "service": ("host", "service", "purpose"),
-    "ownership": ("operator", "recipient"),
+    "destination": ("new address", "new port", "new transport", "different address for pinned host label"),
+    "service": ("host", "service", "purpose", "new host label on pinned address",
+                "purpose differs for pinned host label"),
+    "ownership": ("operator", "recipient", "operator differs for pinned host label"),
     "executable": ("image", "component"),
 }
 NO_MATCH = "No comparable version pin"

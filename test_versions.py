@@ -64,6 +64,11 @@ class VersionsTests(unittest.TestCase):
         self.assertIn("Version transition 1 → 2", dashboard.peer_text(snapshot["peers"][0]))
         self.assertEqual(snapshot["alerts"][0].reason, "Version transition 1 → 2")
 
+    def test_label_changes_group_with_the_matching_upgrade(self):
+        entry = self.check("different address for pinned host label", "purpose differs for pinned host label",
+                           "operator differs for pinned host label")
+        self.assertEqual(entry["categories"], ["destination", "service", "ownership"])
+
     def test_no_imported_transition_prose(self):
         good = self.check("host changed")
         for change in (dict(state="CANARY"), dict(current="CANARY"), dict(categories=["CANARY"]),

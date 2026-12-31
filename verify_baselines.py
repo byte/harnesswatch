@@ -18,9 +18,18 @@ from verify_display import CLIENT
 CLI = [sys.executable, "-B", harnesswatch.__file__]
 
 
-def build(executable, byte):
+def build(executable, byte, ipv6=False):
     executable.parent.mkdir(parents=True, exist_ok=True)
     source = CLIENT.replace('"H"', f'"{byte}"')
+    if ipv6:
+        start = source.index("int fd = socket(")
+        end = source.index("if (connect(", start)
+        source = source[:start] + """
+        int fd = socket(AF_INET6, SOCK_STREAM, 0);
+        if (fd < 0) return 2;
+        struct sockaddr_in6 addr = {.sin6_len=sizeof(addr), .sin6_family=AF_INET6,
+            .sin6_addr=IN6ADDR_LOOPBACK_INIT, .sin6_port=htons(port)};
+        """ + source[end:]
     subprocess.run(["/usr/bin/clang", "-x", "c", "-", "-o", executable],
                    input=source.encode(), capture_output=True, check=True, timeout=30)
 
@@ -33,7 +42,7 @@ def listener(stack):
     return sock
 
 
-def run(folder, selective=False, desktop=False):
+def run(folder, selective=False, desktop=False, rotation=False):
     contents = folder / "Probe.app/Contents"
     executable = contents / "MacOS/amp"
     build(executable, "H")
@@ -47,7 +56,8 @@ def run(folder, selective=False, desktop=False):
             # The annotation is test input only. No name lookups or connections
             # outside the local listener are made by the test.
             port = receiver.getsockname()[1]
-            address = dict(app="Amp", ip="127.0.0.1", protocol="tcp4", port=port)
+            address = dict(app="Amp", ip=receiver.getsockname()[0], port=port,
+                           protocol="tcp6" if receiver.family == socket.AF_INET6 else "tcp4")
             annotation = dict(host="one.example", operator="Example", purpose="test",
                               expires=expires.isoformat(), **address)
             annotation.update(labels)
@@ -103,6 +113,24 @@ def run(folder, selective=False, desktop=False):
         subprocess.run(CLI + ["--review", original, "--pin", baseline],
                        check=True, capture_output=True, timeout=10)
         prior = baseline.read_bytes()
+        if rotation:
+            receiver = stack.enter_context(socket.socket(socket.AF_INET6, socket.SOCK_STREAM))
+            receiver.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
+            receiver.bind(("::1", first.getsockname()[1]))
+            receiver.listen(1)
+            receiver.settimeout(5)
+            contents = folder / "Probe6.app/Contents"
+            executable = contents / "MacOS/amp"
+            build(executable, "H", ipv6=True)
+            expected = ["new address", "different address for pinned host label",
+                        "operator differs for pinned host label", "purpose differs for pinned host label"]
+            rotated = sample("rotation", expected, receiver=receiver, version="2",
+                             host="ONE.example.", operator="Second", purpose="sync")
+            preview = subprocess.run(CLI + ["--review", rotated, "--baseline", baseline],
+                                     check=True, capture_output=True, text=True, timeout=10)
+            assert ", ".join(expected) in preview.stdout and baseline.read_bytes() == prior
+            print("Offline pin review agrees, original reference unchanged")
+            return
         if not selective:
             sample("repeat", [])
         changed = sample("version", ["version changed"], version="2")
@@ -147,6 +175,9 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--selective", action="store_true", help="only run the two watches needed for selective pinning")
     parser.add_argument("--desktop", action="store_true", help="also verify desktop selection on the same reports")
+    parser.add_argument("--rotation", action="store_true", help="compare IPv4 and IPv6 with one host label")
     args = parser.parse_args()
+    if args.rotation and (args.desktop or args.selective):
+        parser.error("use --rotation separately")
     with tempfile.TemporaryDirectory() as temporary:
-        run(Path(temporary), args.selective, args.desktop)
+        run(Path(temporary), args.selective, args.desktop, args.rotation)

@@ -207,7 +207,7 @@ def prepare(baseline, header, rows):
     current = Counter(map(family, rows))
     for item in rows:
         peer = reports.key(item)
-        diff = index.compare(peer, reports.attributes(item))
+        diff = index.compare(peer, reports.attributes(item), item)
         if not diff:
             continue
         candidates = variants[family(item)]
