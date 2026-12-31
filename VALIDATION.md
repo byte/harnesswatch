@@ -240,6 +240,14 @@ Run `python3 -B verify_udp.py` to alternate a single connected UDP sender betwee
 
 A separate stress run matched 60,000/60,000 one-byte connected IPv4 UDP sockets and all removals in 60.004 seconds (999.93/s). First counters totaled 46,512 bytes and subsequent growth was 13,488 bytes. There were no reported drops or remaining socket counters. The active set drained in 0.995 seconds. The longest heartbeat interval was 1.049 seconds. Peak RSS was 19.34 MiB for the verifier and 3 MiB for the helper.
 
+### Outbound isolation during operation
+
+Run `python3 -B verify_privacy.py` on a Mac with active harness sockets. It launches disposable subprocesses. A temporary outbound IP restriction denied six loopback controls (TCP connect, UDP connect and UDP sendto on IPv4 and IPv6). Under the same restriction the CLI and native helper observed 54 FIRST records, completed private pinning and counts export, and correctly rejected an overwrite and malformed replay. The test also rejected socket audit events in the CLI Python process. A numeric-only getaddrinfo control confirmed the hook was active. No control contacted an external service.
+
+Denying every networking facility prevented access to the macOS event source itself. Nesting the SQLite sandbox inside the outbound IP test profile also made the Codex reader report a gap. For this reason the verifier runs the local scan separately with the Python audit hook and the ordinary write-denied and network-denied database worker. This scan produced eight historical signals with no coverage notices.
+
+The IP restriction demonstrates operation without successful outbound IP connections in that subprocess tree. The Python hook checks attempts in the CLI interpreter only. These checks cannot rule out every native resolver call, delegated service request or blocked attempt by a native binary. They do not cover installation or removal.
+
 ### Evidence file boundaries
 
 Tests exercised a FIFO in place of a log, linked files and parent directories, inode replacement, a database view substituted for a table, database contention, rotation, recovery and unchanged WAL sidecars. Moving the header read into the sandboxed worker kept the test writer's exclusive lock intact. An initial strict cache directory check lost Claude evidence on this installation because Cache linked to its sibling Cache.noindex. The reader reported the gap. Opening the fixed sibling directly restored coverage. Tests reject further redirects.
