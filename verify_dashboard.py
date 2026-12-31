@@ -113,6 +113,12 @@ def exercise(client, failure=False, tools=None, share_log=False):
                         assert ui.table.bbox(item) and ui.text.winfo_ismapped()
                         assert "Latest owner" in ui.text.get("1.0", "end")
                         assert peer.flows == total == 100
+                        summary = ui.text.get("1.0", "end")
+                        assert peer.attempts == peer.connected == 100
+                        assert "attempts 100" in summary and "established 100" in summary
+                        assert f"Last 24 of {peer.events:,}" in summary
+                        print("TCP attempts", peer.attempts, "established", peer.connected,
+                              "closed states", peer.closed, "recent rows", len(peer.recent))
                         assert ui.table.set(item, "Range hint") == "—"
                         assert ui.table.bbox(item, "Range hint")
                         # Check range presentation on other live sockets if present.

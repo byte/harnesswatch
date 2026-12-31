@@ -37,9 +37,26 @@ def peer_text(p):
              "Changes   " + (", ".join(p.changes) or "None flagged"),
              f"Latest owner   {owner_label(owner)}   ·   {owner.get('confidence') or 'unknown'}"
              f"   ·   {owner.get('method') or 'unknown'}   ·   Version {owner.get('version') or 'unknown'}"]
+    totals = []
     if p.flows:
-        lines.insert(2, f"{p.flows:,} observed flows   ·   TCP growth   ↑ {size(p.sent)}   ↓ {size(p.received)}"
-                     if proto.startswith("tcp") else f"{p.flows:,} observed socket peers")
+        totals.append(f"{p.flows:,} observed flows   ·   TCP growth   ↑ {size(p.sent)}   ↓ {size(p.received)}"
+                      if proto.startswith("tcp") else f"{p.flows:,} observed socket peers")
+    if proto.startswith("tcp"):
+        states = [f"{label} {n:,}" for label, n in (
+            ("attempts", p.attempts), ("established", p.connected), ("closed", p.closed)) if n]
+        if states:
+            totals.append("TCP observations   " + "   ·   ".join(states))
+        if not p.flows and (p.sent is not None or p.received is not None):
+            totals.append(f"TCP socket I/O   Written {size(p.sent)}   Read {size(p.received)}   ·   Delivery unknown")
+    elif p.attempts:
+        measured = p.attempts - p.missing_sizes
+        totals.append(f"UDP send attempts {p.attempts:,}   ·   Sizes known for {measured:,}/{p.attempts:,}"
+                      f"   ·   {size(p.attempted)} attempted   ·   Receipt unknown")
+    if p.permitted or p.blocked:
+        decisions = [f"{label} {n:,}" for label, n in (
+            ("permitted", p.permitted), ("blocked", p.blocked)) if n]
+        totals.append("Windows decisions   " + "   ·   ".join(decisions) + "   ·   Delivery unknown")
+    lines[2:2] = totals
     for label in reversed(p.builds):
         lines.insert(3, label)
     if p.process_label or owner.get("role") == "tool":
@@ -67,13 +84,11 @@ def peer_text(p):
                      "   ·   Current network namespace   ·   Container identity unknown")
     if owner.get("role") == "shared":
         lines.append("Shared host   The initiating client is unknown.")
-    if p.key[3].startswith("udp"):
+    if p.flows and proto.startswith("udp"):
         lines.append("UDP   A socket peer can be cached. Socket totals are not assigned to this address.")
-    else:
+    elif p.flows:
         lines.append(f"First readings   Sent {size(p.initial_sent)}   Received {size(p.initial_received)}"
                      "   ·   May include earlier activity")
-    if p.attempted is not None:
-        lines.append("UDP attempted   " + size(p.attempted) + "   ·   Receipt unknown")
     if p.incomplete:
         lines.append("Some byte readings were interrupted.")
     lines.append(f"Destination evidence   {dest.get('method') or 'Unknown'}   ·   {dest.get('confidence') or 'unknown'}")
@@ -86,7 +101,8 @@ def peer_text(p):
     lines.extend(p.notes)
     if dest.get("expires"):
         lines.append("Annotation expires   " + dest["expires"])
-    lines.append("Recent activity   ·   Newest first")
+    limit = f"   ·   Last {len(p.recent)} of {p.events:,}" if p.events > len(p.recent) else ""
+    lines.append("Recent activity   ·   Newest first" + limit)
     lines.extend(f"{at}     {event}" for at, event in p.recent)
     return lines
 

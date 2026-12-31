@@ -1,5 +1,11 @@
 # Platform validation
 
+## Connection inspector totals
+
+On Intel macOS 14.7.8, `uv run --offline --python 3.13 python -Bu verify_dashboard.py` exercised a live Aqua event dashboard with two controlled loopback clients and a receiver. The inspector showed 100 attempts and 100 establishments while retaining the latest 24 events. The observer received no explicit TCP closed states, so no closure count was inferred. 100 bytes matched across first readings and growth. Pause, restart, keyboard inspection and unavailable input passed.
+
+A separate stopped dashboard at 900 × 585 displayed controlled fixtures for 27 Windows permits and one block, two Linux UDP attempts with just one known length (zero bytes), and a Linux TCP write of 417 bytes with reads unknown. No initial socket readings appeared for these sources. This checks presentation only. `python3 -B -m unittest -q test_dashboard test_activity test_inbox test_linuxevents test_windowsaudit` passed 66 tests.
+
 ## Linux execution and cgroup attribution
 
 On a disconnected Ubuntu 24.04 x86-64 guest, kernel 6.8.0-31, the current R5ST helper read the [Linux exec generation](https://github.com/torvalds/linux/blob/v6.8/fs/exec.c#L1302) of the group leader and [current cgroup ID](https://docs.ebpf.io/linux/helper-function/bpf_get_current_cgroup_id/) at the observed hook. The guest had loopback only. Only its temporary helper held BPF and performance capabilities, and the observer ran as UID 1000. This does not qualify another kernel, a signed package, native Linux desktop UI, container attribution or a vendor installation.

@@ -150,6 +150,55 @@ class DesktopTests(unittest.TestCase):
         self.assertIn("Linux task cgroup   G4", text)
         self.assertIn("Container identity unknown", text)
 
+    def test_totals_outlast_timeline_without_equating_attempts_and_delivery(self):
+        target = dict(ip="127.0.0.1", port=443, protocol="tcp4")
+        for i in range(30):
+            self.send("TARGET", **target, flow=i + 1)
+            if i < 20:
+                self.send("CONNECTED", flow=i + 1, tcp_state="established")
+            self.send("CLOSED", flow=i + 1, tcp_state="closed")
+        self.send("TCP_IO", **target, operation="write", tcp_bytes=40)
+        summary = " ".join(dashboard.peer_text(self.peer()))
+        for text in ("attempts 30", "established 20", "closed 30", "Written 40 B", "Read —",
+                     "Delivery unknown", "Last 24 of 81"):
+            self.assertIn(text, summary)
+        self.assertNotIn("First readings", summary)
+        self.assertNotIn("observed flows", summary)
+
+    def test_udp_attempts_and_partial_lengths(self):
+        target = dict(ip="127.0.0.1", port=443, protocol="udp4")
+        self.send("TARGET", **target, udp_attempted_bytes=0)
+        self.send("TARGET", **target)
+        summary = " ".join(dashboard.peer_text(self.peer()))
+        self.assertIn("UDP send attempts 2", summary)
+        self.assertIn("Sizes known for 1/2", summary)
+        self.assertIn("0 B attempted", summary)
+        self.assertNotIn("socket peer", summary)
+        self.assertIsNone(self.peer().sent)
+
+    def test_decisions_do_not_invent_block_coverage_or_bytes(self):
+        target = dict(ip="127.0.0.1", port=443, protocol="tcp4")
+        for _ in range(27):
+            self.send("DECISION", **target, outcome="permitted")
+        before = self.peer()
+        self.send("DECISION", **target, outcome="blocked")
+        self.assertNotIn("blocked", " ".join(dashboard.peer_text(before)))
+        summary = " ".join(dashboard.peer_text(self.peer()))
+        for text in ("Windows decisions", "permitted 27", "blocked 1", "Delivery unknown"):
+            self.assertIn(text, summary)
+        self.assertNotIn("First readings", summary)
+        self.assertEqual([(p.permitted, p.blocked) for p in self.groups()], [(27, 0), (0, 1)])
+
+    def test_socket_removal_is_not_a_confirmed_close(self):
+        self.first()
+        self.send("ATTEMPT", flow=1)
+        self.send("END", flow=1, estimated=True)
+        summary = " ".join(dashboard.peer_text(self.peer()))
+        self.assertIn("attempts 1", summary)
+        self.assertIn("First readings", summary)
+        self.assertNotIn("closed", summary)
+        self.assertNotIn("established", summary)
+
     def test_portable_targets_keep_distinct_meanings(self):
         target = dict(ip="::1", port=443, protocol="tcp6")
         self.send("TARGET", **target, flow=7)

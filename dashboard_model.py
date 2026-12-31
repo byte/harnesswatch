@@ -61,6 +61,12 @@ class Peer:
     initial_sent: int = None
     initial_received: int = None
     attempted: int = None
+    attempts: int = 0
+    connected: int = 0
+    closed: int = 0
+    missing_sizes: int = 0
+    permitted: int = 0
+    blocked: int = 0
     incomplete: bool = False
     recent: tuple = ()
     process_label: str = ""
@@ -85,6 +91,12 @@ class Peer:
     def update(self, row, changed):
         kind = row["event"]
         self.events += 1
+        if kind in ("TARGET", "ATTEMPT"):
+            self.attempts += 1
+        elif kind == "CONNECTED":
+            self.connected += 1
+        elif kind == "CLOSED":
+            self.closed += 1
         if self.process_label:
             self.observed_at = monotonic()
             outcome = {"CONNECTED": "Connected", "ATTEMPT": "Attempt", "TARGET": "Attempt",
@@ -117,9 +129,13 @@ class Peer:
             self.add("sent" if row["operation"] == "write" else "received", row["tcp_bytes"])
         elif kind == "TARGET":
             self.activity = "Attempt"
-            self.add("attempted", row.get("udp_attempted_bytes"))
+            if self.key[3].startswith("udp"):
+                self.add("attempted", row.get("udp_attempted_bytes"))
+                self.missing_sizes += int(row.get("udp_attempted_bytes") is None)
         elif kind == "DECISION":
             self.activity = "OS " + row["outcome"]
+            self.permitted += int(row["outcome"] == "permitted")
+            self.blocked += int(row["outcome"] == "blocked")
         else:
             self.activity = {"END": "Last seen" if row.get("estimated") else "Ended",
                              "ATTEMPT": "Attempt", "CONNECTED": "Connected", "CLOSED": "Closed"}[kind]
