@@ -275,7 +275,8 @@ def exercise(client, failure=False, tools=None, share_log=False, report_failure=
                             stages.append("sharing")
                             break
                         ui.tabs["Evidence"].invoke()
-                        assert not ui.details
+                        assert not ui.details and "checks are off" in ui.empty.cget("text")
+                        assert not ui.reveal_button.winfo_manager()
                         ui.tabs["Coverage"].invoke()
                         assert ui.details
                         ui.tabs["Connections"].invoke()
@@ -296,6 +297,30 @@ def exercise(client, failure=False, tools=None, share_log=False, report_failure=
                     assert ui.view == "Evidence" and len(ui.details) == 2
                     text = ui.text.get("1.0", "end")
                     assert "New record" in text and "delivery unknown" in text and "CANARY" not in text
+                    ui.choose("Claude")
+                    ui.changes.set(True)
+                    ui.search.set("no-match")
+                    root.update()
+                    assert not ui.details and "Only the OpenCode log" in ui.empty.cget("text")
+                    assert ui.reveal_button.winfo_ismapped()
+                    assert ui.reveal_button.winfo_width() >= ui.reveal_button.winfo_reqwidth()
+                    assert ui.reveal_button.cget("text") == "Reveal 2 hidden flags"
+                    with patch("tkinter.messagebox.showinfo") as dialog:
+                        ui.read_selection()
+                        assert "2 hidden flags" in dialog.call_args.kwargs["detail"]
+                    ui.reveal_button.invoke()
+                    root.update()
+                    assert ui.app == dashboard.ALL and not ui.search.get() and not ui.changes.get()
+                    assert not ui.reveal_button.winfo_ismapped() and root.focus_get() == ui.table
+                    assert len(ui.details) == 2 and ui.table.selection()[0] == ui.table.get_children()[0]
+                    text = ui.text.get("1.0", "end")
+                    assert "New record" in text and "CANARY" not in text
+                    ui.search.set("History")
+                    root.update()
+                    assert len(ui.details) == 1 and ui.reveal_button.cget("text") == "Reveal 1 hidden flag"
+                    ui.reveal_button.invoke()
+                    assert "New record" in ui.text.get("1.0", "end")
+                    ui.choose("OpenCode")
                     ui.by_process.set(False)
                     ui.switch("Connections")
                     root.update_idletasks()

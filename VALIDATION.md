@@ -1,5 +1,13 @@
 # Platform validation
 
+## Evidence flags under filters
+
+On Intel macOS 14.7.8 a passive Aqua event watch at 900 × 585 selected Claude in Evidence after the desktop cache check. All 22 retained Sift entries had generic titles. The rendered table and inspector agreed on the redacted category. No possible chat-title or share flags appeared. This does not exclude activity outside the retained sources. No browser scan or vendor launch was used.
+
+`uv run --offline --python 3.13 python -Bu verify_dashboard.py --share-log` matched 100 real loopback TCP connections and 100 receiver-confirmed bytes across two disposable clients. Share evidence was a controlled rotated log, independent of the traffic. At minimum window size the watch showed both hidden groups under combined harness, change and search filters. Reveal cleared the filters, focused the new group and left the history group separate. A history-only search hid one group and the action recovered that exact group. The native reading dialog arguments were checked with a test double. Full screen-reader qualification remains open.
+
+`python3 -B -m unittest -q test_dashboard test_inbox test_reports` passed 80 tests, including possible title fixtures, empty and partial reads, canary exclusion and Inbox navigation.
+
 ## Event collection at stop
 
 In a disconnected Ubuntu 24.04 x86-64 RAM guest with kernel 6.8.0-31, an ordinary user ran the R5ST helper with tracing capabilities inside the guest. A disposable Python client named opencode sent 100 one-byte UDP datagrams on loopback after readiness, immediately before the reader requested shutdown. The receiver counted 100 bytes, the reader saw 100 matching targets and 100 attempted bytes and the last record was a loss snapshot. This checks the reader and helper protocol, not a vendor application.

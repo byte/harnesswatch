@@ -7,6 +7,7 @@ import threading
 import time
 import weakref
 from time import monotonic
+from typing import Optional
 
 from activity import History
 from inbox import Inbox
@@ -180,11 +181,16 @@ class Signal:
     origin: str
     summary: str
     times: reports.EvidenceTimes
-    sensitive: bool
+    signal: str
+    title_state: Optional[str]
     sharing: bool
     notes: tuple
     count: int
     changed: bool
+
+    @property
+    def sensitive(self):
+        return self.title_state == "sensitive"
 
 
 class Session:
@@ -352,18 +358,20 @@ class Session:
             times = deepcopy(old.times) if old else reports.EvidenceTimes()
             count = row.get("entries", 1)
             times.record(row, count)
-            sensitive = (row["signal"] in reports.SIFT_KEYS and
-                         row.get("field_summary", {}).get("title_state") == "sensitive")
+            # signal_summary already validated this enum. Never retain the title value.
+            title_state = (row.get("field_summary", {}).get("title_state")
+                           if row["signal"] in reports.SIFT_KEYS else None)
             # Removal and model selection do not indicate an outbound share attempt.
             sharing = row["signal"] in SHARE_ALERTS
-            self.signals[key] = Signal(app, origin, summary, times, sensitive, sharing, notes,
-                                       count + (old.count if old else 0),
-                                       bool(row.get("changes") or old and old.changed))
+            signal = Signal(app, origin, summary, times, row["signal"], title_state, sharing, notes,
+                            count + (old.count if old else 0),
+                            bool(row.get("changes") or old and old.changed))
+            self.signals[key] = signal
             if kind != "HISTORY":
-                reason = ("Possible chat title" if sensitive else
+                reason = ("Possible chat title" if signal.sensitive else
                           SHARE_ALERTS.get(row["signal"], summary.split(" | ")[0]))
                 self.inbox.add(row, reason, summary, (summary, *notes, "Local evidence only. Delivery unknown."),
-                               important=sensitive or sharing, count=count, target=("Evidence", key))
+                               important=signal.sensitive or sharing, count=count, target=("Evidence", key))
             if len(self.signals) > MAX_SIGNALS:
                 self.signals.popitem(last=False)
                 self.omitted += 1

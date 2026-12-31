@@ -148,6 +148,7 @@ class InboxTests(TestCase):
             panel.details = {str(i): ((s.app, s.origin, s.summary), None)
                              for i, s in enumerate(snap["signals"])}
         panel.switch.side_effect = switch
+        panel.select_evidence = dashboard.Dashboard.select_evidence.__get__(panel)
         dashboard.Dashboard.drill_down(panel, SimpleNamespace(num=None))
         panel.table.selection_set.assert_called_once_with("1")
         self.assertEqual(panel.app, "OpenCode")

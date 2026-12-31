@@ -122,14 +122,50 @@ def evidence_badge(signals):
     return f"Evidence  {len(signals)}" + ("  ·  " + suffix if suffix else "")
 
 
+def priority_evidence(signals):
+    """Newest flagged groups first, with newly discovered records before history."""
+    def rank(signal):
+        if signal.sensitive or signal.sharing:
+            return 0 if signal.origin == "New record" else 1
+        return 2
+
+    return sorted(reversed(signals), key=rank)
+
+
+def hidden_flags(signals, visible):
+    return [(s.app, s.origin, s.summary) for s in priority_evidence(signals)
+            if (s.sensitive or s.sharing) and (s.app, s.origin, s.summary) not in visible]
+
+
+def empty_evidence(app, data, args):
+    if args.network_only:
+        return "Local checks are off for this watch"
+    if args.opencode_log and app not in (ALL, "OpenCode"):
+        return "Only the OpenCode log is being checked"
+    if any(s.app == app or app == ALL for s in data["signals"]):
+        return "No local records match these filters"
+    checks = source_states(app, data)
+    if not checks:
+        return "No local check reported yet · See Coverage"
+    if any(state != "checked" for state in checks) or any(
+            app in (ALL, name) for name in data["partial_logs"]):
+        return "Local checks incomplete · See Coverage"
+    return "No recognized records in checked sources"
+
+
+def source_states(app, data):
+    return [c["state"] for name, c in data["checks"].items()
+            if app == ALL or name.startswith(app + " ") or
+            (app == "Claude" and name == "Chrome Default Claude Sift")]
+
+
 def harness_note(app, data, args):
     """Summarize the last diagnostic report independently of network filters."""
     if app == ALL:
         return "TCP growth or socket I/O only. First readings appear below.  — means unknown."
     if args.network_only or (args.opencode_log and app != "OpenCode"):
         return "Network only for this harness  ·  TCP growth or socket I/O  ·  — means unknown"
-    checks = [c["state"] for name, c in data["checks"].items()
-              if name.startswith(app + " ") or (app == "Claude" and name == "Chrome Default Claude Sift")]
+    checks = source_states(app, data)
     if not checks:
         status = "No local check reported"
     elif len(checks) == 1:
@@ -143,9 +179,20 @@ def harness_note(app, data, args):
     return f"{status}  ·  {label} {new:,} new, {past:,} historical  ·  TCP growth or I/O only"
 
 
+def evidence_label(s):
+    if s.signal not in ("sift-cache", "sift-chrome"):
+        return s.summary.split(" | ")[0]
+    source = "Chrome Default" if s.signal == "sift-chrome" else "Desktop"
+    title = {"sensitive": "possible chat title", "generic": "generic title",
+             "empty": "empty title", "absent": "no title field", None: "title unknown"}
+    return f"{source} Sift · {title[s.title_state]}"
+
+
 def evidence_text(s):
     lines = [f"{s.app}   /   {s.origin}   ·   {s.count:,} records", s.summary,
              "Last detected   " + s.times.discovery["last"].isoformat(timespec="seconds")]
+    if s.signal in ("sift-cache", "sift-chrome"):
+        lines.insert(1, evidence_label(s) + "   ·   Title values hidden")
     if s.times.basis:
         span = s.times.retained
         dates = " through ".join(span[k].isoformat(timespec="seconds") for k in ("first", "last")) if span else "Unknown"
@@ -345,6 +392,7 @@ class Dashboard:
         self.upgrade_box.grid(row=1, column=6)
         self.mute_button = ttk.Button(tools, text="Mute info", command=self.mute)
         self.read_button = ttk.Button(tools, text="Mark all read", command=self.mark_read)
+        self.reveal_button = ttk.Button(tools, command=self.reveal_flags)
         self.note = self.label(main, "", MUTED, anchor="w", justify="left", size=12)
         self.note.pack(fill="x", pady=(0, 10))
         panes = ttk.Panedwindow(main, orient="vertical")
@@ -399,6 +447,8 @@ class Dashboard:
         selected = self.table.selection()
         item = selected[0] if selected else None
         lines = self.details[item][1]() if item in self.details else []
+        if self.reveal_button.winfo_manager():
+            lines = [self.reveal_button.cget("text") + " to clear filters.", *(lines or [self.empty.cget("text")])]
         title, body = reading_summary(self.view, self.badge.cget("text"), self.footer.cget("text"),
                                       lines, self.empty.cget("text"))
         messagebox.showinfo(title="HarnessWatch", message=title, detail=body, parent=self.root)
@@ -471,13 +521,7 @@ class Dashboard:
                 self.app = alert.app
                 self.changes.set(False)
                 self.switch(view)
-                match = next((row for row, (ref, _) in self.details.items() if ref == key), None)
-                if match:
-                    self.table.selection_set(match)
-                    self.table.focus(match)
-                    self.table.see(match)
-                    self.inspect()
-                else:
+                if not self.select_evidence(key):
                     self.switch("Inbox")
                     self.note.configure(text="This evidence group is no longer retained. See the original alert.")
                 return
@@ -570,6 +614,7 @@ class Dashboard:
     def clear_table(self):
         self.reading = None
         self.details.clear()
+        self.reveal_button.pack_forget()
         self.table.delete(*self.table.get_children())
         self.inspect()
 
@@ -582,6 +627,28 @@ class Dashboard:
             self.session.mute(self.app)
             self.snapshot = self.session.snapshot(self.grouped())
             self.refresh()
+
+    def reveal_flags(self):
+        if self.view != "Evidence" or not self.snapshot:
+            return
+        hidden = hidden_flags(self.snapshot["signals"], {key for key, _ in self.details.values()})
+        if not hidden:
+            return
+        self.app = ALL
+        self.changes.set(False)
+        self.search.set("")
+        self.select_evidence(hidden[0])
+
+    def select_evidence(self, key):
+        match = next((item for item, (ref, _) in self.details.items() if ref == key), None)
+        if not match:
+            return False
+        self.table.selection_set(match)
+        self.table.focus(match)
+        self.table.see(match)
+        self.table.focus_set()
+        self.inspect()
+        return True
 
     def mark_read(self):
         if self.snapshot and self.snapshot["alerts"]:
@@ -624,13 +691,14 @@ class Dashboard:
         self.fit_table()
         self.preview_button.pack_forget()
         self.group_button.pack_forget()
-        for control in (self.protocol_box, self.changes_box, self.read_button, self.mute_button):
+        for control in (self.protocol_box, self.changes_box, self.read_button, self.mute_button, self.reveal_button):
             control.pack_forget()
         if tab == "Inbox":
             self.read_button.pack(side="right")
             self.mute_button.pack(side="right", padx=8)
         else:
-            self.protocol_box.pack(side="right")
+            if tab != "Evidence":
+                self.protocol_box.pack(side="right")
             self.changes_box.pack(side="right", padx=12)
             if tab == "Connections":
                 self.preview_button.pack(side="right")
@@ -685,12 +753,10 @@ class Dashboard:
                          (p.network.provider if p.network.current(today) else "Outdated") if p.network else "—")
                 yield key, cells, "change" if change else "", lambda p=p: peer_text(p)
         elif self.view == "Evidence":
-            for s in reversed(data["signals"]):
+            for s in priority_evidence(data["signals"]):
                 if self.app not in (ALL, s.app) or (only and not s.changed):
                     continue
-                title = s.summary.split(" | ")[0]
-                if s.sensitive:
-                    title = "Sift · possible chat title (redacted)"
+                title = evidence_label(s)
                 yield (s.app, s.origin, s.summary), (s.app, s.origin, title, s.count, s.times.discovery["last"].astimezone().strftime("%H:%M:%S")), (
                     "issue" if s.sensitive or s.sharing else "change" if s.changed else ""), lambda s=s: evidence_text(s)
         elif self.view == "Inbox":
@@ -745,6 +811,13 @@ class Dashboard:
                     and query not in " ".join(detail()).casefold()):
                 continue
             rows[key] = cells, tag, detail
+        hidden = hidden_flags(data["signals"], rows) if self.view == "Evidence" else []
+        if hidden:
+            self.reveal_button.configure(text=f"Reveal {len(hidden)} hidden flag" + ("s" if len(hidden) > 1 else ""))
+            if not self.reveal_button.winfo_manager():
+                self.reveal_button.pack(side="right", before=self.changes_box)
+        else:
+            self.reveal_button.pack_forget()
         for item, (key, _) in list(self.details.items()):
             if key not in rows:
                 self.table.delete(item)
@@ -766,11 +839,14 @@ class Dashboard:
         if first:
             self.empty.place_forget()
         else:
-            msg = "No matching rows" if query or (self.view in TABS[:2] and self.changes.get()) else {
-                "Connections": "No matching peers observed in this session",
-                "Evidence": "No local signals recorded",
-                "Inbox": "No matching alerts this watch",
-                "Coverage": "Waiting for the collector"}[self.view]
+            if self.view == "Evidence":
+                msg = empty_evidence(self.app, data, self.args)
+            elif query or (self.view == "Connections" and self.changes.get()):
+                msg = "No matching rows"
+            else:
+                msg = {"Connections": "No matching peers observed in this session",
+                       "Inbox": "No matching alerts this watch",
+                       "Coverage": "Waiting for the collector"}[self.view]
             self.empty.configure(text=msg, bg=PAPER)
             self.empty.place(relx=.5, rely=.55, anchor="center")
         title = {"Connections": "Destinations", "Evidence": "Local evidence", "Coverage": "Monitor health",
@@ -781,7 +857,8 @@ class Dashboard:
         self.note.configure(text={
             "Connections": (f"Interval/process · Whole group totals · TCP growth or I/O · {data['group_omissions']} groups omitted"
                             if self.grouped() else harness_note(self.app, data, self.args)),
-            "Evidence": "Local records only. A log or cache entry does not identify which connection carried it.",
+            "Evidence": ("Reveal clears filters across harnesses. Local records alone cannot confirm delivery." if hidden else
+                         "Flags appear first. A log or cache entry cannot identify which connection carried it."),
             "Inbox": f"30s groups. Select a harness to mute informational badges. {data['evicted']} older groups omitted.",
             "Coverage": "Session-wide notices and latest reported capabilities. Unavailable features provide no assurance."
         }[self.view])

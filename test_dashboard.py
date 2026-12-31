@@ -224,12 +224,24 @@ class DesktopTests(unittest.TestCase):
         self.send("CACHE", "Claude", **record)
         history, current = self.session.snapshot()["signals"]
         self.assertTrue(history.sensitive)
+        self.assertEqual(dashboard.evidence_label(history), "Chrome Default Sift · possible chat title")
         self.assertNotEqual(history.origin, current.origin)
         text = " ".join(dashboard.evidence_text(history))
         for value in ("Chrome Default", "2026-12-01", "2026-12-02", "2026-12-31",
                       "Cache file modification", "possible chat title", "user ID"):
             self.assertIn(value, text)
         self.assertNotIn("canary", repr(history) + text)
+
+    def test_title_field_states_are_visible_without_title_values(self):
+        for state, label in (("generic", "generic title"), ("empty", "empty title"),
+                             ("absent", "no title field"), (None, "title unknown")):
+            fields = dict(title_state=state, unmapped=0, empty=0, categories=[], names=[])
+            self.send("HISTORY", "Claude", signal="sift-cache", local_title="Private canary",
+                      **({"field_summary": fields} if state else {}))
+            signal = self.session.snapshot()["signals"][-1]
+            self.assertEqual(dashboard.evidence_label(signal), "Desktop Sift · " + label)
+            self.assertFalse(signal.sensitive)
+            self.assertNotIn("canary", repr(signal) + str(dashboard.evidence_text(signal)))
 
     def test_diagnostic_summary_tracks_heartbeat_and_preserves_original_status(self):
         caps = hw.engine.capabilities("sampled", ready=True)
@@ -315,6 +327,41 @@ class DesktopTests(unittest.TestCase):
         self.send("HISTORY", "Claude", signal="sift-cache",
                   field_summary=dict(title_state="sensitive", unmapped=0, empty=0, categories=[], names=[]))
         self.assertIn("Title + share", dashboard.evidence_badge(self.session.snapshot()["signals"]))
+
+    def test_flag_groups_keep_origin_order_and_exact_filter_keys(self):
+        self.send("LOG", signal="share-sync", entries=4)
+        self.send("HISTORY", "Claude", signal="sift-chrome", local_title="Private canary",
+                  field_summary=dict(title_state="sensitive", unmapped=0, empty=0, categories=[], names=[]))
+        self.send("HISTORY", signal="share-sync")
+        self.send("LOG", signal="share-remove")
+        signals = self.session.snapshot()["signals"]
+        ordered = dashboard.priority_evidence(signals)
+        self.assertEqual(ordered, [signals[i] for i in (0, 2, 1, 3)])
+        hidden = dashboard.hidden_flags(signals, set())
+        self.assertEqual([(a, source) for a, source, _ in hidden],
+                         [("OpenCode", "New record"), ("OpenCode", "History"), ("Claude", "History")])
+        self.assertNotIn("canary", repr(hidden))
+        self.assertEqual(dashboard.hidden_flags(signals, {hidden[1]}), [hidden[0], hidden[2]])
+        self.assertFalse(dashboard.hidden_flags(signals, set(hidden)))
+
+    def test_evidence_empty_state_discloses_scope_filters_and_partial_reads(self):
+        from types import SimpleNamespace
+        args = SimpleNamespace(network_only=False, opencode_log=False)
+        def empty(app="Claude"):
+            return dashboard.empty_evidence(app, self.session.snapshot(), args)
+        self.assertIn("No local check", empty())
+        self.send("STATUS", diagnostic_reads={"Chrome Default Claude Sift": {"state": "checked"},
+                                              "OpenCode log": {"state": "stale"}})
+        self.assertIn("No recognized", empty())
+        self.assertIn("incomplete", empty(dashboard.ALL))
+        self.send("GAP", "Monitor", gap_scope="evidence", skipped_bytes=12, log_app="Claude")
+        self.assertIn("incomplete", empty())
+        self.send("LOG", signal="share-sync")
+        self.assertIn("filters", empty("OpenCode"))
+        args.opencode_log = True
+        self.assertIn("Only the OpenCode log", empty())
+        args.network_only = True
+        self.assertIn("off", empty(dashboard.ALL))
 
     def test_share_evidence_is_not_network_delivery(self):
         self.send("LOG", signal="share-sync", entries=1)
