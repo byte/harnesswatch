@@ -61,6 +61,29 @@ class ReportTests(unittest.TestCase):
         self.assertEqual(ref.annotate("sampled", "STATUS", "Monitor", fields),
                          ["collector changed from events to sampled"])
 
+    def test_platform_and_optional_sources_use_trusted_enums_only(self):
+        import linuxevents
+        import windowsaudit
+        before = reports.collector_snapshot("events", dict(platform="Linux",
+            coverage=linuxevents.coverage(["tcp4", "tcp-bytes", "measured"], True, b"R3T")))
+        reduced = reports.collector_snapshot("events", dict(platform="Linux",
+            coverage=linuxevents.coverage(["udp4", "udp-bytes", "measured"], True, b"R3")))
+        self.assertEqual(reports.coverage_changes(before, reduced, early=True),
+                         ["tcp-bytes observation changed from verified to unavailable"])
+        windows = reports.collector_snapshot("events", dict(platform="Windows",
+            coverage=windowsaudit.coverage(["blocked"], True, True)))
+        self.assertEqual(reports.coverage_changes(before, windows), ["platform changed from Linux to Windows"])
+        permits = reports.collector_snapshot("events", dict(platform="Windows",
+            coverage=windowsaudit.coverage([], True, False)))
+        self.assertEqual(reports.coverage_changes(windows, permits, early=True),
+                         ["blocked observation changed from verified to unavailable"])
+        legacy = reports.collector_snapshot("events", dict(coverage=windowsaudit.coverage(["blocked"], True, True)))
+        self.assertEqual(reports.coverage_changes(legacy, windows), [])
+        for bad in (dict(platform="CANARY"), dict(platform="Windows"), {"tcp-bytes": "CANARY"},
+                    dict(source="sampled"), dict(blocked="unavailable")):
+            with self.assertRaises(ValueError):
+                reports.checked_snapshot(dict(before, **bad))
+
     def test_reject_untrusted_capture_fields(self):
         for row in (dict(event="STATUS", sleep_clock="CANARY"), dict(event="GAP", wall_shift_ms=True),
                     dict(event="GAP", sleep_change_ms=2**64)):

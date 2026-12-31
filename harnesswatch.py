@@ -1188,6 +1188,9 @@ def main():
         received = time.monotonic_ns()
         at = at or now()
         local_title = extra.pop("local_title", None)
+        if kind == "STATUS" and "coverage" in extra and source in ("events", "sampled"):
+            if sys.platform in reports.PLATFORMS:
+                extra["platform"] = reports.PLATFORMS[sys.platform]
         diff = comparison.annotate(source, kind, app, extra)
         if diff:
             extra["changes"] = diff

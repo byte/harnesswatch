@@ -367,11 +367,24 @@ FEATURES = ("collector", "owner", "direction", "open", "close", "bytes",
 CAPABILITY_STATES = ("verified", "sampled", "unavailable", "permission denied", "untested")
 
 
+OPTIONAL_FEATURES = ("tcp-bytes", "udp-bytes", "permitted", "blocked")
+PLATFORMS = {"darwin": "macOS", "linux": "Linux", "win32": "Windows"}
+
+
 def checked_snapshot(snapshot):
-    if (not isinstance(snapshot, dict) or set(snapshot) != {"source", *FEATURES}
+    required = {"source", *FEATURES}
+    if (not isinstance(snapshot, dict) or not required <= snapshot.keys()
+            or snapshot.keys() - required - {"platform", *OPTIONAL_FEATURES}
             or snapshot["source"] not in ("events", "sampled")
-            or any(snapshot[name] not in CAPABILITY_STATES for name in FEATURES)):
+            or ("platform" in snapshot and snapshot["platform"] not in PLATFORMS.values())
+            or any(snapshot[name] not in CAPABILITY_STATES for name in (*FEATURES, *OPTIONAL_FEATURES)
+                   if name in snapshot)):
         raise ValueError("invalid report collector snapshot")
+    for platform, keys in (("Linux", ("tcp-bytes", "udp-bytes")), ("Windows", ("permitted", "blocked"))):
+        present = set(keys).intersection(snapshot)
+        if present and (present != set(keys) or snapshot["source"] != "events"
+                        or snapshot.get("platform") != platform):
+            raise ValueError("invalid report collector features")
     return snapshot
 
 
@@ -383,16 +396,34 @@ def collector_snapshot(source, fields):
         raise ValueError("invalid report coverage")
     if any(name not in coverage for name in FEATURES):
         return None  # Older reports may only describe some capabilities.
-    if any(not isinstance(coverage[name], dict) for name in FEATURES):
-        raise ValueError("invalid report coverage")
-    return checked_snapshot(dict(source=source, **{k: coverage[k].get("status") for k in FEATURES}))
+    result = dict(source=source)
+    keys = list(FEATURES)
+    if "platform" in fields:
+        result["platform"] = fields["platform"]
+        keys.extend(name for name in OPTIONAL_FEATURES if name in coverage)
+    for name in keys:
+        if not isinstance(coverage[name], dict):
+            raise ValueError("invalid report coverage")
+        result[name] = coverage[name].get("status")
+    return checked_snapshot(result)
 
 
-def coverage_changes(before, after):
+def coverage_changes(before, after, early=False):
+    changes = []
+    if "platform" in before and "platform" in after and before["platform"] != after["platform"]:
+        changes.append(f"platform changed from {before['platform']} to {after['platform']}")
     if before["source"] != after["source"]:
-        return [f"collector changed from {before['source']} to {after['source']}"]
-    return [f"{name} observation changed from {before[name]} to {after[name]}"
-            for name in FEATURES if before[name] != after[name]]
+        changes.append(f"collector changed from {before['source']} to {after['source']}")
+    if changes:
+        return changes
+    # At readiness, signal definite losses only. A quiet protocol may yet appear.
+    for name in (*FEATURES, *OPTIONAL_FEATURES):
+        if name not in before or name not in after or before[name] == after[name]:
+            continue
+        if early and (name not in OPTIONAL_FEATURES or after[name] not in ("unavailable", "permission denied")):
+            continue
+        changes.append(f"{name} observation changed from {before[name]} to {after[name]}")
+    return changes
 
 
 class CaptureHealth:
@@ -497,7 +528,10 @@ class CaptureHealth:
             snap = self.snapshot
             print("Collector", snap["source"], "| last status", snap["collector"],
                   "| observed features do not establish completeness")
-            print(" ", " | ".join(f"{name} {snap[name]}" for name in FEATURES[1:]))
+            if "platform" in snap:
+                print("  Platform", snap["platform"])
+            print(" ", " | ".join(f"{name} {snap[name]}" for name in (*FEATURES[1:], *OPTIONAL_FEATURES)
+                                   if name in snap))
             if self.reference:
                 for change in coverage_changes(self.reference, snap):
                     print("  vs reference |", change)
@@ -565,13 +599,15 @@ class Comparison:
         if kind == "STATUS":
             fields["evidence_enabled"] = self.evidence_enabled
             result = []
-            # A short watch may see fewer protocols. Compare the final
-            # observations only, never the initial untested snapshot.
-            if self.reference_collector and "active" in fields:
+            if self.reference_collector and "coverage" in fields:
                 snapshot = collector_snapshot(source, fields)
-                if snapshot:
+                final = "active" in fields
+                if snapshot and (final or snapshot["collector"] in ("verified", "sampled")):
                     fields["reference_collector"] = self.reference_collector
-                    result.extend(coverage_changes(self.reference_collector, snapshot))
+                    for change in coverage_changes(self.reference_collector, snapshot, early=not final):
+                        if ("collector", change) not in self.notified:
+                            self.notified.add(("collector", change))
+                            result.append(change)
             if (self.reference_evidence is not None and self.evidence_enabled != self.reference_evidence
                     and "coverage" not in self.notified):
                 self.notified.add("coverage")

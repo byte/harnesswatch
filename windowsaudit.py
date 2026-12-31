@@ -302,7 +302,7 @@ def watch(monitor, seconds):
         fields = dict(coverage=caps, losses=dict(monitor.losses), interval=intervals.number,
                       last_heartbeat=intervals.last, sleep_clock=sleep_clock,
                       windows_block_audit=failure)
-        if final:
+        if final or failed:
             fields.update(active=None, decisions=delivered)
         monitor.send("STATUS", "Monitor", message, **fields)
 

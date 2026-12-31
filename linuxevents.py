@@ -232,13 +232,13 @@ def watch(monitor, seconds):
     def attempts():
         return sum(t.attempts for t in monitor.linux.values())
 
-    def status(message, failed=False):
+    def status(message, final=False, failed=False):
         caps = coverage(observed, ready, version)
         if failed:
             caps["collector"] = dict(status="unavailable", reason="Linux observation stopped unexpectedly")
         monitor.send("STATUS", "Monitor", message, coverage=caps,
                      interval=intervals.number, last_heartbeat=intervals.last, sleep_clock=sleep_clock,
-                     losses=dict(monitor.losses), targets=attempts())
+                     losses=dict(monitor.losses), targets=attempts(), **({"active": None} if final or failed else {}))
 
     try:
         with helper() as proc, engine.interrupts(lambda: ready) as stopping, engine.buffered(
@@ -321,7 +321,7 @@ def watch(monitor, seconds):
                             action += f" {item['udp_attempted_bytes']:,} B"
                         monitor.send("TARGET", app, f"{change}{proto} {action} attempt to {ip} port {port}"
                                      f" | {basis} | delivery unknown", direction="outbound", **common, **item)
-        status(f"Linux tracing stopped | {attempts()} attempts")
+        status(f"Linux tracing stopped | {attempts()} attempts", final=True)
     except engine.Unavailable as exc:
         if ready:
             status("Linux tracing interrupted", failed=True)

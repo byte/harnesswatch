@@ -177,6 +177,40 @@ class LinuxEventsTests(unittest.TestCase):
         self.assertEqual(records[-2]["losses"]["Linux ring overflow"], 4)
         self.assertEqual(records[-1]["last_heartbeat"], 3.)
 
+    @unittest.skipIf(os.name == "nt", "POSIX report path")
+    def test_baseline_warns_once_on_missing_meter_and_defers_idle_protocols(self):
+        with tempfile.TemporaryDirectory() as root:
+            pin = Path(root).resolve() / "pin"
+            for name, tag in (("original", b"R3T"), ("quiet", b"R3T"), ("udp", b"R3")):
+                path = pin.with_name(name)
+                args = ["hw", "--backend", "events", "--save", str(path)]
+                if pin.exists():
+                    args += ["--baseline", str(pin)]
+                items = [dict(kind="ready", version=tag)]
+                if name != "quiet":
+                    items.append(dict(events.target(frame().split(), False), udp_attempted_bytes=1))
+                if name == "original":
+                    items.append(dict(events.target(frame().split(), False), protocol="tcp4",
+                                      tcp_bytes=1, operation="write"))
+                with patch.object(sys, "platform", "linux"), patch.object(sys, "argv", args), \
+                        patch.object(events, "helper", return_value=contextlib.nullcontext()), \
+                        patch.object(events, "feed", return_value=iter(items)), \
+                        contextlib.redirect_stdout(io.StringIO()):
+                    self.assertEqual(hw.main(), 0)
+                with contextlib.redirect_stdout(io.StringIO()) as review:
+                    reports.review(path, pin=pin if name == "original" else None)
+                rows = list(reports.read(path))
+                ready, = [r for r in rows if r["detail"].startswith("LIVE events")]
+                final, = [r for r in rows if "active" in r]
+                if name == "quiet":
+                    self.assertNotIn("changes", ready)
+                    self.assertIn("tcp4 observation changed from verified to untested", final["changes"])
+                if name == "udp":
+                    alert = "tcp-bytes observation changed from verified to unavailable"
+                    self.assertIn(alert, ready["changes"])
+                    self.assertNotIn(alert, final.get("changes", []))
+                    self.assertIn(alert, review.getvalue())
+
     def test_framing_and_overflow_delta(self):
         seq = self.read(b"R\n", b"P 1", b"1 1\nP 11 1\nP 14 1\nEND\n")
         self.assertEqual([(x["reason"], x["count"]) for x in seq if x["kind"] == "gap"],

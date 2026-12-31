@@ -93,6 +93,12 @@ In the offline Ubuntu guest, stopping the observer process and resuming it initi
 
 The guest ran 57 targeted tests and the macOS host ran 210 tests using `python3 -B -W error::ResourceWarning -m unittest -q`. Each skipped one Windows test. Clock shifts, mid-sweep rejection, Windows resubscription, policy revocation, stale batch exclusion and invalid report input use controlled fixtures. No real sleep cycle, host clock change, Windows execution or vendor app qualification is claimed.
 
+### Platform-aware references
+
+The Ubuntu guest ran the current CLI with the helper from 6882145 and separately with the older helper from 046898b. A private pin from the current collector retained verified TCP and UDP byte sources. The same controlled TCP and UDP destinations using the older helper triggered a single warning at readiness for each missing byte source. Review reproduced the comparison. A quiet session with the original helper deferred unobserved protocol differences until shutdown. Platform change, Windows permit and block coverage, hostile input and old references were also tested offline.
+
+The macOS suite ran 212 tests with the native Windows case skipped. A two-second passive network-only watch recorded 55 FIRST, 11 TRANSFER and zero GAP rows. The private pin identified macOS. The shareable file contained only a schema number and counts.
+
 ### Experimental sampler health
 
 On the Intel Mac, the portable polling worker waited on a deliberately blocked pipe in place of the second OS read. Using production deadlines it warned after 3.110 seconds, reported sample age 3,109 ms, resumed in interval two at 3.112 seconds, and stopped after 4.001 seconds without a remaining sampler thread. No application traffic or native Windows/Linux access was involved in this stall test. An independent test blocked terminal delivery while the worker produced five further snapshots. Three remained queued and the journal fields correctly reported the other two as dropped. Additional short tests cover startup failure, timeout, redaction and clearing flow identity on recovery.
