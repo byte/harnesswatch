@@ -80,6 +80,18 @@ class ReportTests(unittest.TestCase):
         self.assertIn("image ID unavailable", output.getvalue())
         self.assertIsNone(json.loads(self.pin.read_text())["image"])
 
+    def test_owner_methods_stay_separate_and_allowlisted(self):
+        rows = [dict(self.row, subject=dict(self.row["subject"], method=method))
+                for method in ("kernel-path", "exit snapshot and recent CLI image", "CANARY")]
+        self.file.write_text("".join(json.dumps(row) + "\n" for row in rows))
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            reports.review(self.file, pin=self.pin)
+        self.assertIn("exit snapshot and recent CLI image", out.getvalue())
+        self.assertNotIn("CANARY", out.getvalue() + self.pin.read_text())
+        self.assertEqual({r["owner_method"] for r in reports.read(self.pin)},
+                         {"kernel-path", "exit snapshot and recent CLI image", None})
+
     def test_pin_and_compare(self):
         with contextlib.redirect_stdout(io.StringIO()):
             reports.review(self.file, pin=self.pin)

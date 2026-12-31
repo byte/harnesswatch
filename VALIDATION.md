@@ -133,6 +133,22 @@ A temporary C client with the basename `amp` sent a four-byte IPv4 UDP datagram 
 
 For a separate 100 clients that exited immediately after their **only** send, the receiver confirmed all 100. Four had a live matching path. The watcher also reported 96 Amp name hints without a verified owner. Hints omit endpoints and cannot be joined individually to the receiver. Exact attribution of first-seen dead processes remains unqualified. A separate metadata check on running applications found 37 Codex, 24 Amp, 7 Antigravity and 2 Claude socket records with matching image identifiers, and 11 Antigravity records without socket image identifiers. Missing socket identifiers preclude retired-owner matching.
 
+### Single-send CLI exit races
+
+`python3 -B verify_exit.py --count 1000` compiles a disposable amp client, records the lifetime and executable identity independently before socket creation, then verifies a one-byte UDP send per process with a real IPv4 loopback receiver. Each client closes and exits immediately. Only the timing of the parent collecting the exit differs. A separate controlled launch stays alive for a path check every 100 pairs. A cold launch and a same-name executable with a different UUID test the refusal path. This is not vendor traffic.
+
+The normal macOS description callback on this machine supplied no user ID in the controlled TCP or UDP probes. [XNU allows a process-information query to include unreaped processes](https://github.com/apple-oss-distributions/xnu/blob/xnu-10063.141.1/bsd/kern/proc_info.c#L2003-L2019) and [returns credentials and unique identity in one response](https://github.com/apple-oss-distributions/xnu/blob/xnu-10063.141.1/bsd/kern/proc_info.c#L2068-L2096). The local probe returned 192 bytes with matching identity after exit, and no response after the parent collected the exit. The helper checks the expected structure size and requires an exiting or zombie state, no changed-privilege flag and matching identity evidence. No system changes or extra privileges are involved.
+
+| Build under test | Immediate parent wait | Parent waits after 10 ms |
+|---|---:|---:|
+| Previous helper | 0/100 | 0/100 |
+| Exit lookup on unavailable initial path | 856/1,000 | 950/1,000 |
+| Also handle disappearance during path and identity checks | 997/1,000 | 1,000/1,000 |
+
+In the last run, 927 and 959 matches respectively used the exit snapshot. Every match agreed with the receiver's sender port, executable image, kernel lifetime, send counter and removal. No extra sockets or mismatched identities were observed. All ten reference launches matched. Neither the cold launch nor the different-image control was attributed. Five name-only notices were seen across all Amp candidates. They cannot be individually correlated with a receiver because their destinations are withheld. The verifier returned 2 for partial coverage. Differences between runs can depend on scheduling. Do not assume immediate exits are lossless.
+
+The same build passed the unchanged and both executable handoff scenarios. Three further passive four-app comparisons matched 49/49, 50/50 and 50/50 independently sampled TCP sockets. Eleven Antigravity samples lacked an executable UUID, so those trials also returned 2.
+
 ### Stress and UDP counter reconciliation
 
 With the lifetime changes, a separate run delivered 60,000 one-byte IPv4 UDP datagrams on 60,000 connected sockets in 60.006 seconds (999.91/s). The receiver validated each byte. The flow engine reported 60,000 FIRST and 60,000 END events, no gaps or system delivery failures, zero active entries at the next heartbeat after transmission (0.997 seconds) and a maximum heartbeat interval of 1.048 seconds. Peak RSS reported by getrusage was 19.09 MiB for the Python driver and 3.48 MiB for the child. This used an in-memory counter sink and excluded rendering and evidence scans. The six-case workload ran concurrently.
@@ -254,7 +270,7 @@ A healthy 32-second session recorded 83 flows across all four apps and matched a
 - A separate network-only run tracked 354 flows over 604.8 seconds while other loopback tests were active. The command used 84.38 user and 26.20 system CPU seconds and peaked at about 68 MiB RSS as reported by macOS time. This includes startup and compilation. It overlapped the deliberately short process test, and the older helper flagged 49 identity gaps. It was a busy workload, so the proposed idle CPU budget remains unverified.
 - A sampled fallback run recorded 847 socket rows over 16 headers. Across 12 first peers, p50/p95/p99 time from header receipt to notification dispatch was 168/173/173 ms. Header cadence was 996/1179/1179 ms. This omits connections entirely between samples. No sampled completeness claim follows.
 - Pausing a dedicated helper for 6.25 seconds produced a delayed-heartbeat notice and a recovery. The reader continues draining during the grace period and fails if an active source has no heartbeat for 30 seconds.
-- The local regression suite includes 81 tests for the CLI, source failure, process identity, flow state, counters, report permissions, baseline comparisons, cache and WAL evidence, privacy and replay.
+- The local regression suite includes 83 tests for the CLI, source failure, process identity, flow state, counters, report permissions, baseline comparisons, cache and WAL evidence, privacy and replay.
 
 ## Boundaries
 

@@ -140,6 +140,17 @@ class EventTests(unittest.TestCase):
         self.assertEqual(self.kinds(), ["GAP", "GAP"])
         self.assertEqual(self.f.watch_failures, 3)
 
+    def test_exit_snapshot_gets_its_own_lifetime_and_explicit_method(self):
+        self.f.accept(row())
+        later = dict(row()["owner"], process=57, parent=59, exit_snapshot=True, version="unknown")
+        self.f.accept(dict(row(token=2), owner=later))
+        first, second = [r["subject"] for k, r in self.events if k == "FIRST"]
+        self.assertNotEqual(first["process"], second["process"])
+        self.assertEqual(second["method"], "exit snapshot and recent CLI image")
+        self.assertEqual(second["confidence"], "inferred")
+        self.assertEqual(second["version"], "unknown")
+        self.assertEqual(self.f.counts["exit_snapshot"], 1)
+
     def test_empty_image_uuid_is_not_an_executable_identity(self):
         event = row()
         event["owner"]["image"] = "00000000-0000-0000-0000-000000000000"

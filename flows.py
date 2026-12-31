@@ -112,12 +112,17 @@ class Flows:
             chain.append(item["identity"][2])
         image = image_id(owner["image"])
         lifetime = "kernel unique ID and executable image" if image else "kernel unique ID only"
+        method = "kernel-path"
+        if owner.get("exit_snapshot"):
+            method = "exit snapshot and recent CLI image"
+        elif owner.get("retired"):
+            method = "recent kernel-path and socket image"
         return dict(component=owner["component"], version=owner["version"],
                     process=self.tokens[name], parent=parent_token,
                     user_scope="current user", lifetime=lifetime,
                     role="shared" if owner["component"] == "shared-host" else "socket-owner",
                     image=image, confidence="inferred",
-                    method="recent kernel-path and socket image" if owner.get("retired") else "kernel-path",
+                    method=method,
                     parents=chain, root=chain[-1] if chain else None)
 
     def accept(self, e):
@@ -291,6 +296,9 @@ class Flows:
         label = f"flow {token} | {proto} {peer[0]} port {peer[1]}"
         if old is None:
             subject = self.subject(owner)
+            if owner.get("exit_snapshot"):
+                label += " | inferred from exit snapshot and recent CLI image"
+                self.counts["exit_snapshot"] += 1
             if not subject["image"]:
                 label += " | image ID unavailable"
                 self.counts["missing_image"] += 1

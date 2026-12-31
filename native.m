@@ -4,6 +4,7 @@
 #include <fcntl.h>
 #include <errno.h>
 #include <sys/event.h>
+#include <sys/proc.h>
 #include <sys/ioctl.h>
 #include <sys/sysctl.h>
 #include <sys/kern_control.h>
@@ -44,6 +45,12 @@ typedef struct {
     uuid_t image;
     uint64_t unique, parent, reserved[3];
 } Identity;
+// Darwin PROC_PIDT_BSDINFOWITHUNIQID combines credentials and lifetime in
+// one lookup. Argument 1 also permits a not-yet-reaped process.
+typedef struct {
+    struct proc_bsdinfo bsd;
+    Identity idn;
+} ProcessSnapshot;
 static pid_t testPID;
 static uint64_t nextFlow, sequence, dropped;
 static BOOL initial = YES;
@@ -169,6 +176,7 @@ static uint64_t watchFailures;
     BOOL changed, exited;
 }
 - (instancetype)initWithPID:(pid_t)process identity:(Identity)identity;
+- (instancetype)initExited;
 - (BOOL)unchanged;
 @end
 
@@ -194,6 +202,13 @@ static uint64_t watchFailures;
         if (kevent(fd, &event, 1, NULL, 0, NULL) < 0) [self closeQueue];
     }
     if (fd < 0) watchFailures++;
+    return self;
+}
+
+- (instancetype)initExited {
+    if (!(self = [super init])) return nil;
+    fd = -1;
+    exited = YES;
     return self;
 }
 
@@ -265,6 +280,37 @@ static NSDictionary *retiredOwner(pid_t pid, uint64_t key, NSString *image) {
     return match;
 }
 
+// A process that exited before its first callback has no live path. A
+// different launch may corroborate the CLI image only. Never reuse another
+// process's lifetime, lineage, path, version, or credential evidence.
+static NSDictionary *exitOwner(pid_t pid, uint64_t key, NSString *image, NSString *name) {
+    if (!key || !image || ![name isKindOfClass:[NSString class]] ||
+        ![@[@"amp", @"codex", @"claude", @"agy"] containsObject:name]) return nil;
+    ProcessSnapshot snapshot = {0};
+    if (proc_pidinfo(pid, 18, 1, &snapshot, sizeof(snapshot)) != sizeof(snapshot)) return nil;
+    struct proc_bsdinfo b = snapshot.bsd;
+    Identity idn = snapshot.idn;
+    if ((b.pbi_status != SZOMB && !(b.pbi_flags & PROC_FLAG_INEXIT)) ||
+        (b.pbi_flags & PROC_FLAG_PSUGID) ||
+        b.pbi_pid != (uint32_t)pid || b.pbi_uid != getuid() ||
+        b.pbi_ruid != getuid() || !b.pbi_start_tvsec || idn.unique != key ||
+        uuid_is_null(idn.image) ||
+        ![image isEqual:[[[NSUUID alloc] initWithUUIDBytes:idn.image] UUIDString]] ||
+        strncmp(b.pbi_name, name.UTF8String, sizeof(b.pbi_name)) != 0) return nil;
+    NSString *app = family(name);
+    double now = secondsNow();
+    for (NSDictionary *entry in recent.objectEnumerator) {
+        if ([entry[@"until"] doubleValue] <= now || ![entry[@"cli"] isEqual:name] ||
+            ![entry[@"owner"][@"app"] isEqual:app] ||
+            ![entry[@"owner"][@"image"] isEqual:image]) continue;
+        return @{@"app":app, @"component":@"cli", @"image":image, @"version":@"unknown",
+                 @"process":@(key), @"parent":@(idn.parent), @"uid":@(b.pbi_uid),
+                 @"birth":@(b.pbi_start_tvsec + b.pbi_start_tvusec / 1e6),
+                 @"exit_snapshot":@YES};
+    }
+    return nil;
+}
+
 // Never forward command lines, executable paths or unselected applications.
 static NSDictionary *subject(NSDictionary *d, BOOL *excluded, HWImageWatch **watch) {
     pid_t pid = [d[@"processID"] intValue];
@@ -278,6 +324,7 @@ static NSDictionary *subject(NSDictionary *d, BOOL *excluded, HWImageWatch **wat
     uint64_t key = [d[@"uniqueProcessID"] unsignedLongLongValue];
     char buf[PROC_PIDPATHINFO_MAXSIZE];
     NSString *path = proc_pidpath(pid,buf,sizeof(buf)) > 0 ? @(buf) : nil;
+    BOOL disappeared = !path && errno == ESRCH;
     NSString *app = testPID ? @"Loopback" : family(path);
     if (path && !app) {
         *excluded = YES;
@@ -286,6 +333,7 @@ static NSDictionary *subject(NSDictionary *d, BOOL *excluded, HWImageWatch **wat
     Identity idn = {0};
     struct proc_bsdinfo bsd = {0};
     Identity confirmed = {0};
+    errno = 0;
     if (!app || !key || proc_pidinfo(pid,17,0,&idn,sizeof(idn)) != sizeof(idn) ||
         key != idn.unique || proc_pidinfo(pid,PROC_PIDTBSDINFO,0,&bsd,sizeof(bsd)) != sizeof(bsd) ||
         proc_pidpath(pid,buf,sizeof(buf)) <= 0 || ![path isEqual:@(buf)] ||
@@ -293,6 +341,7 @@ static NSDictionary *subject(NSDictionary *d, BOOL *excluded, HWImageWatch **wat
         confirmed.unique != key || uuid_compare(confirmed.image, idn.image) != 0 ||
         (socketImage && ![socketImage isEqual:[[[NSUUID alloc] initWithUUIDBytes:idn.image] UUIDString]])) {
         // The task may also have exited between any two identity reads.
+        BOOL midExit = path && app && errno == ESRCH;
         // A permission error, missing UUID or changed live task is no match.
         if (key && recent[@(key)] &&
             proc_pidinfo(pid, 17, 0, &confirmed, sizeof(confirmed)) == 0 && errno == ESRCH) {
@@ -303,6 +352,13 @@ static NSDictionary *subject(NSDictionary *d, BOOL *excluded, HWImageWatch **wat
             }
         }
         NSString *name = d[@"processName"];
+        if (!testPID && (disappeared || (midExit && [path.lastPathComponent isEqual:name]))) {
+            NSDictionary *ended = exitOwner(pid, key, socketImage, name);
+            if (ended) {
+                *watch = [[HWImageWatch alloc] initExited];
+                return ended;
+            }
+        }
         NSDictionary *aliases = @{@"Claude":@"Claude", @"Claude Helper":@"Claude",
             @"Codex":@"Codex", @"Codex (Aperitif":@"Codex", @"ChatGPT":@"Codex",
             @"Antigravity":@"Antigravity", @"Antigravity Hel":@"Antigravity",
@@ -339,7 +395,10 @@ static NSDictionary *subject(NSDictionary *d, BOOL *excluded, HWImageWatch **wat
         *watch = [[HWImageWatch alloc] initWithPID:pid identity:idn];
     }
     if (!uuid_is_null(idn.image) && (recent.count < 4096 || cached)) {
-        recent[@(key)] = @{@"owner":owner, @"until":@(secondsNow() + 15),
+        NSString *cli = [component isEqual:@"cli"] &&
+            [@[@"amp", @"codex", @"claude", @"agy"] containsObject:path.lastPathComponent]
+            ? path.lastPathComponent : @"";
+        recent[@(key)] = @{@"owner":owner, @"cli":cli, @"until":@(secondsNow() + 15),
                            @"pid":@(pid), @"watch":*watch};
     }
     return owner;

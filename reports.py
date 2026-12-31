@@ -319,7 +319,12 @@ def review(path, pin=None, share=None):
         dest = row.get("destination", {})
         if not isinstance(identity, dict) or not isinstance(dest, dict):
             raise ValueError("invalid report attributes")
+        owner_method = identity.get("method")
+        if owner_method not in ("kernel-path", "exit snapshot and recent CLI image",
+                                "recent kernel-path and socket image"):
+            owner_method = None
         values = dict(app=app, ip=addr, port=port, protocol=proto, source=source,
+                      owner_method=owner_method,
                       component=identity.get("component", row.get("component")),
                       image=image_id(identity.get("image")), version=identity.get("version"))
         for field in ("scope", "profile", "workload"):
@@ -362,7 +367,8 @@ def review(path, pin=None, share=None):
               "| first sightings", item["count"], "|", item["first"], "through", item["last"])
         print("  Owner", item["component"] or "unknown", item["confidence"],
               "| version", item["version"] or "unknown", "| known parents", item["parents"],
-              "| image ID", "observed" if item["image"] else "unavailable")
+              "| image ID", "observed" if item["image"] else "unavailable",
+              "| method", item["owner_method"] or "unknown")
         print("  Source", item["source"], "| profile", item["profile"], "| workload", item["workload"])
         print("  Evidence", item["method"], "| expires", item["expires"] or "unknown")
         for field in CONTEXT:
