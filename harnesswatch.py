@@ -652,11 +652,11 @@ def signature(st):
     return st.st_mtime_ns, st.st_size, st.st_ino
 
 
-def cache_index(directory, chunks=None):
+def cache_index(directory, chunks=None, previous=None):
     if sys.platform == "darwin":
         import macos
         try:
-            return macos.cache_index(directory, chunks)
+            return macos.cache_index(directory, chunks, previous)
         except (AttributeError, OSError, ValueError):
             if chunks is not None:
                 chunks.clear()
@@ -682,7 +682,12 @@ class PixelCache:
         self.progress = None
 
     def scan(self, directory, history, read, stop):
-        current = cache_index(directory, self.chunks)
+        # Stage metadata until this scan completes. A failed or deferred
+        # read must never make a later pass skip unchecked files.
+        chunks = self.chunks.copy()
+        current = cache_index(directory, chunks, None if self.pending else self.checked)
+        if current is self.checked:
+            return collections.Counter(), {}, 0, 0
         checked = {}
         waiting = {}
         work = []
@@ -721,6 +726,7 @@ class PixelCache:
                 found[key] += 1
                 low, high = ranges.get(key, (sig[0], sig[0]))
                 ranges[key] = min(low, sig[0]), max(high, sig[0])
+        self.chunks = chunks
         self.pending = waiting
         self.checked = checked
         return found, ranges, failed, deferred

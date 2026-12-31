@@ -165,9 +165,11 @@ class Tests(unittest.TestCase):
         stamp = folder.stat()
         self.evidence.pixels()
         self.assertTrue(self.evidence.cache_chunks)
+        checked = self.evidence.cache
         with patch.object(macos, "_entries", wraps=macos._entries) as parse:
             self.evidence.pixels()
             self.assertEqual(parse.call_count, 0)
+            self.assertIs(self.evidence.cache, checked)
             entry.write_bytes(pixel(status=b"201"))
             os.utime(entry, ns=(stamp.st_atime_ns, entry.stat().st_mtime_ns + 1000000))
             os.utime(folder, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
@@ -179,6 +181,47 @@ class Tests(unittest.TestCase):
         entry.unlink()
         self.evidence.pixels()
         self.assertFalse(self.evidence.cache)
+
+    @unittest.skipUnless(sys.platform == "darwin", "Darwin bulk attributes")
+    def test_interrupted_cache_scan_does_not_commit_the_new_index(self):
+        from unittest.mock import patch
+        folder = self.evidence.claude / "Cache/Cache_Data"
+        folder.mkdir(parents=True)
+        (folder / "old_0").write_bytes(pixel())
+        self.evidence.pixels()
+        (folder / "new_0").write_bytes(pixel())
+        with patch.object(self.evidence, "read_pixel", side_effect=RuntimeError), self.assertRaises(RuntimeError):
+            self.evidence.pixels()
+        self.evidence.pixels()
+        self.evidence.pixels()
+        self.assertEqual([a[0] for a, kw in self.events if kw.get("signal")], ["HISTORY", "CACHE"])
+
+    @unittest.skipUnless(sys.platform == "darwin", "Darwin bulk attributes")
+    def test_metadata_batch_boundaries_and_uncached_tail(self):
+        import macos
+        from unittest.mock import patch
+        chunks = {}
+
+        def scan(sequence, previous=None):
+            values = iter(sequence)
+            def bulk(fd, request, buf, size, flags):
+                value = next(values, None)
+                if value is None:
+                    return 0
+                buf[0] = value
+                return 1
+            with patch("macos.ctypes.CDLL") as lib, patch("macos._entries",
+                    side_effect=lambda buf, count: [(buf.raw[0], count)]):
+                lib.return_value.getattrlistbulk.side_effect = bulk
+                return macos.cache_index(0, chunks, previous)
+
+        index = scan(range(3))
+        self.assertIs(scan(range(3), index), index)
+        for sequence in (range(2), range(4), [0, 1, 7, 3], range(63), range(65),
+                         [*range(64), 95], range(64), range(63), range(0)):
+            index = scan(sequence, index)
+            self.assertEqual(index, dict.fromkeys(sequence, 1))
+            self.assertLessEqual(len(chunks), 64)
 
     def test_live_backlog_prioritizes_changes_and_preserves_history(self):
         import threading

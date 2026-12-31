@@ -1,5 +1,13 @@
 # Platform validation
 
+## Unchanged cache inventory
+
+On macOS 14.7.8, Intel Core i9-9880H, Aqua Tk with Python 3.13, a 24.032-second passive minimized timing probe on fee537e ran normal diagnostics with per-reader thread timing. After the first 10.015 seconds, combined CPU averaged 1.922% of one core including 0.882% for helpers. Two warm desktop cache scans used 56.83 ms of thread CPU. Sampled RSS peaked at 104.582 MiB. The dashboard retained 60 flows with all eight checks completed and a partial log history notice. No test connections were generated for that measurement.
+
+On the same host, 20 alternating pairs of incremental desktop cache scans compared fee537e with ordered metadata reuse using Python 3.13. Both started with a fully checked index of 16,470 installed files across 23 batches. Every resulting index agreed and no entry content read was required. Thread CPU p50/p95/p99 per scan went from 28.668/34.604/34.616 to 26.077/29.500/30.627 ms. The reader still enumerates the whole directory and checks all batch fingerprints. It skips the merge and per-file comparison only with a complete matching index and no pending reads. The 64-batch limit disables whole-index reuse for large inventories. This measures unchanged metadata only. At ten-second intervals the median difference amounts to roughly 0.026 percentage points of a core. The 1% ten-minute budget remains open.
+
+`uv run --offline --python 3.13 python -Bu verify_display.py --attempts 1300 --with-evidence --client opencode` used the production event CLI with normal local diagnostics, a disposable OpenCode-named executable and a TCP loopback receiver. At 99.99 attempts/s and peak one-minute load 2.13, the receiver and FIRST, ATTEMPT, CONNECTED and END observations each counted 1,300 with no extra connections. Attempt to FIRST stdout p50/p95/p99 was 1.071/2.065/23.411 ms. Exit 2 reflected one truncated log history notice. The test involved no vendor request from the controlled client and cannot qualify OpenCode traffic or ten-minute latency. The 54 focused tests in `test_harnesswatch`, `test_chrome` and `test_collector` passed.
+
 ## Antigravity language server attribution
 
 The installed Intel macOS 14.7.8 Antigravity bundle has a running executable at `Contents/Resources/bin/language_server`. Both macOS adapters now recognize that exact layout for the optional function label. The standalone path classifier previously accepted any directory beginning with the Antigravity prefix beneath `.gemini`. The narrower standalone cases are candidate layouts exercised with controlled clients only. Replay still cannot establish ownership from an imported path.

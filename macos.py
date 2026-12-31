@@ -47,7 +47,8 @@ def _entries(buf, count):
         pos = end
 
 
-def cache_index(fd, chunks=None):
+def cache_index(fd, chunks=None, previous=None):
+    """Reuse a fully checked index only after matching every metadata batch."""
     # FSOPT_PACK_INVAL_ATTRS fixes offsets even for non-regular entries.
     bulk = ctypes.CDLL(None, use_errno=True).getattrlistbulk
     bulk.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_void_p, ctypes.c_size_t, ctypes.c_uint64]
@@ -57,25 +58,37 @@ def cache_index(fd, chunks=None):
     # key. Unused padding can cause a harmless reparse. Never skip enumeration
     # based on directory mtime, which misses in-place writes.
     decoded = {}
+    # A full chunk cache may have an uncached tail. Only reuse an index
+    # if the entire sequence, including the end of the directory, agrees.
+    limit = 64
+    reuse = previous is not None and chunks is not None and 0 < len(chunks) < limit
+    expected = iter(chunks) if reuse else None
     result = {}
     while True:
         count = bulk(fd, _CACHE_REQUEST, buf, len(buf), 8)
         if count < 0:
             raise OSError(ctypes.get_errno(), "directory attributes unavailable")
+        key = (count, hashlib.sha256(buf).digest()) if count and chunks is not None and len(decoded) < limit else None
+        if reuse and key != next(expected, None):
+            for entries in decoded.values():
+                result.update(entries)
+            reuse = False
         if not count:
+            if reuse:
+                return previous
             if chunks is not None:
                 chunks.clear()
                 chunks.update(decoded)
             return result
-        if chunks is None or len(decoded) >= 64:
+        if key is None:
             result.update(_entries(buf, count))
             continue
-        key = count, hashlib.sha256(buf).digest()
         entries = chunks.get(key)
         if entries is None:
             entries = dict(_entries(buf, count))
         decoded[key] = entries
-        result.update(entries)
+        if not reuse:
+            result.update(entries)
 
 
 CODEX_HELPERS = ("codex", "Codex", "codex-code-mode-host",
