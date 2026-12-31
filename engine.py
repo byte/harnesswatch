@@ -104,11 +104,13 @@ class Readers:
         self.completed = {}
         self.started = None
         self.unfinished = set()
+        self.backlog = set()
 
     def start(self):
         self.started = time.monotonic()
         if self.evidence:
             self.send("STATUS", "Monitor", "Reading local history alongside live traffic")
+            self.evidence.live_stop = self.stop
             for reader in self.evidence.readers():
                 thread = threading.Thread(target=self.run, args=(reader,),
                                           name=reader.__name__, daemon=True)
@@ -120,7 +122,13 @@ class Readers:
         while not self.stop.is_set():
             before = time.monotonic()
             try:
-                reader()
+                if reader() is False:
+                    # Still processing cache history. Recheck the directory for
+                    # newer changes before continuing the backlog.
+                    self.backlog.add(reader.__name__)
+                    self.stop.wait(0.25)
+                    continue
+                self.backlog.discard(reader.__name__)
                 self.completed[reader.__name__] = time.monotonic()
             except Exception as exc:
                 if not failed:
@@ -152,7 +160,7 @@ class Readers:
         deadline = time.monotonic() + 1
         for thread in self.threads:
             thread.join(timeout=max(0, deadline - time.monotonic()))
-            if thread.is_alive():
+            if thread.is_alive() or thread.name in self.backlog:
                 self.unfinished.add(thread.name)
                 self.send("GAP", "Monitor", f"{thread.name} scan incomplete at stop")
 

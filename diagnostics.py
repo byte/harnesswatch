@@ -32,8 +32,9 @@ class Health:
                     self.last[name] = started
             completed = False
             try:
-                reader()
-                completed = True
+                result = reader()
+                completed = result is not False
+                return result
             finally:
                 with self.lock:
                     for name, keys in SOURCES[reader.__name__].items():

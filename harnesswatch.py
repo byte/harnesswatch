@@ -483,6 +483,58 @@ def cache_index(directory, chunks=None):
     return result
 
 
+class PixelCache:
+    """Keep signatures only. Prefer new files while draining the initial inventory."""
+    def __init__(self):
+        self.checked = {}
+        self.pending = {}
+        self.chunks = {}
+        self.progress = None
+
+    def scan(self, directory, history, read, stop):
+        current = cache_index(directory, self.chunks)
+        checked = {}
+        waiting = {}
+        work = []
+        for name, sig in current.items():
+            if self.checked.get(name) == sig:
+                checked[name] = sig
+                continue
+            prior = self.pending.get(name)
+            if prior and prior[0] == sig:
+                _, old, retry = prior
+            else:
+                old, retry = history, False
+            waiting[name] = (sig, old, retry)
+            # Newly observed changes first, newest modification within each class.
+            work.append((retry, old, -sig[0], name))
+        work.sort()
+        found = collections.Counter()
+        latest = {}
+        failed = deferred = 0
+        deadline = time.monotonic() + 3
+        for i, (_, old, _, name) in enumerate(work):
+            if stop is not None and (stop.is_set() or (i and time.monotonic() >= deadline)):
+                deferred = len(work) - i
+                break
+            sig = current[name]
+            try:
+                result = read(directory, name, sig)
+            except (OSError, ValueError):
+                failed += 1
+                waiting[name] = (sig, old, True)
+                continue
+            del waiting[name]
+            checked[name] = sig
+            if result:
+                key = old, result
+                found[key] += 1
+                latest[key] = max(sig[0], latest.get(key, sig[0]))
+        self.pending = waiting
+        self.checked = checked
+        return found, latest, failed, deferred
+
+
 class Evidence:
     """Track changes only while running. Historical records never count as live packets."""
     def __init__(self, home, send, reveal=False, detailed=False):
@@ -491,8 +543,8 @@ class Evidence:
         self.home = home
         self.send = send
         self.claude = home / "Library/Application Support/Claude"
-        self.cache = {}
-        self.cache_chunks = {}
+        self.desktop = PixelCache()
+        self.live_stop = None
         self.tables = {}
         self.offsets = {}
         self.handles = {}
@@ -533,11 +585,31 @@ class Evidence:
             del self.gaps[source]
         return historical
 
+    @property
+    def cache(self):
+        return self.desktop.checked
+
+    @property
+    def cache_chunks(self):
+        return self.desktop.chunks
+
+    def read_pixel(self, directory, name, sig):
+        def open_entry(name, flags):
+            return os.open(name, flags | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_NOCTTY,
+                           dir_fd=directory)
+
+        with open(name, "rb", buffering=0, opener=open_entry) as f:
+            current = localfiles.regular(os.fstat(f.fileno()))
+            if signature(current) != sig:
+                raise ValueError("cache entry replaced")
+            result = sift(f, self.reveal, self.detailed)
+            if signature(os.fstat(f.fileno())) != sig:
+                raise ValueError("cache entry changed")
+            return result
+
     def pixels(self):
         folder = self.claude / "Cache/Cache_Data"
-        found = collections.Counter()
-        latest = {}
-        incomplete = False
+        source = "Claude desktop cache"
         try:
             # Claude on macOS can use a relative Cache -> Cache.noindex link.
             # Open the fixed sibling directly with the usual no-follow checks.
@@ -545,50 +617,23 @@ class Evidence:
             if cache.is_symlink() and os.readlink(cache) == "Cache.noindex":
                 folder = self.claude / "Cache.noindex/Cache_Data"
             directory = localfiles.directory(self.home, folder)
+            try:
+                history = source not in self.ready or source in self.gaps
+                found, latest, failed, deferred = self.desktop.scan(
+                    directory, history, self.read_pixel, self.live_stop)
+            finally:
+                os.close(directory)
         except OSError as exc:
-            self.gap("Claude desktop cache unavailable", "Claude desktop cache", exc)
+            self.gap(source + " unavailable", source, exc)
             return
-        try:
-            new = cache_index(directory, self.cache_chunks)
-            def open_entry(name, flags):
-                return os.open(name, flags | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
-
-            retry = []
-            for name, sig in new.items():
-                if self.cache.get(name) == sig:
-                    continue
-                try:
-                    with open(name, "rb", buffering=0, opener=open_entry) as f:
-                        current = localfiles.regular(os.fstat(f.fileno()))
-                        if signature(current) != sig:
-                            raise ValueError("cache entry replaced")
-                        result = sift(f, self.reveal, self.detailed)
-                        if signature(os.fstat(f.fileno())) != sig:
-                            raise ValueError("cache entry changed")
-                    if result:
-                        found[result] += 1
-                        latest[result] = max(current.st_mtime, latest.get(result, 0))
-                except FileNotFoundError:
-                    retry.append(name)
-                except (OSError, ValueError):
-                    retry.append(name)
-                    incomplete = True
-            for name in retry:
-                del new[name]
-        except OSError as exc:
-            self.gap("Claude desktop cache unavailable", "Claude desktop cache", exc)
-            return
-        finally:
-            os.close(directory)
-        self.cache = new
-        historical = self.recover("Claude desktop cache")
-        if incomplete:
+        self.recover(source)
+        if failed:
             self.gap("Claude cache entry unreadable", "Claude cache entries")
-        else:
+        elif not deferred:
             self.recover("Claude cache entries")
-        for result, count in found.items():
+        for (historical, result), count in found.items():
             status, n, groups, display, summary = result
-            when = dt.datetime.fromtimestamp(latest[result]).astimezone()
+            when = dt.datetime.fromtimestamp(latest[historical, result] / 1e9).astimezone()
             self.send("HISTORY" if historical else "CACHE", "Claude",
                       f"Sift | s-cdn.anthropic.com | {status} | {count} "
                       f"{'entry' if count == 1 else 'entries'} | {n} fields | {groups}"
@@ -596,6 +641,14 @@ class Evidence:
                       evidence="sift", signal="sift-cache", entries=count, fields=n, status=status,
                       field_summary=summary._asdict(), newest_file=when.isoformat(timespec="seconds"),
                       local_title=display)
+        if deferred:
+            now = time.monotonic()
+            if self.desktop.progress is None or now - self.desktop.progress >= 10:
+                self.send("STATUS", "Monitor", f"{source} | {deferred:,} files pending",
+                          pending_files=deferred)
+                self.desktop.progress = now
+            return False
+        self.desktop.progress = None
 
     def logs(self):
         roots = self.home / "Library/Logs"

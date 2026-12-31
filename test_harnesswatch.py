@@ -161,6 +161,43 @@ class Tests(unittest.TestCase):
         self.evidence.pixels()
         self.assertFalse(self.evidence.cache)
 
+    def test_live_backlog_prioritizes_changes_and_preserves_history(self):
+        import threading
+        from unittest.mock import patch
+        folder = self.evidence.claude / "Cache/Cache_Data"
+        folder.mkdir(parents=True)
+        for i in range(3):
+            (folder / f"old{i}_0").write_bytes(pixel())
+        self.evidence.live_stop = threading.Event()
+        scan = self.evidence.readers()[-1]
+        # Bound the first two passes to one entry each regardless of wall time.
+        with patch.object(self.evidence.live_stop, "is_set", side_effect=[False, True]):
+            self.assertFalse(scan())
+        self.assertEqual(self.evidence.health.snapshot()["Claude Sift cache"]["state"], "incomplete")
+        fresh = folder / "fresh_0"
+        fresh.write_bytes(pixel(extra=b"&rf=SECRET"))
+        os.utime(fresh, (10, 10))  # An older timestamp must not hide a new key.
+        with patch.object(self.evidence.live_stop, "is_set", side_effect=[False, True]):
+            self.assertFalse(scan())
+        scan()
+        scan()
+        seen = [(a[0], f["entries"]) for a, f in self.events if "entries" in f]
+        self.assertEqual(seen, [("HISTORY", 1), ("CACHE", 1), ("HISTORY", 2)])
+        self.assertEqual(self.evidence.health.snapshot()["Claude Sift cache"]["state"], "checked")
+        self.assertNotRegex(str(self.events), "SECRET|PRIVATE|CANARY")
+
+    def test_unreadable_initial_cache_retry_is_not_new_activity(self):
+        from unittest.mock import patch
+        folder = self.evidence.claude / "Cache/Cache_Data"
+        folder.mkdir(parents=True)
+        (folder / "old_0").write_bytes(pixel())
+        with patch.object(self.evidence, "read_pixel", side_effect=OSError("PRIVATE")):
+            self.evidence.pixels()
+        self.evidence.pixels()
+        self.evidence.pixels()
+        self.assertEqual([a[0] for a, _ in self.events], ["GAP", "RECOVER", "HISTORY"])
+        self.assertNotIn("PRIVATE", str(self.events))
+
     def test_replaced_cache_entry_cannot_redirect_reads(self):
         from unittest.mock import patch
         folder = self.evidence.claude / "Cache/Cache_Data"
