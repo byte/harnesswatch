@@ -182,6 +182,7 @@ def stream(proc, seconds=0, stopping=None):
         if not select.select([proc.stdout], [], [], 0.25)[0]:
             continue
         chunk = os.read(proc.stdout.fileno(), 65536)
+        received_ns = time.clock_gettime_ns(time.CLOCK_MONOTONIC)
         if not chunk:
             raise Unavailable("event provider exited, check permissions and OS compatibility")
         lines = (pending + chunk).split(b"\n")
@@ -191,6 +192,10 @@ def stream(proc, seconds=0, stopping=None):
         for line in lines:
             try:
                 item = json.loads(line)
+                if "callbackNs" in item:
+                    if type(item["callbackNs"]) is not int or not 0 < item["callbackNs"] <= received_ns:
+                        raise ValueError("invalid callback clock")
+                    item["pipeNs"] = received_ns
                 seq = item["seq"]
                 if seq != sequence + 1:
                     yield dict(kind="gap", reason="sequence", count=max(1, seq - sequence - 1))

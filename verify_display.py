@@ -50,6 +50,9 @@ FIRST = re.compile(rb"\sFIRST\s+Amp\s+flow (\d+) \| tcp4 127\.0\.0\.1 port (\d+)
 STATE = re.compile(rb"\s(END|CONNECTED|ATTEMPT)\s+Amp\s+flow (\d+) ")
 
 
+TIMINGS = re.compile(rb"\| ms age ([0-9.]+|unknown) pipe ([0-9.]+) CLI ([0-9.]+)")
+
+
 def notice_category(line):
     # There may be traffic from other running apps. Never retain unknown text.
     for fragment, category in (
@@ -73,7 +76,7 @@ def notice_category(line):
     return "other coverage notice"
 
 
-def measure(client, watch, n, refused, stall_output, with_evidence=False):
+def measure(client, watch, n, refused, stall_output, with_evidence=False, chrome=False):
     seen = defaultdict(deque)
     # Only consider the exact local ports allocated by this receiver.
     targets = set()
@@ -88,6 +91,8 @@ def measure(client, watch, n, refused, stall_output, with_evidence=False):
         # Never save or print unrelated application output.
         for line in watch.stdout:
             arrival = time.monotonic()
+            if b"Chrome Default Claude cache enabled" in line:
+                evidence["chrome enabled"] += 1
             if b" LIVE events |" in line:
                 ready.set()
             if b"Reading local history alongside live traffic" in line:
@@ -104,7 +109,9 @@ def measure(client, watch, n, refused, stall_output, with_evidence=False):
                 flow, port = int(match[1]), int(match[2])
                 if port in targets:
                     local = int(match[3]) if match[3].isdigit() else None
-                    seen[port, None if refused else local].append((arrival, flow))
+                    match = TIMINGS.search(line)
+                    timings = match.groups() if match else ()
+                    seen[port, None if refused else local].append((arrival, flow, timings))
                     if stall_output and not paused:
                         paused = True
                         time.sleep(2)
@@ -162,10 +169,14 @@ def measure(client, watch, n, refused, stall_output, with_evidence=False):
     if reader.is_alive():
         raise RuntimeError("display reader did not drain")
     latencies = []
+    stages = defaultdict(list)
     events = Counter()
     for ports, before in expected:
         if seen[ports] and seen[ports][0][0] >= before:
-            arrival, flow = seen[ports].popleft()
+            arrival, flow, timings = seen[ports].popleft()
+            for name, millis in zip(("socket age", "callback to pipe", "pipe to CLI"), timings):
+                if millis != b"unknown":
+                    stages[name].append(float(millis))
             latencies.append((arrival - before) * 1000)
             events.update(states[flow])
     latencies.sort()
@@ -176,6 +187,9 @@ def measure(client, watch, n, refused, stall_output, with_evidence=False):
     if evidence:
         print("local evidence (aggregate only)", dict(evidence))
     print("rate", round(n / duration, 2), "peak 1-minute load", round(max(load), 2))
+    if chrome and not evidence["chrome enabled"]:
+        print("Requested Chrome check was not enabled.")
+        return 1
     if with_evidence and not evidence["started"]:
         print("Requested evidence scans did not start.")
         return 1
@@ -183,7 +197,11 @@ def measure(client, watch, n, refused, stall_output, with_evidence=False):
         return 1
     values = [latencies[math.ceil(len(latencies) * p) - 1] for p in (.5, .95, .99)]
     print("attempt through FIRST stdout p50/p95/p99 ms", [round(x, 3) for x in values])
-    failed = (len(latencies) != n or extra or events[b"END"] != n or
+    for name, times in stages.items():
+        times.sort()
+        print(name, len(times), "p50/p95/p99 ms",
+              [times[math.ceil(len(times) * p) - 1] for p in (.5, .95, .99)])
+    failed = (len(latencies) != n or len(stages["pipe to CLI"]) != n or extra or events[b"END"] != n or
               (refused and events[b"CONNECTED"]) or values[1] > 500 or values[2] > 2000)
     if events[b"ATTEMPT"] != n or (not refused and events[b"CONNECTED"] != n):
         notices["partial TCP state metadata"] += 1
@@ -193,7 +211,7 @@ def measure(client, watch, n, refused, stall_output, with_evidence=False):
     return 1 if failed else 2 if notices else 0
 
 
-def run(n, refused, stall_output, with_evidence=False):
+def run(n, refused, stall_output, with_evidence=False, chrome=False):
     with tempfile.TemporaryDirectory() as tmp:
         binary = Path(tmp) / "amp"
         subprocess.run(["/usr/bin/clang", "-x", "c", "-", "-o", binary],
@@ -201,12 +219,14 @@ def run(n, refused, stall_output, with_evidence=False):
         cli = Path(__file__).resolve().with_name("harnesswatch.py")
         command = [sys.executable, "-B", cli, "--backend", "events", "--include-local",
                    "--fields" if with_evidence else "--network-only", "--verbose"]
+        if chrome:
+            command.append("--chrome-default")
         with subprocess.Popen(command, stdout=subprocess.PIPE) as watch:
             try:
                 args = [binary, "refused"] if refused else [binary]
                 with subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as child:
                     try:
-                        return measure(child, watch, n, refused, stall_output, with_evidence)
+                        return measure(child, watch, n, refused, stall_output, with_evidence, chrome)
                     finally:
                         if child.poll() is None:
                             child.kill()
@@ -225,9 +245,14 @@ if __name__ == "__main__":
     parser.add_argument("--refused", action="store_true")
     parser.add_argument("--with-evidence", action="store_true",
                         help="enable ordinary diagnostic scans alongside network capture")
+    parser.add_argument("--chrome-default", action="store_true",
+                        help="opt in to the Chrome Default Claude cache check during the run")
     parser.add_argument("--stall-output", action="store_true",
                         help="stop reading the dedicated CLI pipe for two seconds")
     args = parser.parse_args()
     if not 1 <= args.attempts <= 60000:
         parser.error("select 1..60000 attempts")
-    raise SystemExit(run(args.attempts, args.refused, args.stall_output, args.with_evidence))
+    if args.chrome_default and not args.with_evidence:
+        parser.error("--chrome-default requires --with-evidence")
+    raise SystemExit(run(args.attempts, args.refused, args.stall_output,
+                         args.with_evidence, args.chrome_default))

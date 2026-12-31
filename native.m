@@ -122,6 +122,7 @@ static void emit(NSDictionary *row) {
     NSMutableDictionary *msg = [row mutableCopy];
     msg[@"seq"] = @(++sequence);
     msg[@"at"] = @([[NSDate date] timeIntervalSince1970]);
+    msg[@"callbackNs"] = @(clock_gettime_nsec_np(CLOCK_MONOTONIC));
     NSData *data = [NSJSONSerialization dataWithJSONObject:msg options:0 error:NULL];
     if (!data || data.length >= 4096) { dropped++; return; }
     NSMutableData *line = [data mutableCopy];

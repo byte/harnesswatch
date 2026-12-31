@@ -349,6 +349,26 @@ class EventTests(unittest.TestCase):
             with self.assertRaisesRegex(engine.Unavailable, "exited"):
                 next(events)
 
+    def test_callback_and_pipe_clocks_are_ordered_and_optional_for_legacy_rows(self):
+        from types import SimpleNamespace
+        import os
+        from eventsource import stream
+        read, write = os.pipe()
+        with os.fdopen(read, "rb") as pipe, os.fdopen(write, "wb", buffering=0) as writer:
+            writer.write(b'{"seq":1,"kind":"flow","callbackNs":9}\n'
+                         b'{"seq":2,"kind":"end"}\n'
+                         b'{"seq":3,"kind":"flow","callbackNs":11}\n')
+            with patch("eventsource.time.clock_gettime_ns", return_value=10):
+                events = stream(SimpleNamespace(stdout=pipe))
+                first = next(events)
+                self.assertEqual(first["pipeNs"], 10)
+                self.assertNotIn("pipeNs", next(events))
+                with self.assertRaisesRegex(engine.Unavailable, "invalid native"):
+                    next(events)
+        self.f.accept(dict(row(), callbackNs=first["callbackNs"], pipeNs=first["pipeNs"]))
+        fields = next(r for k, r in self.events if k == "FIRST")
+        self.assertEqual((fields["native_callback_ns"], fields["pipe_read_ns"]), (9, 10))
+
     def test_stop_ignores_queued_refresh_and_keeps_later_counters(self):
         from types import SimpleNamespace
         from eventsource import stream

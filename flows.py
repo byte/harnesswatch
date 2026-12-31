@@ -304,6 +304,8 @@ class Flows:
                 self.counts["missing_image"] += 1
             age = e.get("ageMs")
             fields["socket_age_ms"] = age
+            if "callbackNs" in e and "pipeNs" in e:
+                fields.update(native_callback_ns=e["callbackNs"], pipe_read_ns=e["pipeNs"])
             if self.include_local:
                 fields["local_port"] = e.get("local") or None
             if not e["initial"] and age is not None and age >= 500:

@@ -1022,6 +1022,14 @@ def main():
             visible += " | unverified annotation " + ", ".join(labels)
         if kind == "FIRST" and args.verbose and args.include_local:
             visible += f" | local port {extra.get('local_port') or 'unknown'}"
+        if kind == "FIRST" and "pipe_read_ns" in extra:
+            presented = time.clock_gettime_ns(time.CLOCK_MONOTONIC)
+            extra["cli_ready_ns"] = presented
+            if args.verbose and args.include_local:
+                age = extra.get("socket_age_ms")
+                pipe = (extra["pipe_read_ns"] - extra["native_callback_ns"]) / 1e6
+                cli = (presented - extra["pipe_read_ns"]) / 1e6
+                visible += f" | ms age {age if age is not None else 'unknown'} pipe {pipe:.3f} CLI {cli:.3f}"
         if args.verbose or kind not in ("TRANSFER", "END", "CLOSED"):
             print(f"{at}  {kind:<8} {app:<12}  {detail}{visible}", flush=True)
         if out and not out.failed:
@@ -1077,7 +1085,8 @@ def main():
                 emit("STATUS", "Monitor", "Scan complete. Missing evidence cannot exclude activity. "
                      + diagnostics.summary(checks), coverage=coverage, diagnostic_reads=checks)
                 return finish(0)
-            emit("STATUS", "Monitor", "Starting live collector")
+            emit("STATUS", "Monitor", "Starting live collector" +
+                 (" | Chrome Default Claude cache enabled" if args.chrome_default else ""))
             try:
                 engine.watch(monitor, evidence, args, live, select_mode)
             finally:
