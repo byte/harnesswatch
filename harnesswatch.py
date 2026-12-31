@@ -10,6 +10,7 @@ import os
 from pathlib import Path
 import re
 import sqlite3
+import stat
 import subprocess
 import sys
 import threading
@@ -447,6 +448,29 @@ def table_keys(data):
             yield key
 
 
+def signature(st):
+    return st.st_mtime_ns, st.st_size, st.st_ino
+
+
+def cache_index(directory):
+    if sys.platform == "darwin":
+        import macos
+        try:
+            return macos.cache_index(directory)
+        except (AttributeError, OSError, ValueError):
+            # A partial enumeration must not be interpreted as deletions.
+            os.lseek(directory, 0, os.SEEK_SET)
+    result = {}
+    with os.scandir(directory) as files:
+        for entry in files:
+            if entry.name.endswith("_0") and entry.is_file(follow_symlinks=False):
+                try:
+                    result[entry.name] = signature(entry.stat(follow_symlinks=False))
+                except FileNotFoundError:
+                    continue
+    return result
+
+
 class Evidence:
     """Track changes only while running. Historical records never count as live packets."""
     def __init__(self, home, send, reveal=False, detailed=False):
@@ -493,30 +517,44 @@ class Evidence:
         folder = self.claude / "Cache/Cache_Data"
         found = collections.Counter()
         latest = {}
-        new = {}
         incomplete = False
         try:
-            with os.scandir(folder) as files:
-                for entry in files:
-                    if not entry.name.endswith("_0") or not entry.is_file(follow_symlinks=False):
-                        continue
-                    try:
-                        stat = entry.stat(follow_symlinks=False)
-                        sig = stat.st_mtime_ns, stat.st_size
-                        if self.cache.get(entry.name) != sig:
-                            with open(entry.path, "rb", buffering=0) as f:
-                                result = sift(f, self.reveal, self.detailed)
-                            if result:
-                                found[result] += 1
-                                latest[result] = max(stat.st_mtime, latest.get(result, 0))
-                        new[entry.name] = sig
-                    except FileNotFoundError:
-                        continue
-                    except (OSError, ValueError):
-                        incomplete = True
+            directory = os.open(folder, os.O_DIRECTORY | os.O_RDONLY | os.O_NOFOLLOW)
         except OSError:
             self.gap("Claude desktop cache unavailable", "Claude desktop cache")
             return
+        try:
+            new = cache_index(directory)
+            def open_entry(name, flags):
+                return os.open(name, flags | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
+
+            retry = []
+            for name, sig in new.items():
+                if self.cache.get(name) == sig:
+                    continue
+                try:
+                    with open(name, "rb", buffering=0, opener=open_entry) as f:
+                        current = os.fstat(f.fileno())
+                        if not stat.S_ISREG(current.st_mode) or signature(current) != sig:
+                            raise ValueError("cache entry replaced")
+                        result = sift(f, self.reveal, self.detailed)
+                        if signature(os.fstat(f.fileno())) != sig:
+                            raise ValueError("cache entry changed")
+                    if result:
+                        found[result] += 1
+                        latest[result] = max(current.st_mtime, latest.get(result, 0))
+                except FileNotFoundError:
+                    retry.append(name)
+                except (OSError, ValueError):
+                    retry.append(name)
+                    incomplete = True
+            for name in retry:
+                del new[name]
+        except OSError:
+            self.gap("Claude desktop cache unavailable", "Claude desktop cache")
+            return
+        finally:
+            os.close(directory)
         self.cache = new
         historical = self.recover("Claude desktop cache")
         if incomplete:

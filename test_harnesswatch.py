@@ -91,6 +91,46 @@ class Tests(unittest.TestCase):
         self.assertIn("referrer", events[1][2])
         self.assertNotRegex(str(self.events), "SECRET|CANARY|PRIVATE|HIDDEN|https://")
 
+    @unittest.skipUnless(sys.platform == "darwin", "Darwin bulk attributes")
+    def test_cache_bulk_fallback_and_replacement(self):
+        from unittest.mock import patch
+        import macos
+        folder = self.evidence.claude / "Cache/Cache_Data"
+        folder.mkdir(parents=True)
+        path = folder / "entry_0"
+        path.write_bytes(pixel())
+        (folder / "alias_0").symlink_to(path)
+        fd = os.open(folder, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            index = macos.cache_index(fd)
+            self.assertEqual(index, {"entry_0": hw.signature(path.stat())})
+            with patch("macos.cache_index", side_effect=ValueError("bad layout")):
+                self.assertEqual(hw.cache_index(fd), index)
+        finally:
+            os.close(fd)
+        self.evidence.pixels()
+        old = path.stat()
+        replacement = folder / "replacement"
+        replacement.write_bytes(pixel())
+        os.utime(replacement, ns=(old.st_atime_ns, old.st_mtime_ns))
+        replacement.replace(path)
+        self.evidence.pixels()
+        self.assertEqual([a[0] for a, kw in self.events if kw.get("signal")], ["HISTORY", "CACHE"])
+        with self.assertRaises(ValueError):
+            list(macos._entries(bytes(72), 1))
+
+    def test_replaced_cache_entry_cannot_redirect_reads(self):
+        from unittest.mock import patch
+        folder = self.evidence.claude / "Cache/Cache_Data"
+        folder.mkdir(parents=True)
+        external = self.home / "outside"
+        external.write_bytes(pixel())
+        (folder / "entry_0").symlink_to(external)
+        with patch("harnesswatch.cache_index", return_value={"entry_0": hw.signature(external.stat())}):
+            self.evidence.pixels()
+        self.assertEqual([a[0] for a, kw in self.events], ["GAP"])
+        self.assertFalse(self.evidence.cache)
+
     def test_title_states_and_allowlisted_fields(self):
         for extra, expected in [(b"", "absent"), (b"&t=", "empty"),
                                 (b"&t=Claude", "generic"), (b"&t=PRIVATE", "SENSITIVE"),

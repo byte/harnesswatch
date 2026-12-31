@@ -5,11 +5,61 @@ import errno
 import os
 import pty
 import select
+import struct
 import subprocess
 import threading
 import time
 import tty
 from typing import NamedTuple
+
+
+# Darwin <sys/attr.h>. Request the returned mask, filename, type, modification
+# timestamp, inode and data length. getattrlistbulk packs attributes in bit
+# order at four-byte alignment and aligns each record to eight bytes.
+_CACHE_COMMON = 0x80000000 | 1 | 8 | 0x400 | 0x02000000
+_DATA_LENGTH = 0x200
+_CACHE_REQUEST = struct.pack("=HH5I", 5, 0, _CACHE_COMMON, 0, 0, _DATA_LENGTH, 0)
+_CACHE_ENTRY = struct.Struct("=6IiIIqqQq")
+
+
+def _entries(buf, count):
+    pos = 0
+    for _ in range(count):
+        if pos + _CACHE_ENTRY.size > len(buf):
+            raise ValueError("truncated directory entry")
+        size, common, _, _, attrs, _, offset, length, kind, sec, ns, ino, data_size = (
+            _CACHE_ENTRY.unpack_from(buf, pos))
+        end = pos + size
+        if (size < _CACHE_ENTRY.size or size % 8 or end > len(buf)
+                or not common & 8):
+            raise ValueError("unknown directory format")
+        if kind == 1:  # VREG, never follow a symlink
+            start = pos + 24 + offset  # relative to the attrreference
+            if (common & _CACHE_COMMON != _CACHE_COMMON or not attrs & _DATA_LENGTH
+                    or start < pos + _CACHE_ENTRY.size or length < 2 or start + length > end):
+                raise ValueError("incomplete directory attributes")
+            name = buf[start:start + length]
+            if name[-1:] != b"\0" or b"\0" in name[:-1] or b"/" in name:
+                raise ValueError("invalid directory name")
+            if name.endswith(b"_0\0"):
+                yield os.fsdecode(name[:-1]), (sec * 1_000_000_000 + ns, data_size, ino)
+        pos = end
+
+
+def cache_index(fd):
+    # FSOPT_PACK_INVAL_ATTRS fixes offsets even for non-regular entries.
+    bulk = ctypes.CDLL(None, use_errno=True).getattrlistbulk
+    bulk.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_void_p, ctypes.c_size_t, ctypes.c_uint64]
+    bulk.restype = ctypes.c_int
+    buf = ctypes.create_string_buffer(65536)
+    result = {}
+    while True:
+        count = bulk(fd, _CACHE_REQUEST, buf, len(buf), 8)
+        if count < 0:
+            raise OSError(ctypes.get_errno(), "directory attributes unavailable")
+        if not count:
+            return result
+        result.update(_entries(buf, count))
 
 
 class Owner(NamedTuple):
