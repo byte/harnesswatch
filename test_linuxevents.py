@@ -20,6 +20,9 @@ def frame(addr="1.1.1.1", app=5):
     return f"E {app} 123456 77777777 88888888 {time.monotonic_ns()} 4 17 47891 443 {addr}"
 
 
+FINAL = b"P 0 0\nEND\n"
+
+
 class LinuxEventsTests(unittest.TestCase):
     def read(self, *chunks):
         proc = SimpleNamespace(stdin=io.BytesIO(), stdout=io.BytesIO(), wait=lambda **kw: 0)
@@ -32,17 +35,17 @@ class LinuxEventsTests(unittest.TestCase):
         line = (frame().replace("E ", "U ") + " 1 ").encode()
         raw = line + b"!19001122:800000019\n"
         for version in events.SCOPED:
-            rows = self.read(version + b"\n", raw + b"END\n")
+            rows = self.read(version + b"\n", raw + FINAL)
             self.assertEqual(rows[1]["lifetime"][-1], 19001122)
             self.assertEqual(rows[1]["task_group"], 800000019)
         for suffix in (b"", b"!1", b"!1:x", b"!-5:4", b"!4:18446744073709551616", b"!2:3 !5:6"):
             with self.assertRaises(engine.Unavailable):
-                self.read(b"R5ST\n", line + suffix + b"\nEND\n")
+                self.read(b"R5ST\n", line + suffix + b"\n" + FINAL)
         with self.assertRaises(engine.Unavailable):
-            self.read(b"R4T\n", raw + b"END\n")
+            self.read(b"R4T\n", raw + FINAL)
         rows = self.read(b"R5ST\n", raw * 2 + raw.replace(b":800000019", b":800000020") +
                          raw.replace(b"!19001122", b"!19001123") + b"P 1 0\n" + raw +
-                         raw.replace(b":800000019", b":0") + b"END\n")
+                         raw.replace(b":800000019", b":0") + b"P 1 0\nEND\n")
         out = []
         monitor = hw.Monitor(lambda kind, app, detail, **data: out.append((kind, detail, data)))
         with patch.object(events, "helper", return_value=contextlib.nullcontext()), \
@@ -62,15 +65,15 @@ class LinuxEventsTests(unittest.TestCase):
         attempt = (" ".join(attempt) + " -1 2.1.234 @998877\n").encode()
         ack = f"A {stamp} 998877 {stamp+1}\n".encode()
         close = ack.replace(b"A ", b"C ")
-        rows = self.read(b"R4T\n", attempt + ack + close + b"END\n")
+        rows = self.read(b"R4T\n", attempt + ack + close + FINAL)
         self.assertEqual(rows[1]["release"], "2.1.234")
-        self.assertEqual([x["join"] for x in rows[1:]], [(stamp, 998877)] * 3)
-        self.assertEqual([x["established"] for x in rows[2:]], [True, False])
+        self.assertEqual([x["join"] for x in rows[1:-1]], [(stamp, 998877)] * 3)
+        self.assertEqual([x["established"] for x in rows[2:-1]], [True, False])
         for invalid in (b"R3T\n" + ack, b"R3T\n" + attempt,
                         b"R4T\nC 2 1 1\n", b"R4\nA 1 0 3\n", b"R4\nC 1 42\n",
                         b"R4T\n" + attempt.replace(b"@998877", b"@-2")):
             with self.assertRaises(engine.Unavailable):
-                self.read(invalid, b"END\n")
+                self.read(invalid, FINAL)
 
     @unittest.skipIf(os.name == "nt", "POSIX report path")
     def test_tcp_lifecycle_review_is_socket_bound(self):
@@ -206,10 +209,10 @@ class LinuxEventsTests(unittest.TestCase):
         for bad in (record("W", 0), record("D", -1), record("W", 1, False), record("U", 3),
                     record("E", 0), record("U", 2**31, False), record("E", -1, False)):
             with self.assertRaises(engine.Unavailable):
-                self.read(b"R2T\n", bad + b"END\n")
+                self.read(b"R2T\n", bad + FINAL)
         for prefix in (b"R\n", b"R2\n"):
             with self.assertRaises(engine.Unavailable):
-                self.read(prefix, record("W", 5) + b"END\n")
+                self.read(prefix, record("W", 5) + FINAL)
         caps = events.coverage({"udp4", "measured", "udp-bytes"}, True, b"R2")
         self.assertEqual(caps["tcp-bytes"]["status"], "unavailable")
         self.assertEqual(caps["udp-bytes"]["status"], "verified")
@@ -334,11 +337,21 @@ class LinuxEventsTests(unittest.TestCase):
                          [("Linux ring overflow", 11), ("Linux target incomplete", 1),
                           ("Linux ring overflow", 3)])
 
+    def test_stop_requires_final_loss_snapshot_after_last_record(self):
+        for header, tail in ((b"R\n", b""), (b"R\nP 0 0\n", b""),
+                             (b"R\n", b"P 0 0\n" + (frame("127.0.0.1") + "\n").encode()),
+                             (b"R4T\n", b"P 0 0\nC 1 2 3\n")):
+            with self.assertRaisesRegex(engine.Unavailable, "final loss counters"):
+                self.read(header, tail + b"END\n")
+        rows = self.read(b"R\n", b"P 2 ", b"1\nEN", b"D\n")
+        self.assertEqual([x["count"] for x in rows if x["kind"] == "gap"], [2, 1])
+        self.assertEqual(rows[-1]["kind"], "pulse")
+
     def test_incomplete_or_untrusted_stream_fails_closed(self):
         for chunks in ((), (b"R\n",), (b"CANARY\n",), (b"R\n", b"P 3 1\nP 2 1\nEND\n"),
-                       (b"R\n", b"END\nX\n"), (b"R\n", b"X"*257),
-                       (b"R\n", (frame(app=6) + "\nEND\n").encode()),
-                       (b"R\n", (frame("::1") + "\nEND\n").encode())):
+                       (b"R\n", FINAL + b"X\n"), (b"R\n", b"X"*257),
+                       (b"R\n", (frame(app=6) + "\n").encode() + FINAL),
+                       (b"R\n", (frame("::1") + "\n").encode() + FINAL)):
             with self.assertRaises(engine.Unavailable) as exc:
                 self.read(*chunks)
             self.assertNotIn("CANARY", str(exc.exception))

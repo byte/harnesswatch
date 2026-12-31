@@ -99,7 +99,7 @@ A watch rechecks roughly every ten seconds. Each read covers up to 8 MiB and rep
 
 A GAP marks an interruption. A new interval clears old process associations. RECOVER means the reader is responding again. Missing events can still be unknown. On Linux and Windows, clock checks compare wall time and elapsed time. Private review shows whether a separate sleep clock was available. A sweep interrupted by a clock change is discarded so the next sample cannot turn an unobserved interval into a transfer.
 
-In Linux event mode a missing heartbeat warns at three seconds and stops the watch at four. A queued event from before a detected clock change displays reader receipt time. Linux also starts a fresh interval after reported loss. The Windows audit reader drops an affected batch, closes the old subscription and checks policy again before resuming with future events only. Policy changes, unstable recovery and interruptions while stopping fail visibly.
+In Linux event mode a missing heartbeat warns at three seconds and stops the watch at four. A clean stop requires a final loss count immediately before the helper’s end marker. Missing counters flag incomplete coverage. A queued event from before a detected clock change displays reader receipt time. Linux also starts a fresh interval after reported loss. The Windows audit reader drops an affected batch, closes the old subscription and checks policy again before resuming with future events only. Policy changes, unstable recovery and interruptions while stopping fail visibly.
 
 ### Linux event mode
 
@@ -136,6 +136,8 @@ py -3 harnesswatch.py --backend events --seconds 30
 This explicitly selects a local, future-only subscription to Windows Security events 5156 and 5157. The watch requires existing permission to query connection audit policy, enabled success auditing and access to the Security channel. It stops if these checks fail. It never enables auditing, requests elevation or changes firewall rules. The default watch continues to use snapshots.
 
 A DECISION line shows an outbound target that Windows permitted or blocked. The two outcomes are grouped separately. Block visibility depends on failure auditing. Audit records can include TCP and UDP targets, but do not prove an established connection, bytes sent, a particular datagram or server receipt. This mode has no startup socket inventory. Existing traffic, delayed decisions and processes that exit before attribution can be missed. The subscription receives connection records for other processes too. The reader discards them locally, withholds unverified destinations and retains no event XML, path, PID or account identity in reports. Add `--include-local` for loopback and LAN targets. Native Windows validation is pending.
+
+On stop, Windows allows 750 ms for delayed decisions and checks for an empty queue before finishing. It discards decisions dated after the stop request. A queue still busy at the two-second deadline triggers an incomplete watch warning. Records arriving after the last read can still be missed.
 
 ## macOS quick start
 

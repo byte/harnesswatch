@@ -136,7 +136,7 @@ class AuditTests(unittest.TestCase):
         api.enabled.return_value = True
         api.timestamp.side_effect = [TICKS, TICKS + 30000, TICKS + 40000, TICKS + 60000]
         api.batch.side_effect = [[None, decision(), dict(decision(), ticks=TICKS-1)],
-                                 [dict(decision(), ticks=TICKS+40000), dict(decision(), ticks=TICKS+50000)]]
+                                 [dict(decision(), ticks=TICKS+40000), dict(decision(), ticks=TICKS+50000)], []]
         with patch.object(audit, "Audit", return_value=api), \
                 patch.object(audit.time, "monotonic", side_effect=[0, .01, .02, .8]):
             events = list(audit.feed(0, iter((False, True)).__next__, False))
@@ -144,20 +144,43 @@ class AuditTests(unittest.TestCase):
         self.assertEqual(events[1]["delay_ms"], 3)
         self.assertNotIn("ip", events[2])
 
+    def test_stop_drains_delayed_decisions_beyond_grace(self):
+        api = Mock()
+        api.future.return_value = nullcontext((1, 2))
+        api.enabled.return_value = True
+        api.timestamp.side_effect = [TICKS, TICKS + 100, TICKS + 500, TICKS + 600]
+        api.batch.side_effect = [[None] * 64, [decision(), dict(decision(), ticks=TICKS + 101)], []]
+        with patch.object(audit, "Audit", return_value=api), \
+                patch.object(audit.time, "monotonic", side_effect=[0, .01, .8, .82]):
+            rows = list(audit.feed(0, lambda: True, False))
+        self.assertEqual([row["kind"] for row in rows], ["ready", "decision"])
+        self.assertEqual(api.batch.call_count, 3)
+
+    def test_busy_audit_queue_cannot_report_clean_stop(self):
+        api = Mock()
+        api.future.return_value = nullcontext((1, 2))
+        api.enabled.return_value = True
+        api.timestamp.side_effect = [TICKS, TICKS + 1, TICKS + 10, TICKS + 20, TICKS + 20200000]
+        api.batch.return_value = [None]
+        with patch.object(audit, "Audit", return_value=api), \
+                patch.object(audit.time, "monotonic", side_effect=[0, .01, .8, 2.02]), \
+                self.assertRaisesRegex(engine.Unavailable, "drain timed out"):
+            list(audit.feed(0, lambda: True, False))
+
     def test_time_change_mid_batch_reopens_future_only_and_rechecks_policy(self):
         for changed in (False, True):
             api = Mock()
             api.enabled.side_effect = [True, not changed, True]
             api.timestamp.side_effect = [TICKS, TICKS + 10, TICKS + 100, TICKS + 150, TICKS + 200]
             api.future.side_effect = [nullcontext((1, 2)), nullcontext((3, 4))]
-            api.batch.side_effect = [[decision()], [decision(), dict(decision(), ticks=TICKS + 120)]]
+            api.batch.side_effect = [[decision()], [decision(), dict(decision(), ticks=TICKS + 120)], []]
             gap = dict(reason="possible sleep or resume", sleep_change_ms=800)
             with patch.object(audit, "Audit", return_value=api), \
                     patch.object(engine, "WatchClock") as factory, \
                     patch.object(audit.time, "monotonic", side_effect=[0, .01, .02, .03, .81]):
                 clock = factory.return_value
                 clock.wall = 42
-                clock.sample.side_effect = [None, None, gap, None, None, None, None]
+                clock.sample.side_effect = [None, None, gap, None, None, None, None, None]
                 feed = audit.feed(0, iter([False, False, True]).__next__, False)
                 if changed:
                     with self.assertRaisesRegex(engine.Unavailable, "policy changed"):
@@ -169,7 +192,7 @@ class AuditTests(unittest.TestCase):
                                      ["ready", "interval", "ready", "gap", "decision"])
                     self.assertEqual(rows[3]["reason"], "event outside watch")
                     self.assertNotIn("ip", rows[1])
-                    self.assertEqual([call.args[0] for call in api.batch.call_args_list], [2, 4])
+                    self.assertEqual([call.args[0] for call in api.batch.call_args_list], [2, 4, 4])
 
     def test_audit_recovery_clears_process_tokens_and_marks_failure(self):
         def interrupted():

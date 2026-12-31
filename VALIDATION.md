@@ -1,5 +1,13 @@
 # Platform validation
 
+## Event collection at stop
+
+In a disconnected Ubuntu 24.04 x86-64 RAM guest with kernel 6.8.0-31, an ordinary user ran the R5ST helper with tracing capabilities inside the guest. A disposable Python client named opencode sent 100 one-byte UDP datagrams on loopback after readiness, immediately before the reader requested shutdown. The receiver counted 100 bytes, the reader saw 100 matching targets and 100 attempted bytes and the last record was a loss snapshot. This checks the reader and helper protocol, not a vendor application.
+
+`python3 -Bu verify_linuxevents.py --attempts 1000 --rate 100` matched 4,000/4,000 TCP and UDP targets across IPv4 and IPv6 including 800/800 under 10 ms. No duplicates, extras or gaps. All 4,000 write or send counts and 2,000 TCP read counts matched. All 2,000 established and 2,002 closed states matched, including two refusals. These results apply to the event helper on this kernel. The sampled fallback has separate limits.
+
+`python3 -B -m unittest -q test_linuxevents test_windowsaudit` passed 33 tests on macOS and in the Linux guest. Linux fixtures reject absent, stale and out-of-order final counters and cover split final loss reports. Windows fixtures exercise a full batch followed by delayed decisions on both sides of the cutoff, an empty final read and a persistent backlog. Native Windows queue timing and Security log delivery remain unverified.
+
 ## Inbox transfer evidence
 
 On Intel macOS 14.7.8, `uv run --offline --python 3.13 python -Bu verify_dashboard.py` exercised the Aqua Inbox with a live network-only event watch, two disposable OpenCode-named clients and a TCP loopback receiver. One destination alert displayed 100 observed flows. The inspector agreed with the connection view on 34 bytes of first readings and 66 bytes of subsequent growth. Each client accounted for 50 receiver-confirmed bytes. The jump to both owners, keyboard reading, pause, restart and unavailable collector paths passed. No genuine OpenCode traffic is implied.

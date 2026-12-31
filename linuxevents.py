@@ -180,7 +180,7 @@ def target(parts, include_local, version_tag=b"R", clock=None, boundary=0):
 
 
 def feed(proc, seconds, stopping, include_local):
-    ready = ended = False
+    ready = ended = final_counts = False
     stop_at = None
     pending = b""
     losses = [0, 0]
@@ -248,9 +248,13 @@ def feed(proc, seconds, stopping, include_local):
                     if item:
                         yield item
                 elif raw == b"END" and proc.stdin.closed:
+                    if not final_counts:
+                        raise engine.Unavailable("Linux final loss counters missing, coverage incomplete")
                     ended = True
                 else:
                     raise ValueError
+                # Every helper sends a loss snapshot after draining the ring.
+                final_counts = proc.stdin.closed and parts[0] == "P"
     except (KeyError, ValueError, OverflowError, IndexError, OSError, subprocess.TimeoutExpired):
         raise engine.Unavailable("Invalid or interrupted Linux event stream") from None
 

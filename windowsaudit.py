@@ -227,12 +227,19 @@ def feed(seconds, stopping, include_local):
                     if cutoff is None and (stopping() or (seconds and now - start >= seconds)):
                         # Let delayed decisions arrive without including later activity.
                         cutoff, drain_until = api.timestamp(), now + 0.75
-                    if cutoff is not None and now >= drain_until:
-                        if api.enabled() != failure:
-                            raise engine.Unavailable("Windows connection audit policy changed")
-                        return
+                    if cutoff is not None and now >= drain_until + 1.25:
+                        raise engine.Unavailable("Windows audit drain timed out, coverage incomplete")
                     batch = api.batch(handle, include_local)
                     if not batch:
+                        # The grace period can expire with pre-stop records
+                        # still queued behind a full EvtNext batch.
+                        if cutoff is not None and now >= drain_until:
+                            gap = clock.sample()
+                            if gap:
+                                break
+                            if api.enabled() != failure:
+                                raise engine.Unavailable("Windows connection audit policy changed")
+                            return
                         if api.wait(signal, 100) not in (0, 258):
                             raise engine.Unavailable("Windows audit subscription wait failed")
                         continue
