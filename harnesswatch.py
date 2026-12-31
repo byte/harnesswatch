@@ -1524,7 +1524,7 @@ def execute(args, adapter, audit, desktop=None):
                 raise ValueError("empty baseline")
         if args.save:
             writer = reports.Journal if args.replay or args.scan else reports.LiveJournal
-            out = writer(args.save)
+            out = writer(args.save, on_failure=desktop.report_failure if desktop else None)
         monitor = Monitor(emit, ref, args.include_local)
         monitor.desktop = desktop
         select_mode(source)

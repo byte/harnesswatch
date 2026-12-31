@@ -214,6 +214,7 @@ class Session:
         self.revision = 0
         self.code = None
         self.error = None
+        self.report_incomplete = False
 
     def quick_snapshot(self):
         with self.lock:
@@ -269,6 +270,20 @@ class Session:
             self.pulse_at = datetime.now().strftime("%H:%M:%S")
             if self.ready and not (self.omitted or self.gaps or self.unresolved):
                 self.healthy_at = self.pulse_at
+
+    def report_failure(self, message):
+        """Keep a writer failure visible without marking socket data missing."""
+        with self.lock:
+            if self.report_incomplete:
+                return
+            self.report_incomplete = True
+            self.gaps += 1
+            self.revision += 1
+            when = datetime.now().astimezone().isoformat(timespec="seconds")
+            row = dict(app="Monitor", event="GAP", time=when)
+            self.notices.appendleft((stamp(when), "Gap", message))
+            self.inbox.add(row, "Report incomplete", lines=(message,), important=True,
+                           target=("Coverage", ()))
 
     def finish(self, code, error=None):
         with self.lock:
@@ -439,7 +454,8 @@ class Session:
                         pulse_at=self.pulse_at, healthy_at=self.healthy_at,
                         revision=self.revision, gaps=self.gaps, evidence_gaps=self.evidence_gaps,
                         unresolved=self.unresolved,
-                        omitted=self.omitted, error=self.error, ended=self.ended)
+                        omitted=self.omitted, error=self.error, ended=self.ended,
+                        report_incomplete=self.report_incomplete)
 
     def snapshot(self, by_process=False):
         with self.lock:

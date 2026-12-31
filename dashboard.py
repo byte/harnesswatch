@@ -832,12 +832,13 @@ class Dashboard:
             if source == "sampled" and status["cadence"] is not None:
                 clock += f"  ·  {status['cadence']:.1f}s interval"
         self.clock.configure(text=clock)
-        scope = "Report requested" if self.args.save else "In memory only"
+        report_status = "Report incomplete" if status["report_incomplete"] else "Report requested"
+        scope = report_status if self.args.save else "In memory only"
         if self.chart and self.chart.job:
             file_state = self.chart.job.status()[0]
             scope = "Saving activity" if file_state in ("Recording", "Saving") else "Activity file · " + file_state
             if self.args.save:
-                scope += " + report"
+                scope += " + report failed" if status["report_incomplete"] else " + report"
         reference = "Comparing baseline" if self.args.baseline else "No baseline"
         self.rail_note.configure(text=f"{reference}\n{scope}\nClosing stops capture")
         unassigned = sum(self.snapshot["unassigned"].values())
@@ -850,7 +851,10 @@ class Dashboard:
             health += "    ·    Short connections may be missed"
         if self.launcher.unavailable:
             health = "Tray unavailable · Use Quick controls    ·    " + health
-        self.footer.configure(text=status["error"] or ("Heartbeat overdue    ·    " if status["stale"] else "") + health,
+        message = status["error"] or ("Heartbeat overdue    ·    " if status["stale"] else "") + health
+        if status["report_incomplete"]:
+            message = "Report incomplete · See Coverage    ·    " + message
+        self.footer.configure(text=message,
                               fg=AMBER if state in ("Degraded", "Unavailable") else MUTED)
         self.root.after(250, self.tick)
 

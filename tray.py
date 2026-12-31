@@ -16,6 +16,7 @@ STATES = ("Starting", "Live", "Degraded", "Stopping", "Paused", "Stopped", "Unav
 def recent(alerts):
     # Never copy arbitrary alert text or endpoints to the quick panel.
     labels = {"TCP upload threshold": "Upload alert", "Coverage gap": "Coverage gap",
+              "Report incomplete": "Report incomplete",
               "New destination vs baseline": "New peer", "Possible chat title": "Title risk",
               "Unverified owner": "Owner unknown", "Unknown destination": "Peer unknown"}
     items = []

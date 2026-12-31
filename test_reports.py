@@ -363,6 +363,42 @@ class ReportTests(unittest.TestCase):
                     reports.review(path, pin=self.pin)
                 self.assertFalse(self.pin.exists())
 
+    def test_desktop_report_failure_reaches_inbox_before_stop_and_keeps_capture(self):
+        import dashboard_model
+        import tray
+        desktop = dashboard_model.Session()
+        desktop.begin_history()
+        notified = threading.Event()
+
+        def notice(message):
+            desktop.report_failure(message)
+            notified.set()
+
+        with patch.object(reports, "private_file") as create:
+            create.return_value.write.side_effect = OSError("PRIVATE-CANARY")
+            ledger = reports.LiveJournal(self.pin, on_failure=notice)
+            try:
+                ledger.write(dict(self.row, event_id=1))
+                self.assertTrue(notified.wait(2))
+                state = desktop.status()
+                self.assertTrue(state["report_incomplete"])
+                self.assertEqual((state["state"], state["gaps"]), ("Degraded", 1))
+                self.assertFalse(desktop.stop.is_set())
+                self.assertFalse(desktop.history_snapshot()[1])
+                desktop.record(dict(self.row, time="2026-01-01T00:00:01Z", flow=2))
+                self.assertEqual(desktop.snapshot()["peers"][0].flows, 1)
+            finally:
+                ledger.close()
+        self.assertFalse(ledger.worker.is_alive())
+        self.assertTrue(ledger.failed)
+        snapshot = desktop.snapshot()
+        alert, = snapshot["alerts"]
+        self.assertTrue(alert.important and alert.badge)
+        self.assertEqual(alert.target, ("Coverage", ()))
+        self.assertIn("Report incomplete", tray.recent([alert]))
+        self.assertIn("Check free space", str(snapshot["notices"]))
+        self.assertNotIn("PRIVATE-CANARY", str(snapshot))
+
     def test_write_or_close_failure_is_reported_once_without_raw_errors(self):
         for fault in ("short", "write", "close"):
             with self.subTest(fault=fault), patch.object(reports, "private_file") as create:

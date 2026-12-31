@@ -13,13 +13,15 @@ import harnesswatch
 from verify_display import CLIENT
 
 
-def exercise(client, failure=False, tools=None, share_log=False):
+def exercise(client, failure=False, tools=None, share_log=False, report_failure=False):
     original = dashboard.Dashboard.__init__
     errors = []
     stages = []
     start = time.monotonic()
     ports = set()
     args = ["harnesswatch", "--dashboard", "--network-only", "--backend", "events", "--include-local"]
+    if report_failure:
+        args.extend(["--save", str(client.parent.resolve() / "PRIVATE-CANARY.jsonl")])
     if share_log:
         # Exercise an append during the real watch without opening a user's log.
         args[args.index("--network-only")] = "--opencode-log"
@@ -76,6 +78,19 @@ def exercise(client, failure=False, tools=None, share_log=False):
                     stages.append("unavailable")
                     return ui.close()
             elif not stages and state in ("Live", "Degraded") and ui.session.ready:
+                if report_failure:
+                    if "Report incomplete" not in ui.footer.cget("text"):
+                        root.after(100, check)
+                        return
+                    assert state == "Degraded" and "Report incomplete" in ui.rail_note.cget("text")
+                    alerts = [a for a in ui.snapshot["alerts"] if a.reason == "Report incomplete"]
+                    assert len(alerts) == 1 and alerts[0].important and alerts[0].badge
+                    assert "PRIVATE-CANARY" not in repr(ui.snapshot)
+                    ui.tabs["Coverage"].invoke()
+                    assert any("Check free space" in " ".join(lines()) for _, lines in ui.details.values())
+                    ui.tabs["Connections"].invoke()
+                    ui.choose("OpenCode")
+                    ui.search.set("127.0.0.1")
                 if share_log:
                     if "Local source checked" not in ui.note.cget("text"):
                         root.after(100, check)
@@ -141,6 +156,10 @@ def exercise(client, failure=False, tools=None, share_log=False):
                         keyboard("Latest owner")
                         print(peer.flows, "flows,", total, "bytes, state", state,
                               "geometry", root.winfo_geometry(), "row", ui.table.bbox(item))
+                        if report_failure:
+                            assert ui.session.status()["report_incomplete"]
+                            stages.append("done")
+                            return ui.close()
                         chart = ui.chart
                         chart.draw()
                         assert chart.graph.winfo_ismapped()
@@ -319,7 +338,7 @@ def exercise(client, failure=False, tools=None, share_log=False):
     if errors:
         raise errors[0]
     assert stages[-1] == ("unavailable" if failure else "done"), stages
-    assert result == int(failure), result
+    assert result == int(failure or report_failure), result
     print(*stages)
 
 
@@ -327,7 +346,17 @@ if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as tmp:
         client = Path(tmp) / "opencode"
         subprocess.run(["/usr/bin/clang", "-x", "c", "-", "-o", client], input=CLIENT.encode(), check=True)
-        if sys.argv[1:] == ["--share-log"]:
+        if sys.argv[1:] == ["--report-failure"]:
+            import eventsource
+            import resource
+            import signal
+            if not eventsource.usable(eventsource.artifact()):
+                sys.exit("Run ./harnesswatch.py --prepare first.")
+            # Only this disposable verifier and its children inherit the limit.
+            signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
+            resource.setrlimit(resource.RLIMIT_FSIZE, (4096, 4096))
+            exercise(client, report_failure=True)
+        elif sys.argv[1:] == ["--share-log"]:
             exercise(client, share_log=True)
         else:
             exercise(client)

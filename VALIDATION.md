@@ -1,5 +1,13 @@
 # Platform validation
 
+## Report failure during capture
+
+A disconnected Ubuntu 24.04 6.8.0-31 x86-64 guest used a dedicated 64 KiB tmpfs, initially empty. A separate probe confirmed ENOSPC. The live Linux event CLI used the desktop session model without Tk and wrote a private report there. The controlled receiver confirmed 155 one-byte UDP sends from a disposable OpenCode-named client. All 155 attempts were counted, including five sent after the warning. The model showed one storage gap, stayed degraded and returned status 1 on stop. The report retained 50 contiguous complete rows, was readable for preview and failed normal completion validation. The filename canary stayed out of the session snapshot.
+
+A separate Activity test filled the same disposable filesystem with synthetic rows after releasing the report file. The writer detached on ENOSPC. In-memory observation accepted the next 37-byte update and the archive reopened with 255 complete slots. This does not establish recovery for torn sectors, other filesystems or Windows.
+
+On Intel macOS 14.7.8, `uv run --offline --python 3.13 python -Bu verify_dashboard.py --report-failure` limited only the test process and children to 4 KiB files after preparing the helper. Aqua showed **Report incomplete** in the sidebar and footer, an important inbox item and a Coverage notice without the filename. After the warning, 100/100 real loopback sends and establishments appeared with 100 bytes in the degraded watch. The command under test exited 1. The verifier passed. `python3 -B -W error::ResourceWarning -m unittest -q` ran 358 tests with one Windows-only skip.
+
 ## Connection inspector totals
 
 On Intel macOS 14.7.8, `uv run --offline --python 3.13 python -Bu verify_dashboard.py` exercised a live Aqua event dashboard with two controlled loopback clients and a receiver. The inspector showed 100 attempts and 100 establishments while retaining the latest 24 events. The observer received no explicit TCP closed states, so no closure count was inferred. 100 bytes matched across first readings and growth. Pause, restart, keyboard inspection and unavailable input passed.
@@ -360,7 +368,7 @@ Remaining limits include missing UDP peer and TCP state metadata, attribution of
 | Diagnostics | Rotation, schema drift, WAL, reader stall, genuine Claude and Codex signals | Positive signal per detector and app version |
 | Baselines | Nine controlled CLI sessions, immutable rollback, independent field and coverage tests | Changes during genuine vendor upgrades |
 | Privacy | Redaction, private output, restricted SQLite worker, passive observer socket snapshots | Independent DNS and short outbound activity checks across installation and all modes |
-| Recovery | Delayed output, terminated helper, filesystem write limit, watch recovery | System sleep, OS permission revocation and actual disk exhaustion |
+| Recovery | Delayed output, terminated helper, macOS write limit, Linux tmpfs exhaustion, watch recovery | System sleep, OS permission revocation and native macOS and Windows filesystem exhaustion |
 | Compatibility | Offline replay, legacy baselines, CLI stop and report tests, Mac Activity and saved review | Long retention under load and cross-platform graphical checks |
 
 ## Running applications

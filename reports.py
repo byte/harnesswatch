@@ -129,7 +129,8 @@ def private_file(path, frozen=False, binary=False):
 
 class Journal:
     """Write complete rows or retire this session's exclusive output handle."""
-    def __init__(self, path):
+    def __init__(self, path, *, on_failure=None):
+        self.on_failure = on_failure
         self.file = private_file(path, binary=True)
         self.offset = self.last = 0
         self.failed = False
@@ -163,7 +164,13 @@ class Journal:
             self.failed = True
         if reason is None:
             reason = f"Last successful write was event {self.last}. Check free space."
-        print(f"GAP       Monitor       Report incomplete. {reason} Start a new report.", flush=True)
+        message = f"Report incomplete. {reason} Start a new report."
+        if self.on_failure is not None:
+            # May run on the writer thread while the collector is waiting for
+            # shutdown. Never route back through the journal or collector lock.
+            self.on_failure(message)
+        else:
+            print(f"GAP       Monitor       {message}", flush=True)
 
     def close(self):
         try:
@@ -175,8 +182,8 @@ class Journal:
 
 class LiveJournal(Journal):
     """Keep blocking file writes off the foreground collector and alert path."""
-    def __init__(self, path, capacity=512):
-        super().__init__(path)
+    def __init__(self, path, capacity=512, *, on_failure=None):
+        super().__init__(path, on_failure=on_failure)
         self.capacity = capacity
         self.pending = deque()
         self.changed = threading.Condition()
