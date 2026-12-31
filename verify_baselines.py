@@ -43,7 +43,7 @@ def run(folder, selective=False, desktop=False):
     with ExitStack() as stack:
         first, second = listener(stack), listener(stack)
 
-        def sample(name, expected, receiver=first, version="1", byte="H", **labels):
+        def sample(name, expected, receiver=first, version="1", byte="H", pin=baseline, **labels):
             # The annotation is test input only. No name lookups or connections
             # outside the local listener are made by the test.
             port = receiver.getsockname()[1]
@@ -57,8 +57,8 @@ def run(folder, selective=False, desktop=False):
             report = folder / name
             cmd = CLI + ["--backend", "events", "--network-only", "--seconds", "3",
                          "--include-local", "--context", context, "--save", report]
-            if baseline.exists():
-                cmd.extend(["--baseline", baseline])
+            if pin.exists():
+                cmd.extend(["--baseline", pin])
             with subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as watch:
                 if not any(b" LIVE events |" in line for line in watch.stdout):
                     raise RuntimeError("collector unavailable")
@@ -71,11 +71,14 @@ def run(folder, selective=False, desktop=False):
                             conn.settimeout(3)
                             if conn.recv(1) != byte.encode():
                                 raise RuntimeError("receiver mismatch")
-                        watch.communicate(timeout=15)
+                        console, _ = watch.communicate(timeout=15)
                     finally:
                         client.stdin.close()
                     if watch.returncode or client.wait(timeout=5):
                         raise RuntimeError("watch or client failed")
+            if name == "snooze":
+                assert b"Receiver check" in console and b"snoozed through" in console
+                assert b"Receiver check" not in report.read_bytes()
             rows = [r for r in reports.read(report) if r["event"] == "FIRST" and
                     all(r.get(k) == v for k, v in address.items())]
             if len(rows) != 1 or rows[0].get("changes", []) != expected:
@@ -124,7 +127,8 @@ def run(folder, selective=False, desktop=False):
         print("Selected version accepted, all other variants and original pin unchanged")
         if desktop:
             from verify_pin_window import exercise
-            exercise(folder, changed, baseline, revised, first.getsockname()[1])
+            quiet = exercise(folder, changed, baseline, revised, first.getsockname()[1])
+            sample("snooze", ["version changed"], version="2", pin=quiet)
         if selective:
             return
         sample("version-port", ["new port"], version="2", receiver=second)

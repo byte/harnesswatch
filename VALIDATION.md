@@ -1,5 +1,11 @@
 # Platform validation
 
+## Destination notes and temporary snoozes
+
+On Intel macOS with Aqua Tk, `uv run --offline --python 3.13 python -Bu verify_baselines.py --selective --desktop` used three controlled one-byte loopback sends from the disposable Amp-named client. The dashboard ran at its minimum review size, rejected a past date, edited and reopened a new pin with identical destination rows, and kept the edited row out of the acceptance selection. A third live CLI watch with this pin showed the note, snooze and version change. The note was absent from its journal. The test also exercised cancellation, collision and unavailable input. The monitor did not launch a vendor app.
+
+`python3 -B -W error::ResourceWarning -m unittest -q` ran 318 tests with one Windows-only skip. Controlled dates exercised rearming within a watch. Tests cover mismatched owners, builds and platforms, priority alerts, Windows decisions, invalid edits and stale inputs. The live snooze check covered the Mac CLI. The live desktop badge, other platforms and a real midnight transition remain unqualified.
+
 ## Opt-in private activity files
 
 On Intel macOS 14.7.8, `uv run --offline --python 3.13 python -Bu verify_activity.py` exercised the event collector and Aqua Tk with test-only filtering to the controlled loopback receiver. Disposable OpenCode and Amp clients sent 60 and 40 one-byte TCP messages respectively. Saved growth matched 73 bytes in the live table, with 27 bytes already present at first sighting. The file grouped those 100 flows into three records plus the header (1,024 bytes). The graph was visually checked at 740 × 530. The test supplied dialog choices programmatically. Declining did not create a file. Reopening stayed offline, selective deletion kept all 40 Amp flows, resuming added ten more and clearing everything left only the header. An invalid file was rejected unchanged. Paused review opened without recording controls. No vendor traffic was saved in this test.

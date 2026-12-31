@@ -3,7 +3,9 @@ from pathlib import Path
 import queue
 import threading
 import tkinter as tk
-from tkinter import filedialog, messagebox, ttk
+from tkinter import filedialog, messagebox, simpledialog, ttk
+
+import change_notes
 
 import pin_review
 import reports
@@ -12,12 +14,53 @@ import reports
 PAGE = 150
 
 
-def process(results, report, baseline, output, choices):
+class EditNote(simpledialog.Dialog):
+    def __init__(self, parent, change, previous):
+        self.previous = previous or {}
+        self.change = change
+        super().__init__(parent, "Note or snooze")
+
+    def body(self, body):
+        def label(text):
+            ttk.Label(body, text=text, wraplength=415).pack(anchor="w", pady=4)
+
+        label(self.change.app + "   ·   " + self.change.topic)
+        label("Private note (optional, 80 characters). Avoid secrets.")
+        self.note = ttk.Entry(body, width=46)
+        self.note.insert(0, self.previous.get("note", ""))
+        self.note.pack(fill="x")
+        label("Snooze destination badge through YYYY-MM-DD (local)")
+        self.through = ttk.Entry(body, width=16)
+        self.through.insert(0, self.previous.get("through", ""))
+        self.through.pack(anchor="w")
+        if not change_notes.eligible(self.change.item):
+            self.through.configure(state="disabled")
+            label("Snooze unavailable for this owner evidence.")
+        label("Other alerts stay on. Clear both fields to remove. Save a new pin to keep edits.")
+        self.error = ttk.Label(body, text="", foreground="#982b2b", wraplength=415)
+        self.error.pack(anchor="w")
+        return self.note
+
+    def validate(self):
+        entry = dict(note=self.note.get().strip(), through=self.through.get().strip())
+        if not any(entry.values()):
+            entry = None
+        else:
+            try:
+                change_notes.validate(entry, editing=True)
+            except ValueError as exc:
+                self.error.configure(text=str(exc))
+                return False
+        self.result = (entry,)
+        return True
+
+
+def process(results, report, baseline, output, choices, edits):
     try:
         if output is None:
             results.put(("ready", reports.review(report, baseline=baseline, plan_only=True)))
         else:
-            pin_review.save_reviewed(report, baseline, output, choices)
+            pin_review.save_reviewed(report, baseline, output, choices, edits)
             results.put(("saved", None))
     except FileExistsError:
         results.put(("exists", None))
@@ -31,6 +74,7 @@ class PinWindow:
         self.parent = parent
         self.report = self.baseline = self.plan = self.worker = None
         self.selected = set()
+        self.edits = {}
         self.results = queue.Queue(maxsize=1)
         self.page = 0
         self.matches = []
@@ -72,6 +116,8 @@ class PinWindow:
         self.toggle.pack(side="left")
         self.clear = ttk.Button(bottom, text="Clear choices", command=self.deselect)
         self.clear.pack(side="left", padx=6)
+        self.edit = ttk.Button(bottom, text="Note / snooze…", command=self.edit_note)
+        self.edit.pack(side="left")
         self.save = ttk.Button(bottom, text="Save new pin…", command=self.write, style="Selected.TButton")
         self.save.pack(side="right")
         self.total = ttk.Label(bottom)
@@ -141,12 +187,13 @@ class PinWindow:
         if output is None:
             self.plan = None
             self.selected.clear()
+            self.edits.clear()
             self.find.set("")
         self.message("Checking both inputs and saving…" if output else "Checking observations and coverage…")
         if output is None:
             self.scope.configure(text="Checking the selected watch and comparison scope…")
         self.worker = threading.Thread(target=process, name="pin-review", daemon=output is None,
-                                       args=(self.results, self.report, self.baseline, output, tuple(self.selected)))
+                                       args=(self.results, self.report, self.baseline, output, tuple(self.selected), dict(self.edits)))
         self.controls()
         self.worker.start()
         self.window.after(50, self.poll)
@@ -174,6 +221,7 @@ class PinWindow:
         else:
             self.plan = None
             self.selected.clear()
+            self.edits.clear()
             self.scope.configure(text="Review unavailable")
             self.message("Reopen the report and comparison. Check completeness, file access and matching scope.", True)
             self.filter()
@@ -194,7 +242,7 @@ class PinWindow:
         for i in shown:
             change = self.plan.changes[i]
             self.table.insert("", "end", iid=str(i), values=(
-                "Yes" if change.token in self.selected else "—", change.app, change.topic, change.reason))
+                self.state(change), change.app, change.topic, change.reason))
         if shown:
             self.table.selection_set(str(shown[0]))
             self.table.focus(str(shown[0]))
@@ -208,12 +256,38 @@ class PinWindow:
         if items and self.plan:
             return self.plan.changes[int(items[0])]
 
+    def state(self, change):
+        if change.token in self.selected:
+            return "Yes"
+        if change.token in self.edits:
+            return "Edited"
+        return "Note" if self.plan.note(change) else "—"
+
+    def edit_note(self):
+        change = self.current()
+        if not change or self.worker or not change.note_key or change.token in self.selected:
+            return
+        old = self.plan.note(change)
+        result = EditNote(self.window, change, self.edits.get(change.token, old)).result
+        if result is None:
+            return
+        entry, = result
+        if entry == old:
+            self.edits.pop(change.token, None)
+        else:
+            self.edits[change.token] = entry
+        self.table.set(self.table.selection()[0], "Include", self.state(change))
+        self.inspect()
+
     def controls(self):
         change = self.current()
-        self.total.configure(text=f"{len(self.selected)} selected")
+        pending = self.selected or self.edits
+        self.total.configure(text=f"{len(self.selected)} included · {len(self.edits)} edits")
         self.toggle.configure(text="Remove" if change and change.token in self.selected else "Include")
         for button, enabled in ((self.open_report, True), (self.compare, self.report), (self.reset, self.baseline),
-                                (self.clear, self.selected), (self.save, self.selected), (self.toggle, change)):
+                                (self.clear, pending), (self.save, pending),
+                                (self.edit, change and change.note_key and change.token not in self.selected),
+                                (self.toggle, change and change.token not in self.edits)):
             button.configure(state="normal" if enabled and not self.worker else "disabled")
 
     def inspect(self, event=None):
@@ -221,7 +295,13 @@ class PinWindow:
         change = self.current()
         lines = []
         if change:
-            lines = [f"{change.app}   ·   {change.topic}   ·   {change.action}", change.reason,
+            entry = self.edits.get(change.token, self.plan.note(change))
+            review = change_notes.describe(entry)[0] if entry else ()
+            if change.token in self.selected and entry:
+                review = ("Including this change removes its note and snooze.",)
+            elif change.token in self.edits:
+                review = (*review, "Edit only. This change stays unaccepted.")
+            lines = [f"{change.app}   ·   {change.topic}   ·   {change.action}", change.reason, *review,
                      *change.details(self.plan.old)]
         if self.plan:
             lines.extend(self.plan.notices)
@@ -236,20 +316,21 @@ class PinWindow:
 
     def include(self, event=None):
         change = self.current()
-        if change and not self.worker:
+        if change and not self.worker and change.token not in self.edits:
             self.selected.symmetric_difference_update({change.token})
-            self.table.set(self.table.selection()[0], "Include", "Yes" if change.token in self.selected else "—")
-            self.controls()
+            self.table.set(self.table.selection()[0], "Include", self.state(change))
+            self.inspect()
         return "break"
 
     def deselect(self):
         self.selected.clear()
+        self.edits.clear()
         for item in self.table.get_children():
-            self.table.set(item, "Include", "—")
-        self.controls()
+            self.table.set(item, "Include", self.state(self.plan.changes[int(item)]))
+        self.inspect()
 
     def write(self):
-        if not self.selected or self.worker:
+        if not (self.selected or self.edits) or self.worker:
             return
         if not self.baseline and not any(c.item and c.token in self.selected for c in self.plan.changes):
             self.message("Include at least one destination to create the first pin.", True)
@@ -257,7 +338,8 @@ class PinWindow:
         name = filedialog.asksaveasfilename(parent=self.window, title="New private comparison pin",
                                             defaultextension=".jsonl")
         if name and self.window.winfo_exists() and messagebox.askokcancel(
-                "Save new pin?", f"Include {len(self.selected)} selected observations across all filters? "
+                "Save new pin?", f"Include {len(self.selected)} observations and save {len(self.edits)} note "
+                "or snooze edits across all filters? Including a change clears its note and snooze. "
                 "The file contains private addresses and metadata. The current watch stays unchanged.",
                 parent=self.window, default="cancel"):
             self.run(Path(name))

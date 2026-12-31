@@ -11,6 +11,7 @@ import stat
 import sys
 import threading
 
+import change_notes
 import diagnostics
 import sift_fields
 import versions
@@ -585,6 +586,7 @@ class Comparison:
         self.workload = label(args.workload)
         self.scope = "local-and-public" if args.include_local else "public"
         self.entries = read_context(args.context)
+        self.notes = {}
         self.pinned = PinIndex()
         self.builds = versions.Index()
         self.peers = set()
@@ -606,6 +608,7 @@ class Comparison:
                     if self.reference_evidence is not None or type(item.get("enabled")) is not bool:
                         raise ValueError("invalid report signal reference")
                     self.reference_evidence = item["enabled"]
+                    self.notes = change_notes.checked(item.get("change_notes", {}))
                     if "collector_snapshot" in item:
                         self.reference_collector = checked_snapshot(item["collector_snapshot"])
                     if "diagnostic_states" in item:
@@ -626,7 +629,7 @@ class Comparison:
                     # comparison, without promoting them to reference pins.
                     self.peers.add((item["app"], item["ip"], int(item["port"])))
 
-    def annotate(self, source, kind, app, fields):
+    def annotate(self, source, kind, app, fields, presentation=None):
         fields.update(profile=self.profile, workload=self.workload, scope=self.scope)
         if kind == "STATUS":
             fields["evidence_enabled"] = self.evidence_enabled
@@ -694,10 +697,29 @@ class Comparison:
         row = dict(context, profile=self.profile, workload=self.workload, scope=self.scope,
                    source=source, component=identity.get("component", fields.get("component")),
                    image=image_id(identity.get("image")), version=identity.get("version"))
-        token = peer, attributes(row)
+        variant = peer, attributes(row)
+        token = variant
+        snapshot = self.builds.current
+        if (self.notes and kind in ("FIRST", "TARGET", "TCP_IO", "DECISION") and snapshot
+                and snapshot.get("platform") and snapshot["platform"] == self.reference_collector.get("platform")
+                and source == snapshot["source"] == self.reference_collector["source"]
+                and snapshot["collector"] == self.reference_collector["collector"]
+                and snapshot["collector"] in ("verified", "sampled")):
+            dest = fields["destination"]
+            meta = dict(row, owner_method=identity.get("method"), confidence=identity.get("confidence") or "unknown",
+                        parents=identity.get("parents", []), method=dest["method"], expires=dest["expires"])
+            entry = self.notes.get(change_notes.identity(snapshot["platform"], *variant, meta))
+            if entry and (not entry["through"] or change_notes.eligible(meta)):
+                lines, quiet = change_notes.describe(entry)
+                if presentation is not None:
+                    presentation.update(lines=lines, quiet=quiet)
+                # A snoozed observation cannot consume the first normal alert
+                # after expiry, or the alert for a different owner method.
+                if quiet:
+                    token = (*variant, "snoozed")
         if token in self.notified:
             return []
-        result = self.pinned.compare(*token)
+        result = self.pinned.compare(*variant)
         self.builds.check(source, app, fields, self.reference_collector, result)
         if result:
             self.notified.add(token)

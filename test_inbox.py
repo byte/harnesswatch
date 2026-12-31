@@ -35,6 +35,23 @@ class InboxTests(TestCase):
         self.assertIn("Updater (shared-host)", output)
         self.assertNotIn("private canary", output)
 
+    def test_quiet_destination_does_not_silence_other_warnings_or_spend_rate_limit(self):
+        row = dict(self.first, version_context=dict(state="Version transition", previous="1",
+                                                    current="2", categories=[]))
+        self.session.record(row, True, quiet=True, alert="Volume")
+        for port in (1, 2, 3):
+            self.session.record(dict(self.first, port=port), True)
+        for outcome in ("permitted", "blocked"):
+            self.session.record(dict(self.first, event="DECISION", outcome=outcome), quiet=True)
+        alerts = self.session.snapshot()["alerts"]
+        self.assertTrue(any(not a.badge and a.reason.startswith("New destination") for a in alerts))
+        self.assertTrue(all(a.badge for a in alerts if a.important or a.reason.startswith("Version")))
+        self.assertEqual(sum(a.badge and not a.important for a in alerts), 3)
+        for outcome in ("permitted", "blocked"):
+            session = Session()
+            session.record(dict(self.first, event="DECISION", outcome=outcome), quiet=True)
+            self.assertEqual(session.snapshot()["badges"], 1)
+
     def test_info_rate_limit_and_mute_do_not_drop_groups(self):
         with patch("inbox.time.monotonic", side_effect=[0, 1, 2, 3, 60, 61, 62]):
             for port in range(1, 6):

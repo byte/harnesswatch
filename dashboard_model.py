@@ -242,16 +242,16 @@ class Session:
             self.error = error
             self.revision += 1
 
-    def record(self, row, changed=False, notes=(), alert=None):
+    def record(self, row, changed=False, notes=(), alert=None, quiet=False):
         if row["source"] not in ("events", "sampled"):
             raise ValueError("live observations only")
         with self.lock:
             self.revision += 1
-            self._apply(row, changed, notes)
+            self._apply(row, changed, notes, quiet)
             if alert:
                 self.inbox.add(row, "TCP upload threshold", lines=(alert,), important=True)
 
-    def _apply(self, row, changed, notes):
+    def _apply(self, row, changed, notes, quiet):
         app, kind = row["app"], row["event"]
         if kind == "STATUS":
             if "coverage" in row:
@@ -363,7 +363,7 @@ class Session:
                     self.inbox.add(row, label, lines=("Compared with the selected pin. Timing alone cannot show cause.",
                                                       "See Connections for individual changes."))
             group.notes = peer.notes = notes
-            self.inbox.network(row, key, changed, notes)
+            self.inbox.network(row, key, changed, notes, quiet)
             self.preview.record(row)
         peer.update(row, changed)
         if group is not None:

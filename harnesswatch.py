@@ -1325,7 +1325,8 @@ def execute(args, adapter, audit, desktop=None):
         if kind == "STATUS" and "coverage" in extra and source in ("events", "sampled"):
             if sys.platform in reports.PLATFORMS:
                 extra["platform"] = reports.PLATFORMS[sys.platform]
-        diff = comparison.annotate(source, kind, app, extra)
+        presentation = {}
+        diff = comparison.annotate(source, kind, app, extra, presentation)
         if diff:
             extra["changes"] = diff
             detail += " | " + ", ".join(diff)
@@ -1351,6 +1352,9 @@ def execute(args, adapter, audit, desktop=None):
             notes = services.describe(catalog, app, destination, extra.get("signal"))
             if notes:
                 visible += " | " + " | ".join(notes)
+        if presentation:
+            notes = (*notes, *presentation["lines"])
+            visible += " | " + " | ".join(presentation["lines"])
         verdict = None
         if simulation and kind in (*policy.EVENTS, "GAP", "UNKNOWN", "UNVERIFIED"):
             verdict = simulation.record(dict(event=kind, app=app, source=source, time=at, **extra))
@@ -1370,7 +1374,7 @@ def execute(args, adapter, audit, desktop=None):
             if desktop:
                 changed = (ref is not None and "ip" in record and
                            (app, record["ip"], record.get("port")) not in ref)
-                desktop.record(record, changed, notes, alert)
+                desktop.record(record, changed, notes, alert, quiet=presentation.get("quiet", False))
             if out and not out.failed:
                 out.write(record)
 

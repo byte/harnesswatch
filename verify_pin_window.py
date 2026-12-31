@@ -1,4 +1,5 @@
 """Exercise the real dashboard against two completed macOS watches from verify_baselines."""
+from datetime import date
 import sys
 import time
 from unittest.mock import patch
@@ -11,6 +12,7 @@ import reports
 def exercise(folder, changed, baseline, revised, port):
     first = folder / "first-desktop"
     saved = folder / "updated-desktop"
+    quiet = folder / "quiet"
     prior = baseline.read_bytes()
     original = dashboard.Dashboard.__init__
     start = time.monotonic()
@@ -75,6 +77,37 @@ def exercise(folder, changed, baseline, revised, port):
                     steps.append("revision")
                 elif phase == "revision":
                     assert saved.read_bytes() == revised.read_bytes() and not panel.selected
+                    panel.find.set(f"Amp tcp4 127.0.0.1 port {port}")
+                    root.update_idletasks()
+                    assert panel.edit.winfo_ismapped() and panel.edit.instate(["!disabled"])
+                    assert panel.total.winfo_width() >= panel.total.winfo_reqwidth()
+                    from pin_window import EditNote
+
+                    def edit():
+                        dialog, = [child for child in panel.window.winfo_children() if isinstance(child, EditNote)]
+                        dialog.note.insert(0, "Receiver check")
+                        dialog.through.insert(0, "2000-01-01")
+                        dialog.ok()
+                        assert "YYYY-MM-DD" in dialog.error.cget("text")
+                        dialog.through.delete(0, "end")
+                        dialog.through.insert(0, date.today().isoformat())
+                        dialog.ok()
+
+                    root.after(150, edit)
+                    panel.edit.invoke()
+                    panel.include()
+                    assert len(panel.edits) == 1 and not panel.selected
+                    assert "Receiver check" in panel.detail.get("1.0", "end")
+                    save(panel, quiet)
+                    steps.append("edited")
+                elif phase == "edited":
+                    assert list(reports.read(quiet))[1:] == list(reports.read(baseline))[1:]
+                    choose(panel.compare, quiet)
+                    steps.append("reopen")
+                elif phase == "reopen":
+                    panel.find.set(f"Amp tcp4 127.0.0.1 port {port}")
+                    assert "snoozed through" in panel.detail.get("1.0", "end")
+                    assert not panel.edits and not panel.selected and panel.save.instate(["disabled"])
                     choose(panel.open_report, folder / "missing-canary")
                     steps.append("invalid")
                 elif phase == "invalid":
@@ -101,3 +134,4 @@ def exercise(folder, changed, baseline, revised, port):
         raise errors[0]
     assert not result and steps[-1] == "done"
     print("Desktop", *steps)
+    return quiet

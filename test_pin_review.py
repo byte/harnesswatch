@@ -11,6 +11,7 @@ import unittest
 from unittest.mock import patch
 
 from dashboard_model import Session
+import change_notes
 import engine
 import harnesswatch
 import reports
@@ -26,7 +27,7 @@ class PinReviewTests(unittest.TestCase):
         self.first = dict(app="Claude", ip="192.0.2.1", port=443, protocol="tcp4", event="FIRST",
                           workload="build", profile="work", scope="public", first_sent=25,
                           subject=dict(component="bundle", confidence="inferred", version="1", method="kernel-path"),
-                          detail="private canary")
+                          destination=dict(method="numeric socket only"), detail="private canary")
         self.changed = dict(self.first, subject=dict(self.first["subject"], version="2"))
         self.added = dict(self.first, port=444)
         self.write(self.first)
@@ -175,6 +176,88 @@ class PinReviewTests(unittest.TestCase):
         self.review(pin=alternate)
         with self.assertRaises(ValueError):
             pin_review.save_reviewed(self.path, alternate, self.after, [token])
+        self.assertFalse(self.after.exists())
+
+    def test_exact_snooze_expires_rearms_and_never_accepts_or_hides_activity(self):
+        plan = reports.review(self.path, baseline=self.before, plan_only=True)
+        variant, port = plan.changes
+        with patch("change_notes.today", return_value="2026-12-31"):
+            plan.save(self.after, [], {port.token: dict(note="Local label", through="2026-12-31")})
+        self.assertEqual(list(reports.read(self.after))[1:], list(reports.read(self.before))[1:])
+        self.assertEqual(len(self.ids(self.after)), 2)
+        args = SimpleNamespace(profile="work", workload="build", include_local=False,
+                               baseline=self.after, context=None)
+        compare = reports.Comparison(args)
+        status = next(reports.read(self.path))
+        compare.annotate("events", "STATUS", "Monitor", status)
+        session = Session()
+        for day, quiet in [("2026-12-31", True), ("2027-01-01", False)]:
+            display = {}
+            row = dict(self.added, source="events", time=day + "T00:00:00Z")
+            with patch("change_notes.today", return_value=day):
+                row["changes"] = compare.annotate("events", "FIRST", "Claude", row, display)
+            self.assertEqual(row["changes"], ["new port"])
+            self.assertIs(display["quiet"], quiet)
+            self.assertNotIn("Local label", json.dumps(row))
+            self.assertIn("Local label", " ".join(display["lines"]))
+            session.record(row, True, display["lines"], quiet=display["quiet"])
+            self.assertEqual(session.snapshot()["badges"], int(not quiet))
+        self.assertEqual(len(session.snapshot()["alerts"]), 2)
+        accepted = self.path.with_name("accepted")
+        revision = reports.review(self.path, baseline=self.after, plan_only=True)
+        self.assertIn("Local label", self.review(baseline=self.after))
+        revision.save(accepted, [revision.changes[1].token])
+        self.assertNotIn("Local label", accepted.read_text())
+        self.assertEqual(len(self.ids(accepted)), 1)
+        cleared = self.path.with_name("cleared")
+        revision.save(cleared, [], {revision.changes[1].token: None})
+        self.assertNotIn("change_notes", cleared.read_text())
+        self.assertEqual(len(self.ids(cleared)), 2)
+
+    def test_notes_do_not_follow_unrelated_owners_versions_platforms_or_destinations(self):
+        plan = reports.review(self.path, baseline=self.before, plan_only=True)
+        plan.save(self.after, [], {plan.changes[1].token: dict(note="Local label", through=change_notes.today())})
+        args = SimpleNamespace(profile="work", workload="build", include_local=False,
+                               baseline=self.after, context=None)
+        for delta in [dict(port=445), dict(protocol="udp4"),
+                      *(dict(subject=dict(self.added["subject"], **change)) for change in
+                        (dict(version="2"), dict(method="sampled kernel path"), dict(parents=["Amp"]),
+                         dict(component="shared-host"), dict(confidence="name-only")))]:
+            compare = reports.Comparison(args)
+            compare.annotate("events", "STATUS", "Monitor", next(reports.read(self.path)))
+            shown = {}
+            compare.annotate("events", "FIRST", "Claude", dict(self.added, **delta), shown)
+            self.assertFalse(shown)
+        for platform in (None, "Linux"):
+            compare = reports.Comparison(args)
+            if platform:
+                compare.annotate("events", "STATUS", "Monitor", dict(next(reports.read(self.path)), platform=platform))
+            shown = {}
+            compare.annotate("events", "FIRST", "Claude", dict(self.added), shown)
+            self.assertFalse(shown)
+
+    def test_note_input_rejections_before_creation(self):
+        plan = reports.review(self.path, baseline=self.before, plan_only=True)
+        token = plan.changes[0].token
+        valid = dict(note="Work", through="")
+        for invalid in [dict(note="bad/path"), dict(note="A"*81), dict(note="bad\\nline"), dict(note=""),
+                        dict(through="2026-02-29"), dict(through="2000-01-01"), dict(extra="bad")]:
+            with self.assertRaises(ValueError):
+                plan.save(self.after, [], {token: dict(valid, **invalid)})
+        with self.assertRaises(ValueError):
+            plan.save(self.after, [token], {token: valid})
+        with self.assertRaises(ValueError):
+            change_notes.checked({"a"*64: dict(valid, note="bad/path")})
+        with self.assertRaises(ValueError):
+            change_notes.checked({f"{i:064x}": valid for i in range(129)})
+        self.write(dict(self.changed, subject=dict(self.changed["subject"], component="shared-host")),
+                   dict(event="LOG", app="OpenCode", signal="share-sync"))
+        plan = reports.review(self.path, baseline=self.before, plan_only=True)
+        for change in plan.changes:
+            with self.assertRaises(ValueError):
+                plan.save(self.after, [], {change.token: dict(valid, through=change_notes.today())})
+        with self.assertRaises(ValueError):
+            pin_review.save_reviewed(self.path, self.before, self.after, [], {token: valid})
         self.assertFalse(self.after.exists())
 
     def test_cli_rejects_accidental_full_pin_or_live_approval(self):

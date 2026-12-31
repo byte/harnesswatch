@@ -4,6 +4,7 @@ from dataclasses import dataclass
 import hashlib
 import json
 
+import change_notes
 import diagnostics
 import reports
 import sift_fields
@@ -22,7 +23,8 @@ def require(condition):
 def check_header(item):
     require(isinstance(item, dict) and item.get("event") == "SIGNALS" and item.get("schema") == 1)
     require(not item.keys() - {"schema", "event", "enabled", "signals", "collector_snapshot",
-                               "diagnostic_states", "pin_count", *reports.SIFT_KEYS.values()})
+                               "diagnostic_states", "change_notes", "pin_count", *reports.SIFT_KEYS.values()})
+    change_notes.checked(item.get("change_notes", {}))
     enabled = item.get("enabled")
     require(type(enabled) is bool and isinstance(item.get("signals"), list))
     require(enabled or not item["signals"])
@@ -87,6 +89,7 @@ class Change:
     replacement: int = None
     signal: str = None
     indicators: tuple = ()
+    note_key: str = None
 
     @property
     def action(self):
@@ -120,15 +123,29 @@ class Plan:
     notices: list
     changes: list
 
-    def save(self, output, choices):
+    def note(self, change):
+        return self.header.get("change_notes", {}).get(change.note_key)
+
+    def save(self, output, choices, edits=None):
+        edits = edits or {}
         selected = set(choices)
-        if (not selected or len(selected) != len(choices)
-                or selected - {change.token for change in self.changes}):
+        if (not (selected or edits) or len(selected) != len(choices) or selected.intersection(edits)
+                or selected - {change.token for change in self.changes}
+                or edits.keys() - {change.token for change in self.changes if change.note_key}):
             raise ValueError("invalid report selection, preview the current inputs again")
         reference = dict(self.header)
         signals = set(map(tuple, reference["signals"]))
+        notes = dict(reference.pop("change_notes", {}))
         rows = list(self.old)
         for change in self.changes:
+            if change.token in edits or change.token in selected:
+                notes.pop(change.note_key, None)
+                entry = edits.get(change.token)
+                if entry is not None:
+                    change_notes.validate(entry, editing=True)
+                    if entry["through"] and not change_notes.eligible(change.item):
+                        raise ValueError("Cannot snooze uncertain owner")
+                    notes[change.note_key] = entry
             if change.token not in selected:
                 continue
             if change.signal:
@@ -143,6 +160,10 @@ class Plan:
         if not rows:
             raise ValueError("pin requires at least one destination")
         reference.update(signals=sorted(signals), pin_count=len(rows))
+        if notes:
+            reference["change_notes"] = change_notes.checked(notes)
+        if len(json.dumps(reference)) >= 65536:
+            raise ValueError("Pin header too large")
         with reports.private_file(output, frozen=True) as f:
             print(json.dumps(reference), file=f)
             for row in rows:
@@ -193,7 +214,8 @@ def prepare(baseline, header, rows):
         target = candidates[0] if len(candidates) == current[family(item)] == 1 else None
         app, addr, port, protocol = peer
         propose(app, f"{protocol} {addr} port {port}", ", ".join(diff) if baseline else "Observed destination",
-                item=item, replacement=target)
+                item=item, replacement=target,
+                note_key=change_notes.identity(platform, peer, reports.attributes(item), item) if old else None)
 
     # A detector result is independent of every socket in this report.
     signals = set(map(tuple, previous["signals"]))
@@ -222,6 +244,9 @@ def revise(baseline, header, rows, choices, output):
         print(note)
     for change in plan.changes:
         print("Change", change.token, "|", change.action, "|", change.app, change.topic, "|", change.reason)
+        if plan.note(change):
+            for line in change_notes.describe(plan.note(change))[0]:
+                print(" ", line)
         for line in change.details(plan.old):
             print(" ", line)
     if not output:
@@ -234,7 +259,7 @@ def revise(baseline, header, rows, choices, output):
     print(f"Pinned {len(choices)} selected changes. Choose the previous file to roll back.")
 
 
-def save_reviewed(report, baseline, output, choices):
+def save_reviewed(report, baseline, output, choices, edits=None):
     # Re-read both files on save. IDs bind the selected variants and all
     # normalized comparison rows, so a stale screen cannot accept new data.
-    reports.review(report, baseline=baseline, plan_only=True).save(output, choices)
+    reports.review(report, baseline=baseline, plan_only=True).save(output, choices, edits)

@@ -190,6 +190,10 @@ In the dashboard, open **Quick controls → Review pins** or press Command/Ctrl 
 
 Review the proposed action and any coverage gaps. Use Space, Return or **Include** to select individual changes. Filtering keeps earlier choices selected. **Clear choices** resets all pages. **Save new pin…** confirms the selection count, rechecks the input files and refuses to overwrite. The comparison reads files offline. An active watch continues independently. Selecting a pin never changes network permissions or the current watch.
 
+To keep a change under review, select an unaccepted destination during comparison and choose **Note / snooze…**. Add a short private label, an inclusive local end date, or both. Choose **Save new pin…** even if you include zero observations. Use that file with `--baseline` on a later watch. To remove a note or snooze, compare with that file, clear both fields on the same change and save another revision. Including the change also removes its note. Only use trusted pins. A pin can contain up to 128 notes in plaintext. Avoid secrets. Matching notes appear in private comparisons, live terminal output and the dashboard. They stay out of watch files and aggregate exports.
+
+A snooze only quiets the informational destination badge. The Inbox still records the observation. The next matching observation after local midnight following the chosen day can alert again. Matching requires the same platform, collector, watch scope, endpoint, recorded app and owner attributes, parent labels and destination context. Shared hosts and weak owner matches cannot be snoozed. Separate version, Windows decision, coverage, upload and local evidence alerts keep their usual behavior. This control never accepts a change or alters a rule.
+
 Preview a completed live journal against a structured pin from the same platform, collector source, profile, workload and public/local scope. The preview lists each candidate as `Change ID`. To keep specific changes, copy their IDs into a second command. Replace `ID` with the value shown and repeat `--accept-change ID` for additional choices.
 
 ```sh

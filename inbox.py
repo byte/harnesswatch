@@ -35,10 +35,10 @@ class Inbox:
         self.serial = self.evicted = 0
         self.read_through = 0
 
-    def add(self, row, reason, identity=(), lines=(), important=False, count=1):
+    def add(self, row, reason, identity=(), lines=(), important=False, count=1, quiet=False):
         now = time.monotonic()
         app = row["app"] if row["app"] in reports.APPS else "Monitor"
-        key = app, reason, identity
+        key = app, reason, identity, quiet
         prior = self.latest.get(key)
         previous = self.groups.get(prior)
         when = row.get("observed", row["time"])
@@ -52,7 +52,7 @@ class Inbox:
                                          recent=(event, *previous.recent[:MAX_RECENT-1]))
             return
         badge = important
-        if not important and app in self.times and app not in self.muted:
+        if not important and not quiet and app in self.times and app not in self.muted:
             times = self.times[app]
             if len(times) < 3 or now - times[0] >= 60:
                 times.append(now)
@@ -66,7 +66,7 @@ class Inbox:
             self.latest = {k: v for k, v in self.latest.items() if v != removed}
             self.evicted += 1
 
-    def network(self, row, key, changed, notes):
+    def network(self, row, key, changed, notes, quiet=False):
         decision = row["event"] == "DECISION"
         if decision:
             reason = "Windows " + row["outcome"]
@@ -93,7 +93,8 @@ class Inbox:
                  f"Purpose   {dest.get('purpose') or 'unknown'}   ·   {dest.get('confidence') or 'unknown'}",
                  sending, *notes]
         identity = key, reports.owner_label(owner), owner.get("image"), owner.get("version"), tuple(notes)
-        self.add(row, reason, identity, lines, important=decision and row["outcome"] == "blocked")
+        self.add(row, reason, identity, lines, important=decision and row["outcome"] == "blocked",
+                 quiet=quiet and not decision)
 
     def snapshot(self):
         alerts = list(reversed(self.groups.values()))
