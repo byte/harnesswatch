@@ -2,6 +2,11 @@
 
 ## Minimized monitoring
 
+Use `uv run --offline --python 3.13 python -Bu verify_idle.py --seconds 600 --with-evidence` on macOS with Aqua Tk. It minimizes a real event dashboard and generates no connections. The interval starts once minimized and attached. It includes remaining startup work and the measurement callbacks. One-second samples combine the dashboard and direct helpers using Darwin process counters, including reaped child CPU. RSS sums can double-count shared pages and miss peaks between samples. The first ten seconds are also broken out for diagnosis. The verifier returns 2 for incomplete coverage or sampling and 1 for missing the resource target on an otherwise complete run. Short or network-only diagnostics cannot qualify the target.
+
+On macOS 14.7.8, Intel Core i9-9880H at 2.30 GHz, an ordinary passive `--seconds 25 --with-evidence` diagnostic with two helpers covered 25.029 seconds, 25 intervals and peak one-minute load 2.85. CPU averaged 9.004% of one core, 19.794% during the first 10.008 seconds and 1.816% thereafter (0.845% in helpers). Interval CPU p50/p95/p99 was 1.534/33.861/59.474%. Combined sampled RSS p50/p95/p99 was 105.801/105.941/105.941 MiB. The session retained 65 flows with zero unresolved or omitted, eight checked sources at stop, one late first sighting and one uncategorized gap. The verifier exited 2. A preceding 30.044-second diagnostic also exceeded 1% with a 112.250 MiB sampled peak and a gap. Ten-minute minimized qualification remains open.
+
+
 On Intel macOS, `uv run --offline --python 3.13 python -Bu verify_tray.py` confirmed that the minimized dashboard's table snapshot stayed unchanged while the live session recorded 100 receiver-confirmed TCP connections from a disposable OpenCode-named process. Invoking Inbox restored the latest peers. The status item, mute, pause, restart, shutdown and unavailable-tray fallback passed. This verifies the avoided refresh and continued capture. It does not measure combined ten-minute CPU or prove the idle target.
 
 ## Inbox navigation
