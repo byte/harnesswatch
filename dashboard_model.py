@@ -346,6 +346,8 @@ class Session:
                 if group is not None and self.groups.get(index) is group:
                     self.groups.move_to_end(index)
                     group.update(row, changed)
+                    if self.history is not None:
+                        self.history.record(row, group, group)
                 return
             if self.groups.get(index) is not group:
                 group = None
@@ -368,7 +370,7 @@ class Session:
             self.groups.move_to_end(index)
             group.update(row, changed)
         if self.history is not None:
-            self.history.record(row, peer)
+            self.history.record(row, peer, group)
 
     def status(self):
         with self.lock:

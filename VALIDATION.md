@@ -1,5 +1,9 @@
 # Platform validation
 
+## Activity accounting
+
+On Intel macOS, `uv run --offline --python 3.13 python -Bu verify_dashboard.py` matched the chart to all 100 controlled TCP flows and the 59 bytes of subsequent growth. First readings held 41 bytes. The receiver got all 100. `python3 -B -m unittest -q test_activity test_dashboard` passed 19 tests. These include two interleaved owners sharing an address with distinct service and version labels, and consistent totals across three graph widths when a bar includes both complete and interrupted seconds. Labels, versions and interruptions in these tests are controlled inputs.
+
 ## Live process groups
 
 On Intel macOS, `uv run --offline --python 3.13 python -Bu verify_dashboard.py` used two controlled OpenCode-named clients alternating one-byte TCP sends to one loopback receiver. The dashboard showed one destination, two process tokens, 50 flows and 50 bytes per process. TCP growth accounted for 65 bytes and first readings for the remaining 35. The test exercised Return to isolate the destination, owner selection, an empty transition filter, preview from the filtered owner, the 900 × 585 layout, pause, restart and an unavailable reference. `python3 -B -W error::ResourceWarning -m unittest -q` ran 288 tests with one Windows-only skip. Cases include interleaved transfers, partial lineage, reused tokens across coverage intervals and group eviction. No vendor OpenCode process was running at the separate passive check. This run establishes no vendor payload, MCP identity, updater attribution, Windows GUI or Linux GUI behavior.

@@ -3,6 +3,8 @@ from collections import OrderedDict
 from dataclasses import dataclass
 import time
 
+import versions
+
 
 MAX_BUCKETS = 16384
 MAX_SECONDS = 7 * 86400
@@ -51,7 +53,7 @@ class History:
             self.rows.clear()
             self.dropped = 0
 
-    def record(self, row, peer=None):
+    def record(self, row, peer=None, group=None):
         second = int(time.monotonic())
         kind = row["event"]
         if kind == "GAP":
@@ -68,9 +70,12 @@ class History:
                 sent = row["tcp_bytes"]
             else:
                 received = row["tcp_bytes"]
-        owner = row.get("subject", {})
+        # Delta records generally carry no attribution of their own. Use
+        # only the group bound to this flow, never the latest peer owner.
+        owner = group.owner if group else row.get("subject", {})
+        destination = group.destination if group else row.get("destination", {})
         version = owner.get("version")
-        service = row.get("destination", {}).get("service")
+        service = destination.get("service")
         key = second, peer.key, version, service
         old = self.rows.get(key)
         recent = old.recent if old else ()
@@ -91,20 +96,46 @@ class History:
         return now, tuple(self.rows.values()), self.dropped
 
 
-def series(snapshot, app, minutes, width):
-    """Empty buckets stay unknown. A gap is never rendered as a zero."""
+def address(row):
+    _, host, port, _ = row.peer
+    return f"[{host}]:{port}" if ":" in host else f"{host}:{port}"
+
+
+def series(snapshot, app, minutes, width, *, gaps=None, top=None, limit=None):
+    """Filter at receipt-second resolution before merging into display bars."""
     if type(minutes) is not int or not 1 <= minutes <= MAX_SECONDS // 60:
         raise ValueError("invalid range")
     end, rows, _ = snapshot
     first = end - minutes * 60 + 1
     step = max(1, (minutes * 60 + width - 1) // width)
     bins = [{} for _ in range((minutes * 60 + step - 1) // step)]
+    if gaps is None:
+        gaps = {r.second for r in rows if not r.app and r.partial}
+    seen = set()
     for row in rows:
-        if row.second < first or (app and row.app and app != row.app):
+        if not first <= row.second <= end or (app and row.app and app != row.app):
             continue
         cell = bins[(row.second - first) // step]
-        cell.setdefault("rows", []).append(row)
-        cell["partial"] = row.partial or cell.get("partial", False)
+        detail = cell.setdefault("rows", [])
+        detail.append(row)
+        if limit and len(detail) > limit:
+            del detail[0]
+            cell["truncated"] = True
+        marker = row.app, row.version
+        if versions.numeric(row.version) and marker not in seen and len(seen) < 512:
+            seen.add(marker)
+            cell.setdefault("versions", []).append(marker)
+        incomplete = row.partial or row.second in gaps
+        cell["partial"] = incomplete or cell.get("partial", False)
         for field in ("sent", "received", "flows", "blocks"):
-            cell[field] = add(cell.get(field), getattr(row, field))
+            value = getattr(row, field)
+            if incomplete and field in ("sent", "received"):
+                value = None
+            cell[field] = add(cell.get(field), value)
+        if top is not None and not incomplete and (row.sent or row.received):
+            name = row.service or address(row)
+            if name in top or len(top) < MAX_BUCKETS:
+                top[name] += (row.sent or 0) + (row.received or 0)
+            else:
+                cell["rank_limit"] = True
     return first, step, bins

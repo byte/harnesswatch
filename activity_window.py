@@ -3,7 +3,7 @@ from collections import Counter
 import tkinter as tk
 from tkinter import ttk
 
-from activity import series
+from activity import address, series
 from dashboard_model import size
 from reports import APPS
 
@@ -113,8 +113,10 @@ class Chart:
         snapshot = self.session.history_snapshot()
         end, rows, dropped = snapshot
         width = max(graph.winfo_width(), 1)
+        top = Counter()
         try:
-            self.first, self.step, self.bins = series(snapshot, app, int(self.minutes.get()), max(1, width // 6))
+            self.first, self.step, self.bins = series(snapshot, app, int(self.minutes.get()), max(1, width // 6),
+                                                      top=top)
         except ValueError:
             self.bins = []
             self.summary.configure(text="")
@@ -124,9 +126,8 @@ class Chart:
         self.scale = width / len(self.bins)
         state = "Stopped" if self.session.status()["ended"] else "In memory"
         self.note.configure(text=f"{state}   ·   {len(rows):,} buckets across all apps   ·   {dropped:,} rotated   ·   Closing clears this history")
-        peak = max((max(c.get("sent") or 0, c.get("received") or 0) for c in self.bins if not c.get("partial")), default=0)
+        peak = max((max(c.get("sent") or 0, c.get("received") or 0) for c in self.bins), default=0)
         totals = {"sent": None, "received": None}
-        top = Counter()
         flow_count = 0
         blocks = None
         graph.create_line(0, 84, width, 84, fill="#bbccd6")
@@ -139,7 +140,6 @@ class Chart:
                 blocks = (blocks or 0) + cell["blocks"]
             if cell["partial"]:
                 graph.create_rectangle(x, 0, x+self.scale, 168, fill="#f6d7ac", outline="")
-                continue
             for field, sign, color in (("sent", -1, "#086b65"), ("received", 1, "#3266a3")):
                 value = cell[field]
                 if value is None:
@@ -148,9 +148,8 @@ class Chart:
                 if value:
                     graph.create_rectangle(x, 84, x+self.scale-1, 84+sign*max(2, 80*value/peak),
                                            fill=color, outline="")
-            for row in cell["rows"]:
-                if row.sent or row.received:
-                    top[row.service or address(row)] += (row.sent or 0) + (row.received or 0)
+            if cell.get("versions"):
+                graph.create_rectangle(x, 162, x+self.scale-1, 168, fill="#653891", outline="")
             if cell["blocks"]:
                 graph.create_rectangle(x, 0, x+self.scale-1, 5, fill="#a12828", outline="")
         if not peak:
@@ -158,8 +157,8 @@ class Chart:
         block_label = "—" if blocks is None else str(blocks)
         self.caption.configure(text=f"↑ Sent {size(totals['sent'])}    ↓ Received {size(totals['received'])}    ·    "
                                     f"{self.step}s per bar    ·    {flow_count} first observations    ·    {block_label} OS blocks")
-        self.summary.configure(text="Receipt time, oldest to newest. TCP growth or I/O only. Amber marks incomplete intervals. "
-                                    "Blank areas and — can mean missing data. Click a bar or use the arrow keys.")
+        self.summary.configure(text="Receipt time · Amber includes gaps · Purple marks a version first seen in range · Red marks blocks. "
+                                    "TCP growth or I/O only. Blank areas can mean missing data. Click or use arrow keys.")
         i = (self.selected - self.first) // self.step if self.selected is not None else -1
         if not 0 <= i < len(self.bins):
             self.selected = None
@@ -170,11 +169,13 @@ class Chart:
         cell = self.bins[i]
         seconds_ago = end - (self.first + i*self.step)
         lines = [f"{seconds_ago} to {max(0, seconds_ago-self.step+1)} seconds before latest update"]
+        for family, version in cell.get("versions", ()):
+            lines.append(f"First in range   {family}   version {version}")
         if cell.get("partial"):
             lines.append("Partial data excluded from byte totals")
         if not cell:
             lines.append("No observations recorded")
-        if len(cell.get("rows", [])) > 500:
+        if cell.get("truncated") or len(cell.get("rows", [])) > 500:
             lines.append("Showing the latest 500 buckets in this interval")
         for row in cell.get("rows", [])[-500:]:
             if not row.app:
@@ -185,8 +186,3 @@ class Chart:
             lines.append(f"{end-row.second}s ago   {row.app}   {address(row)}   {row.peer[3]}   ↑ {size(row.sent)}   ↓ {size(row.received)}"
                          f"   version {row.version or 'unknown'}{block_info}   recent flow IDs {tokens}")
         self.show("\n".join(lines))
-
-
-def address(row):
-    _, host, port, _ = row.peer
-    return f"[{host}]:{port}" if ":" in host else f"{host}:{port}"

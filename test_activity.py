@@ -1,3 +1,4 @@
+from collections import Counter
 from unittest import TestCase
 from unittest.mock import patch
 
@@ -33,6 +34,39 @@ class HistoryTests(TestCase):
         self.watch.end_history()
         self.assertIsNone(self.watch.history)
         self.assertFalse(self.watch.stop.is_set())
+
+    def test_transfer_labels_follow_each_flow_even_when_owners_overlap(self):
+        self.watch.begin_history()
+        with patch("activity.time.monotonic", return_value=500) as clock:
+            for flow, version, service in ((1, "1.0", "One"), (2, "2.0", "Two")):
+                self.watch.record(dict(self.row, flow=flow, subject={"process": flow, "version": version},
+                                       destination={"service": service}))
+            clock.return_value += 1
+            for flow in (2, 1):
+                self.watch.record(dict(source="events", time=self.row["time"], app="Claude",
+                                       event="TRANSFER", flow=flow, sent_delta=10 * flow))
+            top = Counter()
+            _, _, bins = activity.series(self.watch.history_snapshot(), None, 1, 60, top=top)
+            self.assertEqual(top, {"One": 10, "Two": 20})
+            self.assertEqual(bins[-2]["versions"], [("Claude", "1.0"), ("Claude", "2.0")])
+            self.assertNotIn("versions", bins[-1])
+            self.assertEqual([r.version for r in bins[-1]["rows"]], ["2.0", "1.0"])
+
+    def test_healthy_seconds_count_once_even_when_a_bar_also_contains_a_gap(self):
+        self.watch.begin_history()
+        with patch("activity.time.monotonic", return_value=500) as clock:
+            self.watch.record(self.row)
+            for i in range(3):
+                clock.return_value += 1
+                self.watch.record(dict(self.row, event="TRANSFER", sent_delta=20, discontinuity=i == 2))
+                if i == 1:
+                    self.watch.record(dict(self.row, event="GAP"))
+            for width in (1, 10, 60):
+                top = Counter()
+                _, _, bins = activity.series(self.watch.history_snapshot(), None, 1, width, top=top)
+                self.assertEqual(sum(b.get("sent") or 0 for b in bins), 20)
+                self.assertEqual(top, {"127.0.0.1:5000": 20})
+                self.assertTrue(bins[-1]["partial"])
 
     def test_os_blocks_and_udp_attempts_never_add_bytes(self):
         self.watch.begin_history()
