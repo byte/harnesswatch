@@ -20,6 +20,7 @@ from urllib.parse import parse_qs, urlsplit
 import diagnostics
 import engine
 import localfiles
+import logsignals
 import reports
 import sift_fields
 
@@ -596,6 +597,7 @@ class Evidence:
         self.live_stop = None
         self.tables = {}
         self.offsets = {}
+        self.log_secret = os.urandom(16)
         self.handles = {}
         self.markers = {}
         self.gaps = {}
@@ -615,7 +617,7 @@ class Evidence:
     def __del__(self):
         self.close()
 
-    def gap(self, item, source=None, error=None):
+    def gap(self, item, source=None, error=None, **fields):
         source = source or item
         if isinstance(error, PermissionError):
             self.denied.add(source)
@@ -623,7 +625,7 @@ class Evidence:
             self.denied.discard(source)
         if source not in self.gaps:
             self.gaps[source] = item
-            self.send("GAP", "Monitor", item)
+            self.send("GAP", "Monitor", item, **fields)
 
     def recover(self, source):
         historical = source not in self.ready or source in self.gaps
@@ -713,14 +715,11 @@ class Evidence:
     def logs(self):
         roots = self.home / "Library/Logs"
         jobs = (
-            ("Claude", roots / "Claude/main.log",
-             rb"^\d{4}-\d\d-\d\d .*?\[umber-finch\] worker forked", "Umber Finch worker started"),
-            ("Antigravity", roots / "Antigravity/language_server.log",
-             rb"client\.go:\d+\] Clearcut responded with HTTP code: (\d{3})", "Clearcut HTTP"),
-            ("Amp", self.home / ".cache/amp/logs/cli.log",
-             rb'"message"\s*:\s*"Failed to send telemetry"', "telemetry send failed"),
+            ("Claude", roots / "Claude/main.log", "Umber Finch worker started"),
+            ("Antigravity", roots / "Antigravity/language_server.log", "Clearcut HTTP"),
+            ("Amp", self.home / ".cache/amp/logs/cli.log", "telemetry send failed"),
         )
-        for app, path, pattern, label in jobs:
+        for app, path, label in jobs:
             source = f"{app} log"
             try:
                 active = self.handles.get(path)
@@ -728,7 +727,7 @@ class Evidence:
                 if active:
                     old = os.fstat(active.fileno())
                     if (old.st_dev, old.st_ino) != (st.st_dev, st.st_ino):
-                        self.read_log(active, path, app, pattern, label, False)
+                        self.read_log(active, path, app, label, False)
                         active.close()
                         del self.handles[path]
                         self.offsets.pop(path, None)
@@ -737,28 +736,28 @@ class Evidence:
                 if not active:
                     active = localfiles.reader(self.home, path, st)
                     self.handles[path] = active
-                self.read_log(active, path, app, pattern, label,
+                self.read_log(active, path, app, label,
                               source not in self.ready or source in self.gaps)
                 self.recover(source)
             except OSError as exc:
                 self.gap(f"{app} log unavailable", source, exc)
 
-    def read_log(self, handle, path, app, pattern, label, historical):
-        off = self.offsets.get(path, 0)
-        size = os.fstat(handle.fileno()).st_size
-        if size < off:
-            self.send("GAP", "Monitor", f"{app} log truncated, earlier records may be missing")
-            off, historical = 0, True
-        if size - off > 8_388_608:
-            off = size - 8_388_608
-            self.send("GAP", "Monitor", f"{app} log scan limited to last 8 MiB")
-        handle.seek(off)
-        raw = handle.read(8_388_608)
-        end = raw.rfind(b"\n") + 1
-        self.offsets[path] = off + end
-        matches = collections.Counter(
-            m[1].decode() if m.lastindex else "" for m in
-            re.finditer(pattern, raw[:end], re.MULTILINE))
+    def read_log(self, handle, path, app, label, historical):
+        cursor, matches, reset, omitted, skipped = logsignals.read(
+            handle, app, self.offsets.get(path), self.log_secret)
+        self.offsets[path] = cursor
+        if reset:
+            self.send("GAP", "Monitor", f"{app} log {reset}, earlier records may be missing",
+                      log_change=reset)
+            historical = True
+        if omitted:
+            self.send("GAP", "Monitor", f"{app} log scan limited to last 8 MiB, "
+                      f"{omitted:,} bytes skipped", skipped_bytes=omitted)
+        if skipped:
+            self.gap(f"{app} log skipped {skipped:,} malformed or oversized candidates",
+                     f"{app} log records", skipped_candidates=skipped)
+        else:
+            self.recover(f"{app} log records")
         for code, n in matches.items():
             self.send("HISTORY" if historical else "LOG", app,
                       f"{label} {code} | {n} log records",

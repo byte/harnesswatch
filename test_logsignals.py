@@ -1,0 +1,115 @@
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+import harnesswatch as hw
+import logsignals
+
+
+class LogSignalsTests(unittest.TestCase):
+    def check(self, app, raw):
+        return logsignals.signals(app, raw, 0, len(raw))
+
+    def test_amp_requires_one_top_level_message(self):
+        event = b'"message":"Failed to send telemetry"'
+        raw = b"\n".join((
+            b"{" + event + b"}",
+            b'{"detail":{"nested":{' + event + b'}}}',
+            b'{"message":{' + event + b'}}',
+            b"transcript {" + event + b"}",
+            b'{"message":"not this",' + event + b'}',
+            b"{" + event + b"} trailing",
+            b"{" + event + b"}",
+            b"",
+        ))
+        self.assertEqual(self.check("Amp", raw), ({"": 2}, 2))
+
+    def test_go_status_needs_a_complete_message_prefix_and_valid_code(self):
+        msg = b"client.go:93] Clearcut responded with HTTP code: "
+        header = b"I1231 23:55:00.123456  437 "
+        raw = b"\n".join((
+            header + msg + b"503",
+            b"ERROR: logging before logger.Init: " + header + b"clearcut_" + msg + b"200",
+            b'{"text":"' + msg + b'503"}',
+            b"transcript " + header + msg + b"200",
+            b"fakeclient.go:93] Clearcut responded with HTTP code: 200",
+            msg + b"2000", msg + b"999", msg + b"000", msg + b"503evil", b"",
+        ))
+        self.assertEqual(self.check("Antigravity", raw), ({"503": 1, "200": 1}, 0))
+
+    def test_worker_start_is_not_a_text_mention(self):
+        header = b"2026-12-31 13:10:30.455 [info] "
+        msg = b"[umber-finch] worker forked"
+        raw = b"\n".join((header + msg, header + b"quoted " + msg,
+                          header + msg + b"Elsewhere", msg, b""))
+        self.assertEqual(self.check("Claude", raw), ({"": 1}, 0))
+
+    def test_tail_boundary_cannot_promote_a_substring(self):
+        line = b'{"message":"Failed to send telemetry"}\n'
+        with tempfile.TemporaryFile() as f, patch("logsignals.READ_LIMIT", 2 * len(line)):
+            f.write(b"transcript " + line + line)
+            f.flush()
+            cursor, counts, _, omitted, _ = logsignals.read(f, "Amp", None, b"fixture")
+            self.assertEqual(counts, {"": 1})
+            self.assertEqual(omitted, len(line) + len(b"transcript "))
+            self.assertFalse(logsignals.read(f, "Amp", cursor, b"fixture")[1])
+            f.seek(0)
+            f.write(b"prefix line\n" + line + line)
+            f.truncate()
+            f.flush()
+            self.assertEqual(logsignals.read(f, "Amp", None, b"fixture")[1], {"": 2})
+
+    def test_short_read_does_not_advance_the_cursor(self):
+        with tempfile.TemporaryFile() as f:
+            f.write(b'{"message":"Failed to send telemetry"}\n')
+            f.flush()
+            with patch.object(f, "read", return_value=b""):
+                with self.assertRaises(OSError):
+                    logsignals.read(f, "Amp", None, b"fixture")
+            self.assertEqual(logsignals.read(f, "Amp", None, b"fixture")[1], {"": 1})
+
+    def test_same_inode_longer_rewrite_restarts_as_history_without_leaking_values(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            path = root / ".cache/amp/logs/cli.log"
+            path.parent.mkdir(parents=True)
+            path.write_text('{"message":"ignored"}\n')
+            seen = []
+            reader = hw.Evidence(root, lambda *args, **fields: seen.append((args, fields)))
+            self.addCleanup(reader.close)
+            reader.logs()
+            path.write_text('{"message":"Failed to send telemetry","secret":"CANARY"}\n')
+            reader.logs()
+            reader.logs()
+            self.assertEqual([event[0] for event, _ in seen if event[1] == "Amp"], ["HISTORY"])
+            self.assertEqual(sum(data.get("log_change") == "rewritten" for _, data in seen), 1)
+            self.assertNotIn("CANARY", str(seen) + str(reader.offsets))
+            path.write_bytes(b"")
+            reader.logs()
+            self.assertEqual(sum(data.get("log_change") == "truncated" for _, data in seen), 1)
+            path.write_text('{"message":"Failed to send telemetry"}\n')
+            reader.logs()
+            self.assertEqual([a[0] for a, _ in seen if a[1] == "Amp"], ["HISTORY", "LOG"])
+
+    def test_oversize_or_invalid_candidates_warn_once_and_resume(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            path = root / ".cache/amp/logs/cli.log"
+            path.parent.mkdir(parents=True)
+            path.write_bytes(b'{"message":"Failed to send telemetry","extra":"'
+                             + b"x" * logsignals.RECORD_LIMIT + b'"}\n'
+                             + b'{"message":"Failed to send telemetry", "detail":INVALID}\n')
+            seen = []
+            reader = hw.Evidence(root, lambda *args, **fields: seen.append((args, fields)))
+            self.addCleanup(reader.close)
+            logs = reader.readers()[0]
+            logs()
+            self.assertEqual(reader.health.snapshot()["Amp log"]["state"], "unavailable")
+            with path.open("ab") as f:
+                f.write(b'{"message":"Failed to send telemetry"}\n')
+            logs()
+            self.assertEqual(reader.health.snapshot()["Amp log"]["state"], "checked")
+            self.assertEqual([f["skipped_candidates"] for _, f in seen if "skipped_candidates" in f], [2])
+            self.assertEqual([event[0] for event, _ in seen if event[1] == "Amp"], ["LOG"])
+            self.assertNotIn("INVALID", str(seen))

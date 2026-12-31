@@ -6,7 +6,8 @@ import time
 
 MARKERS = ("umber-finch.json", "umber-finch-2.json", "umber-finch-3.json")
 SOURCES = {
-    "logs": {f"{app} log": (f"{app} log",) for app in ("Claude", "Antigravity", "Amp")},
+    "logs": {f"{app} log": (f"{app} log", f"{app} log records")
+             for app in ("Claude", "Antigravity", "Amp")},
     "statsig": {"Codex Statsig database": ("Codex Statsig database",)},
     "worker_markers": {"Claude marker check": MARKERS},
     "summit": {"Claude storage": ("Claude local storage", "Claude tables")},
