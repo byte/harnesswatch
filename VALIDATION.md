@@ -28,6 +28,20 @@ Bundle versions observed were Claude 20.10192.1, Antigravity 2.43.1 and the shar
 
 Separately, three invocations each of `amp --version`, `codex --version`, `claude --version` and `agy --version` returned success. The local CLI versions were 0.0.1798718440, 0.180.0, 2.1.358 and 1.6.4 respectively. Direct-process TCP snapshots saw no established public peer during any invocation. Existing sessions continued running. These are inconclusive for CLI network behavior and do not cover cold desktop startup or interactive vendor tasks.
 
+### Process-level passive comparison
+
+Run `python3 -B verify_apps.py` for three passive trials with five numeric lsof snapshots each. It starts no vendor applications and sends no prompts. It compares the native helper with independently sampled established public TCP sockets by family, kernel process lifetime, start time, executable UUID when available, local port and remote endpoint. A socket present in multiple snapshots counts once within its trial. It prints aggregate counts only. Status 1 flags a mismatch or observer socket and 2 flags incomplete evidence, including missing application samples or image IDs.
+
+| Trial | Claude | Codex | Amp | Antigravity | Total | Missing image ID |
+|---|---:|---:|---:|---:|---:|---:|
+| 1 | 1/1 | 22/22 | 24/24 | 4/4 | 51/51 | 4 |
+| 2 | 1/1 | 21/21 | 24/24 | 4/4 | 50/50 | 4 |
+| 3 | 1/1 | 21/21 | 24/24 | 3/3 | 49/49 | 3 |
+
+All missing UUIDs belonged to an Antigravity component. An early verifier excluded that component because its UUID was all zeros. The corrected verifier retains those sockets and returns 2. This supports lifetime attribution for those samples only. A separate five-second CLI session labeled six Antigravity FIRST records with missing image IDs and five grouped review entries. Neither the report nor pin contained a zero UUID.
+
+The 15 observer snapshots saw zero Internet sockets on the verifier and event helper. These snapshots can miss short connections and cannot rule out resolver calls or establish the behavior of other programs or CLI modes. Repeated trials can observe the same connection. They do not cover application startup, approved interactive tasks or shutdown.
+
 ## Controlled transport checks
 
 Run the local transport check separately from the watcher. These tests generate real traffic only on loopback, with a dedicated parent-process filter. They do not measure vendor telemetry. The ordinary CLI never runs this workload.
@@ -205,7 +219,7 @@ A healthy 32-second session recorded 83 flows across all four apps and matched a
 - A separate network-only run tracked 354 flows over 604.8 seconds while other loopback tests were active. The command used 84.38 user and 26.20 system CPU seconds and peaked at about 68 MiB RSS as reported by macOS time. This includes startup and compilation. It overlapped the deliberately short process test, and the older helper flagged 49 identity gaps. It was a busy workload, so the proposed idle CPU budget remains unverified.
 - A sampled fallback run recorded 847 socket rows over 16 headers. Across 12 first peers, p50/p95/p99 time from header receipt to notification dispatch was 168/173/173 ms. Header cadence was 996/1179/1179 ms. This omits connections entirely between samples. No sampled completeness claim follows.
 - Pausing a dedicated helper for 6.25 seconds produced a delayed-heartbeat notice and a recovery. The reader continues draining during the grace period and fails if an active source has no heartbeat for 30 seconds.
-- The local regression suite includes 73 tests for the CLI, source failure, process identity, flow state, counters, report permissions, baseline comparisons, cache and WAL evidence, privacy and replay.
+- The local regression suite includes 75 tests for the CLI, source failure, process identity, flow state, counters, report permissions, baseline comparisons, cache and WAL evidence, privacy and replay.
 
 ## Boundaries
 

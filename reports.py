@@ -31,6 +31,14 @@ SIGNALS = {
 }
 
 
+def image_id(value):
+    # Some live macOS executables have no image UUID. Older reports and
+    # pins may contain the all-zero sentinel rather than a null value.
+    if value in (None, "", "00000000-0000-0000-0000-000000000000"):
+        return None
+    return value
+
+
 def valid_signal(app, name):
     if app not in APPS or name not in SIGNALS[app]:
         raise ValueError("invalid report signal")
@@ -211,6 +219,7 @@ class Comparison:
             for item in read(args.baseline):
                 if item.get("event") == "PIN":
                     key(item)
+                    item["image"] = image_id(item.get("image"))
                     self.pinned.append(item)
                 elif item.get("event") == "SIGNALS":
                     if self.reference_evidence is not None or type(item.get("enabled")) is not bool:
@@ -254,7 +263,7 @@ class Comparison:
         identity = fields.get("subject", {})
         row = dict(context, profile=self.profile, workload=self.workload, scope=self.scope,
                    source=source, component=identity.get("component", fields.get("component")),
-                   image=identity.get("image"), version=identity.get("version"))
+                   image=image_id(identity.get("image")), version=identity.get("version"))
         result = changes(self.pinned, peer, row)
         token = (peer, tuple(result))
         if result and token not in self.notified:
@@ -306,7 +315,7 @@ def review(path, pin=None, share=None):
             raise ValueError("invalid report attributes")
         values = dict(app=app, ip=addr, port=port, protocol=proto, source=source,
                       component=identity.get("component", row.get("component")),
-                      image=identity.get("image"), version=identity.get("version"))
+                      image=image_id(identity.get("image")), version=identity.get("version"))
         for field in ("scope", "profile", "workload"):
             values[field] = row.get(field)
         for field in CONTEXT:
@@ -346,7 +355,8 @@ def review(path, pin=None, share=None):
         print(item["app"], item["protocol"], item["ip"], item["port"],
               "| first sightings", item["count"], "|", item["first"], "through", item["last"])
         print("  Owner", item["component"] or "unknown", item["confidence"],
-              "| version", item["version"] or "unknown", "| known parents", item["parents"])
+              "| version", item["version"] or "unknown", "| known parents", item["parents"],
+              "| image ID", "observed" if item["image"] else "unavailable")
         print("  Source", item["source"], "| profile", item["profile"], "| workload", item["workload"])
         print("  Evidence", item["method"], "| expires", item["expires"] or "unknown")
         for field in CONTEXT:

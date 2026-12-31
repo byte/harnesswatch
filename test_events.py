@@ -140,6 +140,16 @@ class EventTests(unittest.TestCase):
         self.assertEqual(self.kinds(), ["GAP", "GAP"])
         self.assertEqual(self.f.watch_failures, 3)
 
+    def test_empty_image_uuid_is_not_an_executable_identity(self):
+        event = row()
+        event["owner"]["image"] = "00000000-0000-0000-0000-000000000000"
+        self.f.accept(event)
+        subject = next(r["subject"] for k, r in self.events if k == "FIRST")
+        self.assertIsNone(subject["image"])
+        self.assertEqual(subject["lifetime"], "kernel unique ID only")
+        self.assertEqual(subject["confidence"], "inferred")
+        self.assertEqual(self.f.counts["missing_image"], 1)
+
     def test_exec_replaces_the_owner_token(self):
         first = row()["owner"]
         one = self.f.subject(first)

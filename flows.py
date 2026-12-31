@@ -4,6 +4,8 @@ from datetime import datetime
 import ipaddress
 import time
 
+from reports import image_id
+
 
 def delta(value, before):
     if value is not None and before is not None and value >= before:
@@ -108,11 +110,13 @@ class Flows:
             parent_token = parent_token or token
             item = self.processes[parent]
             chain.append(item["identity"][2])
+        image = image_id(owner["image"])
+        lifetime = "kernel unique ID and executable image" if image else "kernel unique ID only"
         return dict(component=owner["component"], version=owner["version"],
                     process=self.tokens[name], parent=parent_token,
-                    user_scope="current user", lifetime="kernel unique ID and executable image",
+                    user_scope="current user", lifetime=lifetime,
                     role="shared" if owner["component"] == "shared-host" else "socket-owner",
-                    image=owner["image"], confidence="inferred",
+                    image=image, confidence="inferred",
                     method="recent kernel-path and socket image" if owner.get("retired") else "kernel-path",
                     parents=chain, root=chain[-1] if chain else None)
 
@@ -287,6 +291,9 @@ class Flows:
         label = f"flow {token} | {proto} {peer[0]} port {peer[1]}"
         if old is None:
             subject = self.subject(owner)
+            if not subject["image"]:
+                label += " | image ID unavailable"
+                self.counts["missing_image"] += 1
             age = e.get("ageMs")
             fields["socket_age_ms"] = age
             if not e["initial"] and age is not None and age >= 500:

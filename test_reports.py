@@ -71,6 +71,15 @@ class ReportTests(unittest.TestCase):
                 self.assertIn("event 1", output.getvalue())
                 self.assertNotIn("CANARY", output.getvalue())
 
+    def test_legacy_zero_uuid_is_unavailable_in_review_and_pin(self):
+        self.row["subject"]["image"] = "00000000-0000-0000-0000-000000000000"
+        self.file.write_text(json.dumps(self.row) + "\n")
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            reports.review(self.file, pin=self.pin)
+        self.assertIn("image ID unavailable", output.getvalue())
+        self.assertIsNone(json.loads(self.pin.read_text())["image"])
+
     def test_pin_and_compare(self):
         with contextlib.redirect_stdout(io.StringIO()):
             reports.review(self.file, pin=self.pin)
