@@ -3,6 +3,7 @@ from collections import Counter
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 
+from dashboard import readable
 from activity_recording import Recording
 
 from activity import address, series
@@ -51,12 +52,14 @@ class Chart:
         self.note.pack(side="bottom", fill="x", pady=(8, 0))
         self.caption = ttk.Label(win, text="")
         self.caption.pack(fill="x", pady=(14, 5))
-        self.graph = tk.Canvas(win, height=170, background="#eff4f7", highlightthickness=0, takefocus=True)
+        self.graph = tk.Canvas(win, height=170, background="#eff4f7", highlightthickness=2, takefocus=True,
+                               highlightcolor="#003c98", highlightbackground="#657789")
         self.graph.pack(fill="x")
         self.summary = ttk.Label(win, text="", wraplength=640)
         self.summary.pack(fill="x", pady=8)
         self.detail = tk.Text(win, wrap="word", height=6, padx=10, pady=8, borderwidth=1, state="disabled")
         scrollbar = ttk.Scrollbar(win, command=self.detail.yview)
+        readable(self.detail)
         self.detail.configure(yscrollcommand=scrollbar.set)
         scrollbar.pack(side="right", fill="y")
         self.detail.pack(fill="both", expand=True)

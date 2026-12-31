@@ -25,6 +25,19 @@ class DesktopTests(unittest.TestCase):
         peer, = self.session.snapshot()["peers"]
         return peer
 
+    def test_reading_summary_retains_health_and_marks_truncation(self):
+        title, body = dashboard.reading_summary("Evidence", "Live · events", "3 gaps",
+                                                ["Title risk (redacted)", "x"*1000])
+        self.assertIn("Live · events", title)
+        self.assertTrue(body.startswith("3 gaps\nTitle risk (redacted)"))
+        self.assertTrue(body.endswith("More in the inspector."))
+        self.assertLess(len(body), 700)
+        title, body = dashboard.reading_summary("Coverage", "Unavailable", "Check permissions",
+                                                [], "Waiting for the collector")
+        self.assertIn("Unavailable", title)
+        self.assertIn("Check permissions", body)
+        self.assertIn("Waiting for the collector", body)
+
     def test_attachment_needs_coverage_and_fresh_heartbeat(self):
         self.send("STATUS", coverage={"collector": {"status": "verified"}})
         self.assertEqual(self.session.status()["state"], "Starting")

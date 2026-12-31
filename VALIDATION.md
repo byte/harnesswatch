@@ -1,5 +1,11 @@
 # Platform validation
 
+## Keyboard and reading access
+
+On Intel macOS with Aqua Tk, `uv run --offline --python 3.13 python -Bu verify_dashboard.py` exercised F6, Command + I, stable details across refresh, Escape and Tab in both a live watch and an unavailable collector. The watch counted 100 flows and 100 bytes split between two disposable OpenCode-named processes. At 900 × 585, a window-only rendering showed the selected row with white text on dark blue and the inspector under the table. A focused run of `python3 -B -W error::ResourceWarning -m unittest -q test_dashboard test_tray test_activity test_pin_review test_toolmap test_inbox` passed 46 tests.
+
+A separate in-process AppKit check found AXUnknown with no exposed child controls on the content view of a Tk test window. Command + R on the real dashboard exposed a native sheet with two AXStaticText values and one AXButton. The test checked loopback address and health text during live observation, then separately the unavailable state and recovery text. The OK action dismissed the sheet. This was a programmatic accessibility check. VoiceOver speech and full navigation, other desktop platforms, magnification and operating-system contrast modes remain unqualified.
+
 ## OpenSnitch disabled proposals
 
 On a disconnected Ubuntu 24.04 x86-64 guest, kernel 6.8.0-31, UID 1000, `python3 -Bu verify_opensnitch.py`'s verification function exercised the sampled CLI with 20 held one-byte TCP sends from a disposable OpenCode-named process. The independent loopback receiver and the journal both counted 20. Preview made no file. Export created an owner-only disabled rule with five exact conditions. Overwrite and stale executable metadata checks passed.

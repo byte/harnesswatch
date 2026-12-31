@@ -5,6 +5,7 @@ import threading
 import tkinter as tk
 from tkinter import filedialog, messagebox, simpledialog, ttk
 
+from dashboard import readable
 import change_notes
 
 import pin_review
@@ -147,6 +148,7 @@ class PinWindow:
                               wrap="word", background="#eff4f7", foreground="#182b3d",
                               font=(parent.font, -13), spacing3=4)
         scroll = ttk.Scrollbar(info, command=self.detail.yview)
+        readable(self.detail)
         self.detail.configure(yscrollcommand=scroll.set)
         scroll.pack(side="right", fill="y")
         self.detail.pack(fill="both", expand=True)

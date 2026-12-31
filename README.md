@@ -38,6 +38,10 @@ Files rotate after seven days or 250 MiB, whichever comes first. Expiry runs whi
 
 Use Command on macOS or Ctrl elsewhere with 1–4 for tabs, F for Find, P for Pause or New watch, and W to stop and close. Pause ends collection and leaves the results on screen. New watch clears the view and starts a new session. `--seconds` also leaves results open. Only `--save` requests a report and disables New watch to protect that file. Use `--baseline` to enable Changes only.
 
+Use **F6** or **Shift+F6** to cycle between Find, the table and the detail pane. Command/Ctrl + I focuses the details. While focused, the inspector holds a reading snapshot for the selected row. Escape returns to the table and resumes updating the details. The live header, alerts and collection continue. Stronger selection contrast and keyboard focus outlines are on by default.
+
+Press **Command/Ctrl + R** to open a short reading dialog with the current health and selected row. A screen reader may speak the same private destinations and labels shown in the dashboard. The dialog limits the summary to 640 characters and marks truncation. Dismiss it to resume dashboard updates. Observation runs independently. On the tested Mac the dialog exposed native accessibility text even though the main Tk controls did not. Full screen-reader navigation remains unverified.
+
 The window retains up to 2,048 peer groups, 16,384 flow references, 256 evidence groups, 24 recent events per peer and 100 recent notices. Evicted groups and flow references increase the omitted count. The window refreshes every quarter second independently of capture. It has no background mode, login item, firewall control or plaintext interception. The desktop runtime has been exercised on macOS only.
 
 ## Experimental Linux and Windows watches

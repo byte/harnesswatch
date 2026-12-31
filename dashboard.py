@@ -102,6 +102,31 @@ def alert_text(alert):
             "Recent detections   ·   Newest first", *alert.recent]
 
 
+def reading_summary(view, state, health, lines, empty=""):
+    title = f"HarnessWatch · {state} · {view}"
+    body = "\n".join([health, *(lines or [empty or "No selection"])])
+    if len(body) > 640:
+        body = body[:640].rstrip() + "…\nMore in the inspector."
+    return title, body
+
+
+def readable(widget):
+    """Keep a read-only text area reachable, scrollable and escapable by keyboard."""
+    widget.configure(takefocus=True, highlightthickness=2, highlightcolor="#003c98",
+                     highlightbackground="#657789", selectforeground=PAPER, selectbackground=NAVY)
+
+    def traverse(back):
+        target = widget.tk_focusPrev() if back else widget.tk_focusNext()
+        if target:
+            target.focus_set()
+        return "break"
+
+    widget.bind("<Tab>", lambda _: traverse(False))
+    widget.bind("<Shift-Tab>", lambda _: traverse(True))
+    if sys.platform.startswith("linux"):
+        widget.bind("<ISO_Left_Tab>", lambda _: traverse(True))
+
+
 class Dashboard:
     def __init__(self, root, args, collect):
         self.root = root
@@ -118,6 +143,7 @@ class Dashboard:
         self.snapshot = None
         self.details = {}
         self.visible_detail = None
+        self.reading = None
         self.search = tk.StringVar()
         self.protocol = tk.StringVar(value="All protocols")
         self.changes = tk.BooleanVar()
@@ -145,18 +171,20 @@ class Dashboard:
         self.style = style = ttk.Style(root)
         style.theme_use("clam")
         style.configure(".", font=(self.font, -13), foreground=INK, background=PAPER)
-        style.configure("TButton", borderwidth=1, bordercolor=LINE, relief="flat",
+        style.configure("TButton", borderwidth=1, bordercolor="#657789", relief="flat",
                         lightcolor=PAPER, darkcolor=PAPER, padding=(10, 7))
-        style.map("TButton", background=[("pressed", "#c5e5df"), ("active", WASH)])
+        style.map("TButton", background=[("pressed", "#c5e5df"), ("active", WASH)],
+                  bordercolor=[("focus", "#003c98")], focuscolor=[("focus", "#003c98")])
         style.configure("Selected.TButton", background=TEAL, foreground=PAPER,
                         bordercolor=TEAL, lightcolor=TEAL, darkcolor=TEAL)
-        style.map("Selected.TButton", background=[("active", "#085d59")])
+        style.map("Selected.TButton", background=[("active", "#085d59")], focuscolor=[("focus", PAPER)])
         style.configure("Treeview", background=PAPER, fieldbackground=PAPER, rowheight=34,
                         borderwidth=0, font=(self.font, -13))
-        style.map("Treeview", foreground=[("selected", INK)], background=[("selected", "#c8eee4")])
+        style.map("Treeview", foreground=[("selected", PAPER)],
+                  background=[("selected", "focus", "#003c98"), ("selected", NAVY)])
         style.configure("Treeview.Heading", padding=(6, 8), relief="flat",
                         background=WASH, foreground=MUTED, font=(self.font, -12, "bold"))
-        style.configure("TEntry", padding=6, fieldbackground=PAPER)
+        style.configure("TEntry", padding=6, fieldbackground=PAPER, bordercolor="#657789")
         style.configure("TCombobox", padding=5)
         top = tk.Frame(root, bg=NAVY, padx=20, pady=15)
         top.pack(fill="x")
@@ -263,6 +291,10 @@ class Dashboard:
                             highlightthickness=1, highlightbackground=LINE, highlightcolor=TEAL)
         scroll = ttk.Scrollbar(inspector, command=self.text.yview)
         self.text.configure(yscrollcommand=scroll.set)
+        readable(self.text)
+        self.text.bind("<FocusIn>", self.begin_reading)
+        self.text.bind("<FocusOut>", self.end_reading)
+        self.text.bind("<Escape>", lambda _: self.table.focus_set())
         self.text.tag_configure("title", font=(self.font, -15, "bold"), spacing3=7, foreground=TEAL)
         scroll.pack(side="right", fill="y")
         self.text.pack(fill="both", expand=True)
@@ -271,12 +303,46 @@ class Dashboard:
         for var in (self.search, self.protocol, self.changes):
             var.trace_add("write", lambda *_: self.refresh())
         modifier = "Command" if sys.platform == "darwin" else "Control"
-        for key, action in (("f", self.search_box.focus_set), ("p", self.toggle), ("w", self.close),
+        root.bind("<F6>", self.move_focus)
+        root.bind("<Shift-F6>", lambda e: self.move_focus(e, -1))
+        for key, action in (("i", self.text.focus_set), ("r", self.read_selection), ("f", self.search_box.focus_set),
+                            ("p", self.toggle), ("w", self.close),
                             ("k", self.quick), ("b", self.review_pins)):
             root.bind(f"<{modifier}-{key}>", lambda _, fn=action: fn())
         for i, tab in enumerate(TABS, 1):
             root.bind(f"<{modifier}-{i}>", lambda _, name=tab: self.switch(name))
         self.switch(self.view)
+
+    def read_selection(self):
+        # Tk's own controls can expose no accessible text on macOS. Request
+        # a standard system dialog only on explicit input. Capture runs separately.
+        from tkinter import messagebox
+        selected = self.table.selection()
+        item = selected[0] if selected else None
+        lines = self.details[item][1]() if item in self.details else []
+        title, body = reading_summary(self.view, self.badge.cget("text"), self.footer.cget("text"),
+                                      lines, self.empty.cget("text"))
+        messagebox.showinfo(title="HarnessWatch", message=title, detail=body, parent=self.root)
+
+    def move_focus(self, event, step=1):
+        areas = (self.search_box, self.table, self.text)
+        i = areas.index(event.widget) if event.widget in areas else (0 if step < 0 else -1)
+        areas[(i + step) % len(areas)].focus_set()
+        return "break"
+
+    def begin_reading(self, event):
+        if self.closing or self.reading is not None:
+            return
+        selected = self.table.selection()
+        item = selected[0] if selected else None
+        self.reading = (self.view, item)
+        self.inspect()
+
+    def end_reading(self, event=None):
+        if self.reading is not None:
+            self.reading = None
+            if not self.closing:
+                self.inspect()
 
     def quick(self):
         if self.closing:
@@ -394,6 +460,7 @@ class Dashboard:
         self.pause.configure(state="disabled")
 
     def clear_table(self):
+        self.reading = None
         self.details.clear()
         self.table.delete(*self.table.get_children())
         self.inspect()
@@ -600,17 +667,25 @@ class Dashboard:
         selected = self.table.selection()
         item = selected[0] if selected else None
         self.preview_button.configure(state="normal" if self.selected_peer() else "disabled")
+        if self.reading and self.reading != (self.view, item):
+            self.reading = None
+        if self.reading and self.visible_detail and self.visible_detail[0] == self.reading:
+            return
         lines = self.details[item][1]() if item in self.details else [
             "Observation only", "No network rules are active in HarnessWatch. Select a row to inspect its evidence."]
-        current = item, lines
+        if self.reading:
+            lines = [f"{self.view}   ·   Reading snapshot   ·   Escape returns to live details",
+                     self.badge.cget("text"), self.footer.cget("text"), *lines]
+        current = self.reading or item, lines
         if self.visible_detail == current:
             return
-        pos = self.text.yview()[0] if self.visible_detail and item == self.visible_detail[0] else 0
+        pos = self.text.yview()[0] if self.visible_detail and current[0] == self.visible_detail[0] else 0
         self.visible_detail = current
         self.text.configure(state="normal")
         self.text.delete("1.0", "end")
         self.text.insert("end", lines[0] + "\n", "title")
         self.text.insert("end", "\n".join(lines[1:]))
+        self.text.mark_set("insert", "1.0")
         self.text.configure(state="disabled")
         self.text.yview_moveto(pos)
 
@@ -644,8 +719,8 @@ class Dashboard:
         self.clock.configure(text=clock)
         scope = "Report requested" if self.args.save else "In memory only"
         if self.chart and self.chart.job:
-            state = self.chart.job.status()[0]
-            scope = "Saving activity" if state in ("Recording", "Saving") else "Activity file · " + state
+            file_state = self.chart.job.status()[0]
+            scope = "Saving activity" if file_state in ("Recording", "Saving") else "Activity file · " + file_state
             if self.args.save:
                 scope += " + report"
         reference = "Comparing baseline" if self.args.baseline else "No baseline"

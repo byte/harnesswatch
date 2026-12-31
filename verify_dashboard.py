@@ -34,6 +34,28 @@ def exercise(client, failure=False, tools=None):
         ui.choose("OpenCode")
         ui.search.set("127.0.0.1")
 
+        def keyboard(expected):
+            ui.search_box.focus_force()
+            root.update()
+            for before, after in ((ui.search_box, ui.table), (ui.table, ui.text)):
+                before.event_generate("<F6>")
+                root.update()
+                assert root.focus_get() == after
+            snapshot = ui.text.get("1.0", "end")
+            assert "Reading snapshot" in snapshot and expected in snapshot
+            ui.refresh()
+            assert ui.text.get("1.0", "end") == snapshot
+            ui.text.event_generate("<Escape>")
+            root.update()
+            assert root.focus_get() == ui.table and "Reading snapshot" not in ui.text.get("1.0", "end")
+            ui.table.event_generate("<Command-i>" if sys.platform == "darwin" else "<Control-i>")
+            root.update()
+            assert root.focus_get() == ui.text
+            ui.text.event_generate("<Tab>")
+            root.update()
+            assert root.focus_get() != ui.text and ui.reading is None
+            print("Keyboard reading and exit", expected)
+
         def check():
             state = ui.session.status()["state"]
             if time.monotonic() - start > 12:
@@ -41,6 +63,7 @@ def exercise(client, failure=False, tools=None):
             if failure:
                 if state == "Unavailable" and ui.footer.cget("text").startswith("Check"):
                     assert str(client.parent) not in ui.footer.cget("text")
+                    keyboard("Unavailable")
                     stages.append("unavailable")
                     return ui.close()
             elif not stages and state in ("Live", "Degraded") and ui.session.ready:
@@ -70,6 +93,7 @@ def exercise(client, failure=False, tools=None):
                         assert ui.table.bbox(item) and ui.text.winfo_ismapped()
                         assert "Latest owner" in ui.text.get("1.0", "end")
                         assert peer.flows == total == 100
+                        keyboard("Latest owner")
                         print(peer.flows, "flows,", total, "bytes, state", state,
                               "geometry", root.winfo_geometry(), "row", ui.table.bbox(item))
                         chart = ui.chart

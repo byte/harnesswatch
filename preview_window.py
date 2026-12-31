@@ -3,6 +3,7 @@ from pathlib import Path
 import tkinter as tk
 from tkinter import filedialog, ttk
 
+from dashboard import readable
 import policy
 
 
@@ -55,6 +56,7 @@ class Preview:
                               padx=10, pady=8, bg="#eff4f7", fg="#182b3d", font=(parent.font, -13))
         scroll = ttk.Scrollbar(win, command=self.detail.yview)
         scroll.pack(side="right", fill="y")
+        readable(self.detail)
         self.detail.configure(yscrollcommand=scroll.set)
         self.detail.pack(fill="both", expand=True)
         for var in (self.action, self.address, self.port, self.family):
