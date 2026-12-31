@@ -2,6 +2,7 @@
 import argparse
 from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor
+import ctypes
 from dataclasses import dataclass
 import ipaddress
 import os
@@ -12,9 +13,17 @@ import uuid
 
 from eventsource import buffered, helper, stream
 from harnesswatch import classify, remote
-from macos import processes
+from macos import process_identity, processes
 from reports import APPS, bundle_function
 from versions import numeric
+
+
+def identity(pid):
+    """Read a controlled client's lifetime before the test opens a socket."""
+    result = process_identity(ctypes.CDLL("/usr/lib/libproc.dylib"), pid)
+    if result is None:
+        raise RuntimeError("test client identity unavailable")
+    return result
 
 
 def owners():

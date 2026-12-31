@@ -1,10 +1,30 @@
 """Timing, identity and output safety of the passive macOS comparison."""
 from contextlib import redirect_stdout
 from io import StringIO
+import os
+import sys
 import unittest
 from unittest.mock import patch
 
 import verify_apps as check
+
+
+class ClientIdentityTests(unittest.TestCase):
+    def test_verifiers_reject_unavailable_client_identity(self):
+        import verify_exit
+        import verify_proxy
+        with patch("verify_apps.ctypes.CDLL"), patch("verify_apps.process_identity", return_value=None):
+            for verifier in (verify_exit, verify_proxy):
+                with self.assertRaisesRegex(RuntimeError, "identity unavailable"):
+                    verifier.identity(os.getpid())
+
+    @unittest.skipUnless(sys.platform == "darwin", "requires macOS libproc")
+    def test_verifiers_observe_matching_live_lifetime(self):
+        import verify_exit
+        import verify_proxy
+        current = verify_exit.identity(os.getpid())
+        self.assertGreater(current[0], 0)
+        self.assertEqual(verify_proxy.identity(os.getpid()), current)
 
 
 class PassiveComparisonTests(unittest.TestCase):

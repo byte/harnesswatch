@@ -1,5 +1,11 @@
 # Platform validation
 
+## Controlled identity checks
+
+Commit 98cc01e moved the process identity lookup into the macOS adapter but dropped an entry point used by two verification scripts. The verifier now reuses the adapter lookup on the test child before socket creation and fails explicitly if it is unavailable. This reference is independent of the native event helper, though it shares the sampled adapter's interpretation of the kernel structure.
+
+On Intel macOS 14.7.8, `python3 -Bu verify_exit.py --count 40` matched 39/40 immediate waits and 40/40 delayed waits. No extra sockets or incorrect matches were observed. One live reference matched, the cold and changed-image controls were withheld, and three name-only notices could not be assigned to individual sends. Exit 2 reflects the unresolved immediate send. `python3 -Bu verify_proxy.py` checked 20 clients and found all 15 expected owners without issues. These are controlled loopback tests. `python3 -B -m unittest -q test_verify_apps` passed seven tests, including both clients' identity lookup paths.
+
 ## Sampled executable changes
 
 On Intel macOS 14.7.8, `python3 -Bu verify_exec.py --sampled` runs two disposable clients through the live nettop fallback. Each trial keeps the same PID, process start and TCP socket across an executable change. A receiver verifies 3 bytes before the change, 10 after it and 5 later. On 0e6d06b, the same-name case yielded a single first reading of 3 and two increases of 10 and 5 with no identity break.
