@@ -176,6 +176,7 @@ class ReportTests(unittest.TestCase):
         with contextlib.redirect_stdout(io.StringIO()) as out:
             reports.review(self.file, pin=self.pin)
         self.assertIn("Model catalog GET models.dev/api.json failed", out.getvalue())
+        self.assertIn("Diagnostic timestamps unavailable", out.getvalue())
         self.assertNotIn("CANARY", self.pin.read_text())
         self.assertIn("OpenCode", self.pin.read_text())
         with self.assertRaises(ValueError):
@@ -185,12 +186,14 @@ class ReportTests(unittest.TestCase):
         first = dict(self.row, app="OpenCode")
         rows = [first, dict(self.row, event="STATUS", evidence_enabled=True)]
         for signal in reports.OPENCODE:
-            rows.append(dict(first, event="LOG", signal=signal, entries=1))
+            rows.append(dict(first, event="LOG", signal=signal, entries=1,
+                             earliest_record="2026-01-02T10:00:00Z", latest_record="2026-01-02T10:00:00Z"))
             with self.assertRaises(ValueError):
                 reports.valid_signal("Claude", signal)
         self.file.write_text("".join(json.dumps(row) + "\n" for row in rows))
         with contextlib.redirect_stdout(io.StringIO()) as out:
             reports.review(self.file, pin=self.pin)
+        self.assertIn("Diagnostic timestamps 2026-01-02T10:00:00+00:00", out.getvalue())
         for signal, label in reports.OPENCODE.items():
             self.assertIn(label, out.getvalue())
             self.assertIn(signal, self.pin.read_text())

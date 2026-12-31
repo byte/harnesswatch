@@ -48,6 +48,18 @@ class LogSignalsTests(unittest.TestCase):
                  b'message="File read" file=telemetry.js', b""]
         self.assertEqual(self.check("OpenCode", b"\n".join(lines)), ({"catalog-fetch-failed": 1}, 0))
 
+    def test_opencode_ranges_only_cover_matching_valid_records(self):
+        line = (b'timestamp=2026-01-02T00:00:00.123Z level=ERROR run=abcdef12 '
+                b'message="Failed to fetch models.dev" cause="Cause([Fail(HttpClientError: '
+                b'Transport error (GET https://models.dev/api.json) CANARY"\n')
+        dates = {}
+        data = (line + line.replace(b"01-02", b"01-01") + line.replace(b"01-02", b"02-31")
+                + line.replace(b"01-02", b"03-01").replace(b"GET", b"POST"))
+        self.assertEqual(logsignals.signals("OpenCode", data, 0, len(data), dates),
+                         ({"catalog-fetch-failed": 2}, 1))
+        self.assertEqual(dates, {"catalog-fetch-failed": ("2026-01-01T00:00:00.123Z",
+                                                         "2026-01-02T00:00:00.123Z")})
+
     def test_opencode_share_lifecycle_private_and_not_replayed(self):
         header = b'timestamp=2026-01-01T00:00:00.123Z level=INFO run=abcdef12 message='
         session = b' sessionID=ses_000000123456CANARY12345678'
@@ -86,6 +98,8 @@ class LogSignalsTests(unittest.TestCase):
                 ("LOG", "share-remove", 1)])
             self.assertNotIn("CANARY", str(seen) + str(reader.offsets))
             self.assertIn("delivery unknown", seen[1][1])
+            self.assertIn("logged 2026-01-01T00:00:00.123Z", seen[1][1])
+            self.assertEqual(seen[1][2]["latest_record"], "2026-01-01T00:00:00.123Z")
             self.assertIn("removal unconfirmed", seen[-1][1])
 
     def test_worker_start_is_not_a_text_mention(self):

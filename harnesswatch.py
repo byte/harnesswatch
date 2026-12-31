@@ -787,8 +787,9 @@ class Evidence:
                 self.gap(f"{app} log unavailable", source, exc)
 
     def read_log(self, handle, path, app, label, historical):
+        dates = {}
         cursor, matches, reset, omitted, skipped = logsignals.read(
-            handle, app, self.offsets.get(path), self.log_secret)
+            handle, app, self.offsets.get(path), self.log_secret, dates)
         self.offsets[path] = cursor
         if reset:
             self.send("GAP", "Monitor", f"{app} log {reset}, earlier records may be missing",
@@ -803,8 +804,13 @@ class Evidence:
         else:
             self.recover(f"{app} log records")
         for code, n in matches.items():
+            timing = {}
             if app == "OpenCode":
                 signal, description, status = code, reports.OPENCODE[code], None
+                first, last = dates[code]
+                span = first if first == last else f"{first} through {last}"
+                description += f" | logged {span}"
+                timing = dict(earliest_record=first, latest_record=last)
             else:
                 signal = {"Amp": "telemetry-failure", "Claude": "finch-worker",
                           "Antigravity": "clearcut-response"}[app]
@@ -812,7 +818,7 @@ class Evidence:
                 description = f"{label} {code}".rstrip()
             self.send("HISTORY" if historical else "LOG", app,
                       f"{description} | {n} log records",
-                      signal=signal, response_status=status, entries=n)
+                      signal=signal, response_status=status, entries=n, **timing)
 
     def statsig(self):
         import statsig

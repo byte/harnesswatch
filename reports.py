@@ -637,7 +637,7 @@ class EvidenceTimes:
         if row["signal"] in SIFT_KEYS:
             self.basis = "Cache file modification times"
             low, high = row.get("oldest_file"), row.get("newest_file")
-        elif row["signal"] in STATSIG.values():
+        elif row["signal"] in STATSIG.values() or row["signal"] in OPENCODE:
             self.basis = "Diagnostic timestamps"
             low, high = row.get("earliest_record"), row.get("latest_record")
             missing = row.get("undated", 0)

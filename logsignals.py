@@ -1,5 +1,6 @@
 """Bounded recognition of specific local diagnostic records, never substring alerts."""
 from collections import Counter
+from datetime import datetime
 import hashlib
 import json
 import os
@@ -68,7 +69,7 @@ def message_only(pairs):
     return result is True
 
 
-def signals(app, raw, start, end):
+def signals(app, raw, start, end, dates=None):
     counts = Counter()
     skipped = 0
     marker = MARKERS[app]
@@ -96,7 +97,17 @@ def signals(app, raw, start, end):
         elif app == "OpenCode":
             signal = opencode_signal(line)
             if signal:
+                # Both recognizers require the same fixed-width UTC prefix.
+                stamp = line[10:34].decode("ascii")
+                try:
+                    datetime.fromisoformat(stamp[:-1])
+                except ValueError:
+                    skipped += 1
+                    continue
                 counts[signal] += 1
+                if dates is not None:
+                    first, last = dates.get(signal, (stamp, stamp))
+                    dates[signal] = min(first, stamp), max(last, stamp)
         elif app == "Claude":
             if WORKER.match(line):
                 counts[""] += 1
@@ -117,7 +128,7 @@ def boundary(handle, offset, secret):
     return hashlib.blake2s(fragment, key=secret, digest_size=16).digest()
 
 
-def read(handle, app, prior, secret):
+def read(handle, app, prior, secret, dates=None):
     """Return the cursor, counts and explicit coverage exceptions."""
     offset, before = prior or (0, None)
     size = os.fstat(handle.fileno()).st_size
@@ -141,7 +152,7 @@ def read(handle, app, prior, secret):
         raise OSError("short log read")
     end = data.rfind(b"\n") + 1
     start = data.find(b"\n") + 1 if partial else 0
-    counts, skipped = signals(app, data, start, end)
+    counts, skipped = signals(app, data, start, end, dates)
     cursor = at + end if end else offset
     tag = boundary(handle, cursor, secret) if cursor else None
     if end and os.pread(handle.fileno(), min(end, 128), cursor - min(end, 128)) != data[max(0, end-128):end]:
