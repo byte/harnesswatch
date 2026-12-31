@@ -23,7 +23,7 @@ def endpoint(value, v6):
 
 def candidate(image):
     app = NAMES.get(image.rsplit("/", 1)[-1])
-    if not app and re.fullmatch(r".*/\.local/share/claude/versions/\d+\.\d+\.\d+", image):
+    if not app and re.search(r"/\.local/share/claude/versions/[0-9]+\.[0-9]+\.[0-9]+\Z", image):
         app = "Claude"
     return app
 

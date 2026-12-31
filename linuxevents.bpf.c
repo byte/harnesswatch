@@ -9,7 +9,7 @@
 struct net { struct { __u32 inum; } ns; };
 struct nsproxy { struct net *net_ns; };
 struct inode { unsigned long i_ino; };
-struct dentry { struct { const unsigned char *name; } d_name; };
+struct dentry { struct dentry *d_parent; struct { const unsigned char *name; } d_name; };
 struct file { struct inode *f_inode; struct { struct dentry *dentry; } f_path; };
 struct mm_struct { struct file *exe_file; };
 typedef struct { __u32 val; } kuid_t;
@@ -62,6 +62,42 @@ static __always_inline int family(const char *s)
     return 0;
 }
 
+static __always_inline struct dentry *parent_name(struct dentry *child, char *name, int len)
+{
+    struct dentry *parent = BPF_CORE_READ(child, d_parent);
+    const unsigned char *base = BPF_CORE_READ(parent, d_name.name);
+    if (bpf_probe_read_kernel_str(name, len, base) <= 0) return 0;
+    return parent;
+}
+
+/* Resolve the numeric native Claude CLI image at the hook. Parent names
+   are checked in-kernel only and never leave the observer. */
+static __always_inline int claude_release(struct dentry *entry, const char *s, int n)
+{
+    if (n < 6 || n >= 16 || s[0] < '0' || s[0] > '9') return 0;
+    int dots = 0, digit = 0;
+#pragma clang loop unroll(disable)
+    for (int i = 0; i < 15; i++) {
+        if (i >= n - 1) break;
+        if (s[i] >= '0' && s[i] <= '9') {
+            digit = 1;
+        } else if (s[i] == '.' && digit && dots < 2) {
+            dots++;
+            digit = 0;
+        } else return 0;
+    }
+    if (!digit || dots != 2) return 0;
+    char part[12] = {};
+    entry = parent_name(entry, part, sizeof(part));
+    if (!entry || __builtin_memcmp(part, "versions", 9)) return 0;
+    entry = parent_name(entry, part, sizeof(part));
+    if (!entry || __builtin_memcmp(part, "claude", 7)) return 0;
+    entry = parent_name(entry, part, sizeof(part));
+    if (!entry || __builtin_memcmp(part, "share", 6)) return 0;
+    entry = parent_name(entry, part, sizeof(part));
+    return entry && !__builtin_memcmp(part, ".local", 7);
+}
+
 static __always_inline int observe(struct sock *sk, void *flow, int udp_version,
                                    struct sk_buff *skb, char op, int amount)
 {
@@ -81,17 +117,19 @@ static __always_inline int observe(struct sock *sk, void *flow, int udp_version,
         return 0;
 
     struct file *exe = BPF_CORE_READ(task, mm, exe_file);
-    const unsigned char *base = BPF_CORE_READ(exe, f_path.dentry, d_name.name);
+    struct dentry *entry = BPF_CORE_READ(exe, f_path.dentry);
+    const unsigned char *base = BPF_CORE_READ(entry, d_name.name);
     char name[16] = {};
-    if (bpf_probe_read_kernel_str(name, sizeof(name), base) <= 0)
-        return 0;
+    int len = bpf_probe_read_kernel_str(name, sizeof(name), base);
+    if (len <= 0) return 0;
     int app = family(name);
-    if (!app) return 0;
+    if (!app && !claude_release(entry, name, len)) return 0;
 
     struct losses *loss = bpf_map_lookup_elem(&lost, &zero);
     if (!loss) return 0;
     struct target t = {};
-    t.app = app;
+    t.app = app ? app : 1;
+    if (!app) __builtin_memcpy(t.release, name, sizeof(name));
     t.operation = op;
     t.amount = amount;
     t.time = bpf_ktime_get_ns();

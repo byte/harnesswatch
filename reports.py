@@ -940,10 +940,17 @@ def review(path, pin=None, share=None):
                 raise ValueError("invalid report Windows decision")
         elif kind in ("TARGET", "TCP_IO"):
             direction = "inbound" if row.get("operation") == "read" else "outbound"
+            version = identity.get("version")
+            version_path = (owner_method == "Linux version path" and app == "Claude"
+                            and identity.get("component") == "Claude version path candidate"
+                            and identity.get("confidence") == "inferred"
+                            and isinstance(version, str) and len(version) <= 14
+                            and re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version))
+            plain = (owner_method == "Linux kernel executable name" and version is None
+                     and identity.get("confidence") == "name-only")
             if (source != "events" or row.get("direction") != direction or flow is not None
                     or ("operation" in row) != (kind == "TCP_IO")
-                    or row.get("outcome") != "unknown" or identity.get("confidence") != "name-only"
-                    or owner_method != "Linux kernel executable name"
+                    or row.get("outcome") != "unknown" or not (plain or version_path)
                     or any(k in row for k in ("first_sent", "first_received", "sent_delta", "received_delta"))):
                 raise ValueError("invalid report Linux target")
         elif owner_method not in ("kernel-path", "sampled kernel path", "exit snapshot and recent CLI image",

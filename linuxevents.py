@@ -4,6 +4,7 @@ import datetime as dt
 import ipaddress
 import os
 from pathlib import Path
+import re
 import select
 import stat
 import subprocess
@@ -17,6 +18,8 @@ from flows import scoped_peer
 HELPER = Path("/usr/libexec/harnesswatch-events")
 APPS = {1: "Claude", 2: "Codex", 3: "Amp", 4: "Antigravity", 5: "OpenCode"}
 METHOD = "Linux kernel executable name"
+TCP_IO = (b"R2T", b"R3T")
+VERSIONED = (b"R3", b"R3T")
 
 
 def coverage(observed=(), ready=False, version=b"R"):
@@ -32,12 +35,14 @@ def coverage(observed=(), ready=False, version=b"R"):
         caps[proto] = cell("verified" if proto in observed else "untested", "target observed at kernel hook")
     for key in ("open", "close", "bytes"):
         caps[key] = cell("unavailable", "no socket inventory or lifecycle")
-    if version in (b"R2", b"R2T"):
+    if version in VERSIONED:
+        caps["owner"]["reason"] = "current user and net namespace, basename or Claude version path"
+    if version != b"R":
         caps["bytes"] = cell("verified" if "measured" in observed else "untested",
-                             ("TCP write/read returns and UDP attempted lengths" if version == b"R2T"
+                             ("TCP write/read returns and UDP attempted lengths" if version in TCP_IO
                               else "UDP attempted lengths only, TCP byte hooks unavailable"))
     for name, available, reason in (
-        ("tcp-bytes", version == b"R2T", "positive TCP read and write returns"),
+        ("tcp-bytes", version in TCP_IO, "positive TCP read and write returns"),
         ("udp-bytes", version != b"R", "outbound attempted UDP data lengths"),
     ):
         state = ("verified" if name in observed else "untested") if available else "unavailable"
@@ -78,6 +83,13 @@ def helper():
 
 def target(parts, include_local, version_tag=b"R"):
     op = parts[0]
+    release = None
+    if version_tag in VERSIONED and len(parts) == 13:
+        release = parts[-1]
+        if (parts[1] != "1" or len(release) > 14
+                or not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", release)):
+            raise ValueError
+        parts = parts[:-1]
     amount = -1
     if version_tag != b"R":
         amount = int(parts[-1])
@@ -92,9 +104,9 @@ def target(parts, include_local, version_tag=b"R"):
         raise ValueError
     name = APPS[app]
     transport = {6: "tcp", 17: "udp"}[proto]
-    extra = {}
+    extra = {"release": release} if release else {}
     if op in ("W", "D"):
-        if version_tag != b"R2T" or proto != 6 or not 0 < amount < 2**31:
+        if version_tag not in TCP_IO or proto != 6 or not 0 < amount < 2**31:
             raise ValueError
         extra.update(operation="write" if op == "W" else "read", tcp_bytes=amount)
     elif op == "U":
@@ -144,7 +156,7 @@ def feed(proc, seconds, stopping, include_local):
                     raise ValueError
                 parts = raw.decode("ascii").split()
                 if not ready:
-                    if raw not in (b"R", b"R2", b"R2T"):
+                    if raw not in (b"R", b"R2", b"R2T", *VERSIONED):
                         raise ValueError
                     ready = True
                     version = raw
@@ -212,10 +224,11 @@ def watch(monitor, seconds):
                 if kind == "ready":
                     ready = True
                     version = item.get("version", b"R")
-                    meter = {b"R": "legacy helper, bytes unavailable",
-                             b"R2": "UDP attempted sizes, TCP byte hooks unavailable",
-                             b"R2T": "TCP reads and writes, UDP attempted sizes"}[version]
-                    status(f"LIVE events | Linux | {meter} | executable name only"
+                    meter = ("legacy helper, bytes unavailable" if version == b"R" else
+                             "TCP reads and writes, UDP attempted sizes" if version in TCP_IO else
+                             "UDP attempted sizes, TCP byte hooks unavailable")
+                    identity = "executable name or Claude version path" if version in VERSIONED else "executable name only"
+                    status(f"LIVE events | Linux | {meter} | {identity}"
                            " | current user and network namespace | no payloads or delivery proof")
                 elif kind == "pulse":
                     if time.monotonic() - last >= 30:
@@ -257,19 +270,25 @@ def watch(monitor, seconds):
                     owner = dict(component="Linux event candidate", confidence="name-only", method=METHOD,
                                  process=processes[lifetime], lifetime="process start and executable inode",
                                  user_scope="current user", role="candidate")
+                    release = item.pop("release", None)
+                    basis = "name only"
+                    if release:
+                        owner.update(component="Claude version path candidate", confidence="inferred",
+                                     method="Linux version path", version=release)
+                        basis = f"version path {release}"
                     common = dict(subject=owner, outcome="unknown", time_basis="Linux monotonic estimate")
                     if "operation" in item:
                         write = item["operation"] == "write"
                         verb = "written to" if write else "read from"
                         monitor.send("TCP_IO", app, f"{change}{proto} {item['tcp_bytes']:,} B {verb}"
-                                     f" {ip} port {port} | name only | socket I/O",
+                                     f" {ip} port {port} | {basis} | socket I/O",
                                      direction="outbound" if write else "inbound", **common, **item)
                     else:
                         action = "connect" if proto.startswith("tcp") else "send"
                         if "udp_attempted_bytes" in item:
                             action += f" {item['udp_attempted_bytes']:,} B"
                         monitor.send("TARGET", app, f"{change}{proto} {action} attempt to {ip} port {port}"
-                                     " | name only | delivery unknown", direction="outbound", **common, **item)
+                                     f" | {basis} | delivery unknown", direction="outbound", **common, **item)
         status(f"Linux tracing stopped | {attempts()} attempts")
     except engine.Unavailable as exc:
         monitor.send("GAP", "Monitor", f"{exc} | no settings changed", missing_flows=None)

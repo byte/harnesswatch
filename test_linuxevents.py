@@ -28,6 +28,48 @@ class LinuxEventsTests(unittest.TestCase):
                 patch.object(events.os, "read", side_effect=[*chunks, b""]):
             return list(events.feed(proc, 0, lambda: True, False))
 
+    def test_numeric_claude_image_only_on_supported_helpers(self):
+        parts = (frame(app=1).replace("E ", "U ") + " 1 2.1.234").split()
+        self.assertEqual(events.target(parts, False, b"R3T")["release"], "2.1.234")
+        for bad in ("01", "1.2.3.4", "BAD", "1.2.X", "1.2.12345678901", "1..2"):
+            with self.assertRaises(ValueError):
+                events.target(parts[:-1] + [bad], False, b"R3T")
+        with self.assertRaises(ValueError):
+            events.target(parts, False, b"R2T")
+        parts[1] = "2"
+        with self.assertRaises(ValueError):
+            events.target(parts, False, b"R3T")
+
+    @unittest.skipIf(os.name == "nt", "POSIX report path")
+    def test_release_review_and_change_without_path(self):
+        with tempfile.TemporaryDirectory() as root:
+            pin = Path(root).resolve() / "pin"
+            for version in ("2.1.234", "2.2.1"):
+                saved = pin.with_name(version)
+                args = ["hw", "--backend", "events", "--save", str(saved)]
+                if pin.exists():
+                    args += ["--baseline", str(pin)]
+                parts = (frame(app=1).replace("E ", "U ") + " 5 " + version).split()
+                items = [dict(kind="ready", version=b"R3T"), events.target(parts, False, b"R3T")]
+                with patch.object(sys, "platform", "linux"), patch.object(sys, "argv", args), \
+                        patch.object(events, "helper", return_value=contextlib.nullcontext()), \
+                        patch.object(events, "feed", return_value=iter(items)), \
+                        contextlib.redirect_stdout(io.StringIO()) as out:
+                    self.assertEqual(hw.main(), 0)
+                self.assertIn("version path " + version, out.getvalue())
+                if not pin.exists():
+                    with contextlib.redirect_stdout(io.StringIO()) as review:
+                        reports.review(saved, pin)
+                    self.assertIn("Linux version path", review.getvalue())
+                    self.assertNotIn("/.local", pin.read_text())
+                else:
+                    self.assertIn("version changed", out.getvalue())
+                row, = [r for r in reports.read(saved) if r["event"] == "TARGET"]
+                for invalid in (dict(app="Amp"), dict(subject=dict(row["subject"], version="CANARY"))):
+                    with patch.object(reports, "read", return_value=[dict(row, **invalid)]):
+                        with self.assertRaises(ValueError):
+                            reports.review(saved)
+
     def test_helper_capabilities_and_byte_framing(self):
         def record(operation, amount, tcp=True):
             item = frame().replace("E ", operation + " ")

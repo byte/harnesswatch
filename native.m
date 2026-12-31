@@ -166,10 +166,25 @@ static NSString *endpoint(NSData *data, int *port) {
     return @(buf);
 }
 
+static BOOL claudeVersion(NSString *exe) {
+    if (![exe containsString:@"/.local/share/claude/versions/"] ||
+        ![exe.stringByDeletingLastPathComponent hasSuffix:@"/.local/share/claude/versions"]) return NO;
+    NSString *name = exe.lastPathComponent;
+    if (name.length < 5 || name.length > 31) return NO;
+    NSArray *parts = [name componentsSeparatedByString:@"."];
+    if (parts.count != 3) return NO;
+    for (NSString *part in parts) {
+        if (!part.length || [part rangeOfCharacterFromSet:
+            [[NSCharacterSet characterSetWithCharactersInString:@"0123456789"] invertedSet]].location != NSNotFound)
+            return NO;
+    }
+    return YES;
+}
+
 static NSString *family(NSString *exe) {
     NSString *name = exe.lastPathComponent;
     if ([exe containsString:@"/Claude.app/Contents/"] ||
-        [exe containsString:@"/.local/share/claude/versions/"] ||
+        claudeVersion(exe) ||
         [name isEqual:@"claude"]) return @"Claude";
     if ([exe containsString:@"/ChatGPT.app/Contents/"] ||
         [exe containsString:@"/Codex.app/Contents/"] || [name isEqual:@"codex"]) return @"Codex";
@@ -417,7 +432,7 @@ static NSDictionary *subject(NSDictionary *d, BOOL *excluded, HWImageWatch **wat
         return nil;
     }
     NSString *component = @"cli";
-    NSString *version = @"unknown";
+    NSString *version = claudeVersion(path) ? path.lastPathComponent : @"unknown";
     NSRange range = [path rangeOfString:@".app/Contents/"];
     if (range.location != NSNotFound) {
         // A parent directory or an unrelated component can contain "codex".

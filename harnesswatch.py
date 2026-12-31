@@ -63,7 +63,7 @@ def classify(exe, replay=False):
            "opencode": "OpenCode"}
     if name in cli:
         return cli[name]
-    if "/.local/share/claude/versions/" in exe:
+    if len(name) <= 31 and re.search(r"/\.local/share/claude/versions/[0-9]+\.[0-9]+\.[0-9]+\Z", exe):
         return "Claude"
     if name == "language_server" and "/.gemini/antigravity" in exe:
         return "Antigravity"
@@ -1078,7 +1078,7 @@ class Display:
                        or bool(fields.get("counter_continuation"))
                        or owner.get("method") not in ("kernel-path", "sampled kernel path",
                                                       "Windows audit and live image",
-                                                      "Linux kernel executable name"))
+                                                      "Linux kernel executable name", "Linux version path"))
             self.peers[key] = (clock_ns if visible else prior[0], identity)
         if len(self.peers) > 4096:
             self.peers.popitem(last=False)

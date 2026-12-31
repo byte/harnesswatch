@@ -8,4 +8,5 @@ struct target {
     __u8 operation;
     __u16 local, remote;
     __u8 version, protocol, address[16];
+    char release[16];
 };

@@ -233,6 +233,12 @@ class PortableTests(unittest.TestCase):
         self.assertEqual(hw.scoped_peer("::ffff:127.0.0.1", 443, True), ("127.0.0.1", 443))
         for ip in ("::", "0.0.0.0", "224.1.2.3", "ff02::1"):
             self.assertIsNone(hw.scoped_peer(ip, 443, True))
+        for candidate in (hw.classify, linuxwatch.candidate):
+            base = "/test/.local/share/claude/versions/"
+            self.assertEqual(candidate(base + "2.1.234"), "Claude")
+            for name in ("2.1", "2..3", "2.1.3.dev", "sub/1.2.3", "1.2.3\n", "ClaudeNotes", "１.2.3"):
+                self.assertIsNone(candidate(base + name))
+        self.assertIsNone(hw.classify(base + "2.1.234", replay=True))
         self.assertIsNone(linuxwatch.candidate("/bin/ClaudeNotes"))
         self.assertIsNone(linuxwatch.candidate("/tmp/language_server"))
         self.assertEqual(linuxwatch.candidate("/bin/agy"), "Antigravity")
