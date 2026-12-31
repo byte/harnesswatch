@@ -94,7 +94,7 @@ class DiagTests(unittest.TestCase):
 
     def test_failed_lookups_retain_peers_but_no_counts(self):
         from pathlib import Path
-        sockets = {57: {("owner",): Path("/unused/fd/9")}}
+        sockets = {57: {("owner",): [Path("/unused/fd/9")]}}
         for error, status in ((PermissionError, "permission denied"), (TimeoutError, "unavailable")):
             sample = portable.Snapshot(rows={ROW})
             with patch.object(linuxdiag, "channel", side_effect=error):
@@ -112,6 +112,37 @@ class DiagTests(unittest.TestCase):
                     patch.object(linuxwatch, "identity", return_value=owner):
                 linuxwatch.measure_tcp(sample, sockets, 42, "ns")
             self.assertEqual(sample.counter_coverage(), (matches, 1))
+
+    def test_counter_batches_recheck_each_handle_and_discard_changed_process(self):
+        from pathlib import Path
+        sockets = {i: {("owner",): [Path(f"/task/fd/{i}")]} for i in range(17)}
+        rows = {(*ROW[:3], (LOCAL, i), *ROW[4:]) for i in sockets}
+
+        def link(path):
+            return f"socket:[{path.name}]"
+
+        for end in (None, PermissionError(), ("reused",), ("owner",)):
+            sample = portable.Snapshot(rows=rows)
+            with patch.object(linuxdiag, "channel"), \
+                    patch.object(linuxdiag, "read", return_value=(COOKIE, 0, 8)), \
+                    patch.object(linuxwatch.os, "readlink", side_effect=link) as links, \
+                    patch.object(linuxwatch, "identity", side_effect=[end, ("owner",)]) as check:
+                linuxwatch.measure_tcp(sample, sockets, 42, "ns")
+            self.assertEqual(links.call_count, 17)
+            self.assertEqual(check.call_count, 2)
+            self.assertEqual(sample.counter_coverage(), (17 if end == ("owner",) else 1, 17))
+
+    def test_counter_timeout_preserves_only_reconfirmed_rows(self):
+        from pathlib import Path
+        sockets = {i: {("owner",): [Path(f"/task/fd/{i}")]} for i in (57, 58)}
+        sample = portable.Snapshot(rows={ROW, (*ROW[:3], (LOCAL, 58), *ROW[4:])})
+        with patch.object(linuxdiag, "channel"), \
+                patch.object(linuxdiag, "read", side_effect=[(COOKIE, 0, 8), TimeoutError()]), \
+                patch.object(linuxwatch.os, "readlink", side_effect=lambda p: f"socket:[{p.name}]"), \
+                patch.object(linuxwatch, "identity", return_value=("owner",)) as check:
+            linuxwatch.measure_tcp(sample, sockets, 42, "ns")
+        check.assert_called_once()
+        self.assertEqual(sample.counter_coverage(), (1, 2))
 
     def test_replacement_no_bridge_and_private_display(self):
         events = []

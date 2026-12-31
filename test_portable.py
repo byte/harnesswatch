@@ -126,6 +126,38 @@ class LinuxTables(unittest.TestCase):
             self.assertEqual(result.recovered_udp, expected - 1)
             self.assertFalse(result.unresolved)
 
+    def test_duplicate_descriptors_recover_only_within_one_confirmed_process(self):
+        for fd in range(5, 11):
+            (self.task / f"fd/{fd}").symlink_to("socket:[37]")
+        sample = portable.Snapshot()
+        owners = linuxwatch.holders(self.root, self.uid, "net:[4]", sample)
+        (before, aliases), = owners[37].items()
+        self.assertEqual(len(aliases), 4)
+        aliases[0].unlink()
+        aliases[1].unlink()
+        aliases[1].symlink_to("socket:[38]")
+
+        def read():
+            result = portable.Snapshot()
+            with self.table.open("rb") as stream:
+                linuxwatch.table(stream, "tcp4", self.uid, owners, "net:[4]", result, False)
+            return result
+
+        recovered = read()
+        self.assertEqual((len(recovered.rows), recovered.changed_fds), (1, 0))
+        with patch.object(linuxwatch, "identity", return_value=None):
+            self.assertFalse(read().rows)
+        owners[37][("another process",)] = aliases
+        ambiguous = read()
+        self.assertFalse(ambiguous.rows)
+        self.assertEqual(ambiguous.unresolved, 1)
+        owners[37] = {before: aliases}
+        for fd in aliases[2:]:
+            fd.unlink()
+        lost = read()
+        self.assertFalse(lost.rows)
+        self.assertEqual(lost.changed_fds, 1)
+
     def test_descriptor_replacement_never_yields_a_destination(self):
         original = os.readlink
         for second in ("socket:[38]", FileNotFoundError()):

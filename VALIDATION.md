@@ -1,5 +1,27 @@
 # Platform validation
 
+## Linux duplicate descriptors and TCP counter load
+
+On Ubuntu 24.04 x86-64, kernel 6.8.0-31, a disconnected RAM-only guest ran as UID 1000 with two CPUs, 1,536 MiB RAM and loopback only. No event hooks were attached. `python3 -B -m unittest -q test_linuxdiag test_portable` passed 28 tests on both macOS and the guest.
+
+An OpenCode-named test interpreter duplicated a live TCP descriptor. The test closed the last enumerated alias between holder discovery and the table read. The receiver confirmed another byte through the surviving descriptor. The sampler from 42b3a96 withheld the peer and byte reading and reported a descriptor change. The updated sampler found one peer with one measurement and no change notice. Tests also reject multiple candidate owners, all aliases lost, changed lifetimes and access failures.
+
+The same guest held 200 IPv4 and 200 IPv6 loopback connections with both ends in the test process. The clients sent one byte and received two. Three alternating pairs of snapshots each saw 800 socket endpoints. All measured byte pairs were consistent with those transfers.
+
+| Reader | TCP_INFO readings per pass | Full sweep time in ms |
+|---|---|---|
+| 42b3a96 | 711, 643, 594 | 138.42, 136.59, 138.06 |
+| Batches up to 16 | 800, 800, 800 | 79.53, 78.75, 82.96 |
+
+Under churn, `python3 -Bu verify_sampling.py --attempts 1000 --rate 100` returned **2, inconclusive**. The sampler withheld a closed or reused descriptor. It counted 1,586 of 4,000 receiver-confirmed sends over 15 samples with no duplicate FIRST, extra endpoint or receiver error. It obtained 1,913 of 1,992 TCP readings and needed no UDP table recovery. This test used a controlled interpreter. It cannot qualify a vendor installation or establish visibility between sweeps.
+
+| Transport | Under 10 ms | 10–99 ms | 100–499 ms | 500–999 ms | 1 s or more | Held through a full sweep |
+|---|---:|---:|---:|---:|---:|---:|
+| TCP4 | 0/200 | 0/200 | 50/200 | 150/200 | 200/200 | 380/380 |
+| UDP4 | 0/200 | 8/200 | 40/200 | 142/200 | 200/200 | 380/380 |
+| TCP6 | 0/200 | 10/200 | 47/200 | 142/200 | 200/200 | 381/381 |
+| UDP6 | 0/200 | 0/200 | 50/200 | 147/200 | 200/200 | 382/382 |
+
 ## Diagnostic summary consistency
 
 On Intel macOS 14.7.8 the Aqua dashboard with `--backend sampled --opencode-log` displayed 14 live peer groups. The first read of the installed log showed a checked source, partial history and unqualified version compatibility. A test-only permission exception on the second poll updated the selected source, inspector and overall diagnostics row to permission denied. The inspector retained the last successful age and displayed the newer attempt. The exception canary was absent from notices. The test changed no permissions and did not launch OpenCode. It cannot establish behavior under a real OS permission change.

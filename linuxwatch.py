@@ -66,7 +66,11 @@ def holders(root, uid, namespace, result):
                     continue
                 match = re.fullmatch(r"socket:\[(\d+)\]", target)
                 if match:
-                    sockets.setdefault(int(match[1]), {})[owner] = handle
+                    # A duplicate can survive the original descriptor. Keep
+                    # bounded alternatives from this same ownership snapshot.
+                    handles = sockets.setdefault(int(match[1]), {}).setdefault(owner, [])
+                    if len(handles) < 4:
+                        handles.append(handle)
         except (FileNotFoundError, ProcessLookupError):
             continue
         except PermissionError:
@@ -74,6 +78,16 @@ def holders(root, uid, namespace, result):
         except (OSError, ValueError):
             result.unresolved += 1
     return sockets
+
+
+def confirmed_handle(handles, inode):
+    for handle in handles:
+        try:
+            if os.readlink(handle) == f"socket:[{inode}]":
+                return handle
+        except FileNotFoundError:
+            continue
+    return None
 
 
 def table(stream, proto, uid, sockets, namespace, result, include_local, *, retry=False):
@@ -108,14 +122,11 @@ def table(stream, proto, uid, sockets, namespace, result, include_local, *, retr
             if len(owners) != 1:
                 result.unresolved += 1
                 continue
-            (before, handle), = owners.items()
-            # Confirm this descriptor immediately. Waiting for all rows
-            # before checking allows more short sockets to close or change.
-            try:
-                if os.readlink(handle) != f"socket:[{inode}]":
-                    result.changed_fds += 1
-                    continue
-            except FileNotFoundError:
+            (before, handles), = owners.items()
+            # Recheck promptly. A second descriptor only counts when it
+            # still refers to the same inode in the same process.
+            handle = confirmed_handle(handles, inode)
+            if handle is None:
                 result.changed_fds += 1
                 continue
             candidates.setdefault((before, handle.parent.parent), {})[inode] = local, peer
@@ -164,26 +175,39 @@ def measure_tcp(result, sockets, uid, namespace):
     result.counter_status = "untested" if not rows else "unavailable"
     if not rows:
         return
-    # Avoid delaying the next socket sweep if the kernel stops replying.
+    # Keep per-descriptor checks immediate. Recheck the process after a
+    # small batch, as for table rows, before publishing any of its bytes.
+    pending = {}
+
+    def confirm():
+        for (before, process), readings in pending.items():
+            try:
+                if identity(process, uid, namespace) == before:
+                    result.counters.update(readings)
+                    result.counter_status = "sampled"
+            except (ValueError, OSError):
+                continue
+        pending.clear()
+
     deadline = time.monotonic() + 0.1
     try:
         with linuxdiag.channel() as sock:
             for sequence, row in enumerate(rows, 1):
+                if (sequence - 1) % 16 == 0 and pending:
+                    confirm()
                 if time.monotonic() >= deadline:
                     break
                 local, inode = row[3]
-                (before, handle), = sockets[inode].items()
+                (before, handles), = sockets[inode].items()
                 reading = linuxdiag.read(sock, sequence, local, row[4], uid, inode)
                 if reading is None:
                     continue
                 try:
-                    if (os.readlink(handle) != f"socket:[{inode}]" or
-                            identity(handle.parent.parent, uid, namespace) != before):
-                        continue
-                except (ValueError, OSError):
+                    handle = confirmed_handle(handles, inode)
+                except OSError:
                     continue
-                result.counters[row] = reading
-                result.counter_status = "sampled"
+                if handle is not None:
+                    pending.setdefault((before, handle.parent.parent), {})[row] = reading
     except PermissionError:
         if not result.counters:
             result.counter_status = "permission denied"
@@ -191,6 +215,7 @@ def measure_tcp(result, sockets, uid, namespace):
         # AF_NETLINK or TCP_INFO may be absent, blocked or truncated.
         # End this pass so a late response cannot be used for another row.
         pass
+    confirm()
 
 
 def snapshot(root=Path("/proc"), *, include_local=False):
