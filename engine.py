@@ -145,6 +145,7 @@ class Readers:
         self.send = send
         self.evidence = evidence
         self.completed = {}
+        self.overdue = set()
         self.started = None
         self.unfinished = set()
         self.backlog = set()
@@ -172,7 +173,9 @@ class Readers:
                     self.stop.wait(0.25)
                     continue
                 self.backlog.discard(reader.__name__)
-                self.completed[reader.__name__] = time.monotonic()
+                # A long read can return a snapshot taken at the beginning.
+                # Measure from that point, consistent with per-source health.
+                self.completed[reader.__name__] = before, time.monotonic()
             except Exception as exc:
                 if not failed:
                     self.send("GAP", "Monitor", f"{reader.__name__} failed ({type(exc).__name__})",
@@ -185,10 +188,29 @@ class Readers:
             if self.stop.wait(max(1, 10 - (time.monotonic() - before))):
                 return
 
+    def check_freshness(self):
+        if self.started is None or not self.threads:
+            return
+        now = time.monotonic()
+        for thread in self.threads:
+            name = thread.name
+            scan = self.completed.get(name)
+            late = now - (self.started if scan is None else scan[0]) > diagnostics.FRESH_SECONDS
+            if late == (name in self.overdue):
+                continue
+            label = "OpenCode log" if name == "logs" and getattr(self.evidence, "opencode_only", False) else name
+            if late:
+                self.overdue.add(name)
+                self.send("GAP", "Monitor", f"{label} scan overdue, evidence may be stale", gap_scope="evidence")
+            else:
+                self.overdue.remove(name)
+                self.send("RECOVER", "Monitor", f"{label} scan resumed, see source status", gap_scope="evidence")
+
     def health(self):
+        # Keep the legacy report field measured from completion.
         now = time.monotonic()
         return {t.name: (None if t.name not in self.completed else
-                         round(now - self.completed[t.name], 2)) for t in self.threads}
+                         round(now - self.completed[t.name][1], 2)) for t in self.threads}
 
     def snapshot(self, mode, observed=(), ready=True):
         coverage = capabilities(mode, observed, ready, bool(self.evidence))
@@ -239,7 +261,6 @@ def watch(monitor, evidence, args, sampled, select_mode):
     start = last_health = time.monotonic()
     last_pulse = None
     observed = set()
-    slow = set()
     try:
         source = helper(tools=args.tools) if getattr(args, "tools", None) else helper()
         with source as process, monitor.interrupts(lambda: ready) as stopping, \
@@ -256,19 +277,11 @@ def watch(monitor, evidence, args, sampled, select_mode):
                     current = time.monotonic()
                     last_pulse = row["at"]
                     monitor.pulse()
-                    ages = readers.health()
-                    late = {k for k, age in ages.items()
-                            if (age if age is not None else current - readers.started) > 15}
-                    for name in late - slow:
-                        monitor.send("GAP", "Monitor", f"{name} scan overdue, evidence may be stale",
-                                     gap_scope="evidence")
-                    for name in slow - late:
-                        monitor.send("RECOVER", "Monitor", f"{name} scan completed")
-                    slow = late
+                    readers.check_freshness()
                     if current - last_health >= 30:
                         suffix, snapshot = readers.snapshot("events", observed)
                         monitor.send("STATUS", "Monitor", f"Events active | {len(flows.active)} tracked{suffix}",
-                                     **snapshot, evidence_scan_age_s=ages, last_heartbeat=last_pulse,
+                                     **snapshot, evidence_scan_age_s=readers.health(), last_heartbeat=last_pulse,
                                      losses=dict(monitor.losses), interval=flows.interval)
                         last_health = current
                 if row["kind"] == "pulse" and not ready:

@@ -266,6 +266,32 @@ class CollectorTests(unittest.TestCase):
         self.assertEqual(tracker.process_serial, 3)
         self.assertEqual(tracker.interval, 2)
 
+    def test_stale_completion_waits_for_fresh_pass_before_recovering(self):
+        events = []
+        readers = hw.engine.Readers(None, lambda *a, **kw: events.append((a, kw)))
+        readers.threads = [threading.Thread(name="pixels")]
+        readers.started = 100
+
+        def pixels():
+            now[0] += 16
+            readers.stop.set()
+
+        now = [100]
+        with patch("engine.time.monotonic", side_effect=lambda: now[0]):
+            readers.run(pixels)
+            self.assertEqual(readers.health(), {"pixels": 0})
+            readers.check_freshness()
+            readers.check_freshness()
+            self.assertEqual(len(events), 1)
+            readers.completed["pixels"] = 116, 117
+            now[0] = 131
+            readers.check_freshness()
+            self.assertEqual(readers.health(), {"pixels": 14})
+            now[0] += 0.001
+            readers.check_freshness()
+        self.assertEqual([a[0] for a, kw in events], ["GAP", "RECOVER", "GAP"])
+        self.assertTrue(all(kw["gap_scope"] == "evidence" for a, kw in events))
+
     def test_slow_cache_does_not_block_logs_or_network(self):
         started, release, other = threading.Event(), threading.Event(), threading.Event()
 
@@ -280,10 +306,15 @@ class CollectorTests(unittest.TestCase):
             def readers(self):
                 return cache, logs
 
-        def stream(*args):
+        def stream(seconds, heartbeat):
+            heartbeat()
             yield "time,,bytes_in,bytes_out,"
             self.assertTrue(started.wait(1))
             self.assertTrue(other.wait(1))
+            with patch("diagnostics.FRESH_SECONDS", 0):
+                heartbeat()
+                heartbeat()
+            self.assertEqual(sum("cache scan overdue" in row[2] for row in self.events), 1)
             yield "12:34:00,Claude.99,0,0,"
             yield "12:34:00," + self.good
             self.assertEqual(self.m.observations, 1)

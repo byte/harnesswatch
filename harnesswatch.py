@@ -123,7 +123,6 @@ class Monitor:
         self.desktop = None
         self.diagnostic_health = None
         self.portable_readers = None
-        self.log_late = False
 
     def interrupts(self, ready):
         if self.desktop:
@@ -154,14 +153,8 @@ class Monitor:
             self.send("STATUS", "Monitor", message, **fields)
 
     def portable_tick(self):
-        readers = self.portable_readers
-        if readers is None or readers.started is None:
-            return
-        late = time.monotonic() - readers.completed.get("logs", readers.started) > 15
-        if late != self.log_late:
-            self.log_late = late
-            self.send("GAP" if late else "RECOVER", "Monitor",
-                      "OpenCode log scan overdue" if late else "OpenCode log scan resumed", gap_scope="evidence")
+        if self.portable_readers is not None:
+            self.portable_readers.check_freshness()
 
     def loss(self, reason, count=1):
         self.losses[reason] += count
@@ -1091,6 +1084,7 @@ def live(monitor, evidence, seconds):
         nonlocal stale
         if monitor.desktop and monitor.desktop.stop.is_set():
             raise KeyboardInterrupt
+        readers.check_freshness()
         delay = time.monotonic() - last_header
         if delay >= 3 and not stale:
             monitor.send("GAP", "Monitor", "No nettop sample for three seconds",

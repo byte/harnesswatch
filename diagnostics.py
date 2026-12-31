@@ -4,6 +4,7 @@ import threading
 import time
 
 
+FRESH_SECONDS = 15
 MARKERS = ("umber-finch.json", "umber-finch-2.json", "umber-finch-3.json")
 SOURCES = {
     "logs": {f"{app} log": (f"{app} log", f"{app} log records")
@@ -73,7 +74,7 @@ class Health:
                     attempt = round(now - self.last[name], 2) if name in self.last else None
                     age = round(now - self.good[name], 2) if name in self.good else None
                     state = self.errors.get(name, "pending" if age is None else
-                                            "stale" if now - self.good[name] > 15 else "checked")
+                                            "stale" if now - self.good[name] > FRESH_SECONDS else "checked")
                     if reader in unfinished:
                         state = "incomplete"
                     result[name] = dict(state=state, last_attempt_s=attempt, last_success_s=age)

@@ -1,5 +1,18 @@
 # Platform validation
 
+## Evidence stalls on event and sampled feeds
+
+On Intel macOS 14.7.8 two concurrent 21-second passive watches used the production event and nettop collectors with a controlled reader that slept 16.4 seconds on its first pass. No harness was launched. The test used real sockets and no application files. Times below are seconds from each reader's start.
+
+| Feed | First pass ended | Next pass ended | Evidence GAP | RECOVER | Observations at warning → recovery |
+|---|---:|---:|---:|---:|---:|
+| Native | 16.403 | 17.413 | 15.957 | 17.959 | 176 → 183 |
+| Sampled | 16.405 | 17.414 | 15.048 | 17.567 | 765 → 915 |
+
+Each watch reported exactly one gap. Neither treated completion of the stalled pass as recovery. Observation counts include repeat samples and differ by adapter. This exercises warning timing and continued capture, not delivery of individual diagnostic records.
+
+`python3 -B -m unittest -q test_collector test_opencode test_events test_evidence test_portable test_windowsaudit test_linuxevents` passed 150 tests. These include duplicate warning suppression, the 15-second boundary, recovery, legacy completion ages and the portable OpenCode timer. Linux and Windows runtime timing remains unverified.
+
 ## Bounded Claude cache reads
 
 On Intel macOS 14.7.8, Core i9-9880H, a 23.027-second minimized watch with per-reader timing on 4f13466 measured 1,502 and 599 ms of thread CPU for two startup pixel batches and 26 and 29 ms for the subsequent passes. The combined desktop and helpers averaged 1.885% of a core after the first ten seconds, including 0.832% in helpers. There were 23 intervals, peak one-minute load 2.78, 62 retained flows, eight checked sources and one skipped log prefix. A separate six-second instrumented helper saw 171–174 callbacks and only 3–4 ownership checks per second. No cadence was changed.

@@ -280,10 +280,10 @@ class LogTests(unittest.TestCase):
         monitor.portable_status("stop", active=0, coverage=hw.engine.capabilities("sampled", ready=True))
         self.assertIn("diagnostic_reads", self.seen[-1][3])
         self.assertTrue(readers.stop.is_set())
-        readers.completed["logs"] = time.monotonic() - 16
+        readers.completed["logs"] = time.monotonic() - 16, time.monotonic()
         monitor.portable_tick()
         monitor.portable_tick()
-        readers.completed["logs"] = time.monotonic()
+        readers.completed["logs"] = time.monotonic(), time.monotonic()
         monitor.portable_tick()
         self.assertEqual([x[0] for x in self.seen[-2:]], ["GAP", "RECOVER"])
 
