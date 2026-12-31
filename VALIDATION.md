@@ -1,5 +1,13 @@
 # Platform validation
 
+## Why an owner was withheld
+
+On Intel macOS 14.7.8, `python3 -Bu verify_exit.py --count 100 --after-reap` matched 99/100 immediate waits and 100/100 delayed waits on receiver-confirmed UDP loopback traffic. The reference launch matched. The cold launch, different-image client and additional already-reaped control were withheld. The helper returned two Amp name hints without recent image corroboration and two without a live or exit snapshot. It did not expose addresses or raw process IDs in those notices. There were no incorrect owners or extra records. Exit 2 reflects the missed immediate send. Name hints are aggregated across candidates. They cannot establish a one-to-one mapping to a missed send.
+
+The optional control stops only the verifier's disposable observer before one extra client runs. The parent receives the datagram and collects the client's exit before resuming the observer. A subsequent four-pair check of the timestamp guard required a new missing-snapshot callback after resume. All eight regular sends matched. The additional client was withheld with one new missing-snapshot notice. The test demonstrates how an owner can become unverifiable even when the kernel still reports a socket. It does not explain the separate sustained-load TCP losses.
+
+An Aqua Tk check with Python 3.13 used a network-only event watch, one disposable OpenCode-named executable and the same delayed-lookup control. The receiver confirmed one byte. The dashboard went from live observation to degraded coverage, showed the missing-snapshot explanation in Inbox, withheld the destination and opened Coverage on Return. These tests launched no vendor applications. `python3 -B -W error::ResourceWarning -m unittest -q` ran 401 tests with one skip and no failures, including reason grouping, older events and rejection of unexpected report labels.
+
 ## Controlled identity checks
 
 Commit 98cc01e moved the process identity lookup into the macOS adapter but dropped an entry point used by two verification scripts. The verifier now reuses the adapter lookup on the test child before socket creation and fails explicitly if it is unavailable. This reference is independent of the native event helper, though it shares the sampled adapter's interpretation of the kernel structure.

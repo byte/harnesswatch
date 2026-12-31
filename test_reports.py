@@ -61,6 +61,20 @@ class ReportTests(unittest.TestCase):
         self.assertEqual(ref.annotate("sampled", "STATUS", "Monitor", fields),
                          ["collector changed from events to sampled"])
 
+    def test_unverified_reason_counts_use_only_known_codes(self):
+        items = [dict(event="UNVERIFIED", app="Monitor", time=self.row["time"], source="events",
+                      schema=1, session="s", detail="PRIVATE", owner_gap=code)
+                 for code in ("no-snapshot", "no-snapshot", "PRIVATE", [], None)]
+        self.file.write_text("".join(json.dumps(r) + "\n" for r in items))
+        share = self.dir / "counts"
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            reports.review(self.file)
+            reports.review(self.file, share=share)
+        self.assertIn("No live or exit snapshot was available 2", out.getvalue())
+        self.assertIn("Owner could not be verified 3", out.getvalue())
+        self.assertNotIn("PRIVATE", out.getvalue() + share.read_text())
+        self.assertNotIn("no-snapshot", share.read_text())
+
     def test_platform_and_optional_sources_use_trusted_enums_only(self):
         import linuxevents
         import windowsaudit

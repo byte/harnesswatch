@@ -5,7 +5,7 @@ import ipaddress
 import os
 import time
 
-from reports import APPS, bundle_function, image_id
+from reports import APPS, OWNER_GAPS, bundle_function, image_id
 import toolmap
 
 
@@ -462,11 +462,16 @@ class Flows:
         if kind == "unverified":
             self.serial += 1
             self.monitor.loss("unverified owner")
+            hint = e["hint"] if e["hint"] in APPS else "unknown"
+            proto = e["proto"] if e["proto"] in ("TCP", "UDP") else "unknown"
+            code = e.get("gap")
+            if not isinstance(code, str) or code not in OWNER_GAPS:
+                code = "lookup"
             self.monitor.send("UNVERIFIED", "Monitor",
-                              f"flow {self.serial} | {e['proto']} | name hint {e['hint']} | "
-                              "owner unavailable, destination withheld", at=at, flow=self.serial,
-                              subject=dict(confidence="name-only", candidate=e["hint"]),
-                              protocol=e["proto"].lower(), source_sequence=e["seq"])
+                              f"flow {self.serial} | {proto} | name hint {hint} | "
+                              f"{OWNER_GAPS[code]}, destination withheld", at=at, flow=self.serial,
+                              subject=dict(confidence="name-only", candidate=hint),
+                              protocol=proto.lower(), owner_gap=code, source_sequence=e["seq"])
             return
         if kind == "end":
             self.close(source, at, "source removed")

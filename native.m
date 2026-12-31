@@ -368,7 +368,7 @@ static BOOL exiting(ProcessSnapshot snapshot) {
 }
 
 static NSDictionary *exitOwner(pid_t pid, uint64_t key, NSString *image, NSString *name,
-                               ProcessSnapshot snapshot, BOOL early) {
+                               ProcessSnapshot snapshot, BOOL early, BOOL *eligible) {
     if (!key || !image || !cliName(name) || !exiting(snapshot)) return nil;
     struct proc_bsdinfo b = snapshot.bsd;
     Identity idn = snapshot.idn;
@@ -378,6 +378,7 @@ static NSDictionary *exitOwner(pid_t pid, uint64_t key, NSString *image, NSStrin
         uuid_is_null(idn.image) ||
         ![image isEqual:[[[NSUUID alloc] initWithUUIDBytes:idn.image] UUIDString]] ||
         strncmp(b.pbi_name, name.UTF8String, sizeof(b.pbi_name)) != 0) return nil;
+    *eligible = YES;
     NSString *app = family(name);
     double now = secondsNow();
     for (NSDictionary *entry in recent.objectEnumerator) {
@@ -556,6 +557,8 @@ static NSDictionary *subject(NSDictionary *d, BOOL *excluded, HWImageWatch **wat
                 return retired;
             }
         }
+        NSString *gap = !key ? @"no-lifetime" : !socketImage ? @"no-image" :
+            (disappeared || midExit) ? @"no-live-owner" : @"lookup";
         if (candidate && (disappeared || (midExit && [path.lastPathComponent isEqual:name]))) {
             // Still require ESRCH and an exiting snapshot. A live record
             // taken before an exec or credential change cannot stand in.
@@ -563,8 +566,13 @@ static NSDictionary *subject(NSDictionary *d, BOOL *excluded, HWImageWatch **wat
             ProcessSnapshot snapshot = early;
             BOOL available = wasExiting ||
                 proc_pidinfo(pid, 18, 1, &snapshot, sizeof(snapshot)) == sizeof(snapshot);
+            BOOL eligible = NO;
             NSDictionary *ended = available ?
-                exitOwner(pid, key, socketImage, name, snapshot, wasExiting) : nil;
+                exitOwner(pid, key, socketImage, name, snapshot, wasExiting, &eligible) : nil;
+            // Fixed categories only. A missing snapshot does not establish
+            // when or why it became unavailable.
+            gap = !available ? (captured ? @"lost-exit" : @"no-snapshot") :
+                eligible ? @"uncorroborated" : @"exit-check";
             if (ended) {
                 *watch = [[HWImageWatch alloc] initExited];
                 return ended;
@@ -575,7 +583,7 @@ static NSDictionary *subject(NSDictionary *d, BOOL *excluded, HWImageWatch **wat
             @"Antigravity":@"Antigravity", @"Antigravity Hel":@"Antigravity",
             @"language_server":@"unknown"};
         NSString *hint = family(name) ?: (name ? aliases[name] : nil);
-        if (app || hint) return @{@"app":@"unresolved", @"hint":hint ?: @"unknown"};
+        if (app || hint) return @{@"app":@"unresolved", @"hint":hint ?: @"unknown", @"gap":gap};
         return nil;
     }
     if (bsd.pbi_pid != (uint32_t)pid) return nil;
@@ -647,7 +655,7 @@ static void watch(Ref src) {
             if ([owner[@"app"] isEqual:@"unresolved"]) {
                 // A dead task's user and executable can no longer be checked.
                 // Do not expose its destination or count it as a trusted peer.
-                emit(@{@"kind":@"unverified", @"hint":owner[@"hint"],
+                emit(@{@"kind":@"unverified", @"hint":owner[@"hint"], @"gap":owner[@"gap"],
                        @"id":@(token), @"proto":d[@"provider"] ?: @"unknown"});
                 owner = nil;
                 return;

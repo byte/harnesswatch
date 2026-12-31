@@ -51,6 +51,17 @@ class DesktopTests(unittest.TestCase):
         self.assertFalse(self.session.status()["stale"])
         self.assertTrue(self.session.status()["ended"])
 
+    def test_unverified_owner_badges_separate_candidates_and_reasons(self):
+        for hint, reason in (("Amp", "no-snapshot"), ("Amp", "no-snapshot"),
+                             ("Amp", "uncorroborated"), ("OpenCode", "no-snapshot")):
+            self.send("UNVERIFIED", "Monitor", subject={"candidate": hint}, owner_gap=reason)
+        alerts = self.session.snapshot()["alerts"]
+        self.assertEqual([a.count for a in alerts], [1, 1, 2])
+        self.assertIn("OpenCode", alerts[0].lines[0])
+        self.assertIn("No recent matching CLI image", alerts[1].lines[1])
+        self.assertTrue(all(a.important and a.app == "Monitor" and a.target == ("Coverage", ()) for a in alerts))
+        self.assertFalse(self.session.snapshot()["peers"])
+
     def test_gap_clears_interrupted_flows(self):
         self.first()
         self.send("GAP", interrupted=1)

@@ -355,10 +355,16 @@ class Session:
                     self.history.record(row)
                 message = row["detail"][:400]
                 self.inbox.add(row, "Coverage gap", message, (message,), important=True, target=("Coverage", ()))
-            elif kind in ("UNKNOWN", "UNVERIFIED"):
-                target = ("udp", app, True) if kind == "UNKNOWN" and (app, True) in self.udp else ()
-                self.inbox.add(row, "Unknown destination" if kind == "UNKNOWN" else "Unverified owner",
-                               important=True, target=("Coverage", target))
+            elif kind == "UNVERIFIED":
+                hint = row.get("subject", {}).get("candidate")
+                hint = hint if hint in reports.APPS else "unknown"
+                code = row.get("owner_gap")
+                reason = reports.OWNER_GAPS.get(code, reports.OWNER_GAPS["lookup"])
+                lines = (f"Name hint   {hint}", reason, "Destination withheld")
+                self.inbox.add(row, "Unverified owner", lines, lines, important=True, target=("Coverage", ()))
+            elif kind == "UNKNOWN":
+                target = ("udp", app, True) if (app, True) in self.udp else ()
+                self.inbox.add(row, "Unknown destination", important=True, target=("Coverage", target))
             self.gaps += int(kind == "GAP")
             self.unresolved += int(kind in ("UNVERIFIED", "UNKNOWN"))
             if "interrupted" in row or (kind == "GAP" and "interval" in row and "missing_flows" in row):

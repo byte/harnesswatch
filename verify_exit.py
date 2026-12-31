@@ -3,6 +3,7 @@ import argparse
 from collections import Counter
 import os
 from pathlib import Path
+import signal
 import socket
 import subprocess
 import tempfile
@@ -10,6 +11,7 @@ import threading
 import time
 
 from eventsource import helper, stream
+from reports import OWNER_GAPS
 from verify_apps import identity
 
 
@@ -32,7 +34,7 @@ int main(int argc, char **argv) {
 """
 
 
-def run(directory, count):
+def run(directory, count, after_reap=False):
     binary = directory / "amp"
     alternate = directory / "other/amp"
     alternate.parent.mkdir()
@@ -43,12 +45,15 @@ def run(directory, count):
     ready, stop = threading.Event(), threading.Event()
     matched, confirmed, removed = {}, {}, set()
     notices = Counter()
+    reasons = Counter()
+    last_missing = 0
     with socket.socket(type=socket.SOCK_DGRAM) as server, helper() as observer:
         server.bind(("127.0.0.1", 0))
         server.settimeout(5)
         port = server.getsockname()[1]
 
         def consume():
+            nonlocal last_missing
             try:
                 for event in stream(observer):
                     if stop.is_set():
@@ -61,6 +66,14 @@ def run(directory, count):
                         notices["gap"] += 1
                     elif event["kind"] == "unverified" and event["hint"] == "Amp":
                         notices["name only (all Amp candidates)"] += 1
+                        code = event.get("gap")
+                        if (code not in OWNER_GAPS or
+                                any(k in event for k in ("ip", "port", "local", "owner", "pid", "image", "process"))):
+                            notices["invalid owner notice"] += 1
+                        else:
+                            reasons[code] += 1
+                            if code == "no-snapshot":
+                                last_missing = event["callbackNs"]
                     elif event["kind"] == "flow" and event["ip"] == "127.0.0.1" and event["port"] == port:
                         owner = event["owner"]
                         key = owner["process"]
@@ -118,6 +131,20 @@ def run(directory, count):
                     send("other image")
                 send("immediate wait")
                 send("10ms wait")
+            if after_reap:
+                # Pause only this verifier's helper. Do not expose client
+                # identity to the helper or try to join anonymous notices.
+                observer.send_signal(signal.SIGSTOP)
+                try:
+                    _, status = os.waitpid(observer.pid, os.WUNTRACED)
+                    if not os.WIFSTOPPED(status):
+                        raise RuntimeError("observer stop was not confirmed")
+                    send("already reaped")
+                    # Earlier warnings or queued pre-stop frames cannot
+                    # satisfy this negative control.
+                    resume_at = time.clock_gettime_ns(time.CLOCK_MONOTONIC)
+                finally:
+                    observer.send_signal(signal.SIGCONT)
             time.sleep(1.5)
         finally:
             stop.set()
@@ -144,6 +171,11 @@ def run(directory, count):
     for mode in ("cold", "prime", "other image", "immediate wait", "10ms wait"):
         print(mode, "matched", observed[mode], "/", observed[mode] + missing[mode],
               "via exit snapshot", recovered[mode], "captured before path lookup", early[mode])
+    print("Name hints across all Amp candidates", dict(reasons))
+    if after_reap:
+        print("Forced delayed lookup | receiver 1 | attributed", observed["already reaped"])
+        if observed["already reaped"] or last_missing < resume_at:
+            errors += 1
     print("errors", errors, "extras", len(matched.keys() - confirmed.keys()), "notices", dict(notices))
     if (errors or matched.keys() - confirmed.keys() or missing["prime"] or recovered["other image"] or recovered["cold"]
             or reader.is_alive() or any(n for k, n in notices.items() if not k.startswith("name only"))):
@@ -154,8 +186,10 @@ def run(directory, count):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--count", type=int, default=100)
+    parser.add_argument("--after-reap", action="store_true",
+                        help="hold the test observer until one extra client has been reaped")
     args = parser.parse_args()
     if not 1 <= args.count <= 1000:
         parser.error("use 1 to 1000 clients per wait mode")
     with tempfile.TemporaryDirectory() as tmp:
-        raise SystemExit(run(Path(tmp), args.count))
+        raise SystemExit(run(Path(tmp), args.count, args.after_reap))

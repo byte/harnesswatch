@@ -182,6 +182,19 @@ class EventTests(unittest.TestCase):
         self.assertFalse(self.m.seen)
         self.assertFalse(self.m.traffic)
 
+    def test_unverified_reasons_are_fixed_and_never_expose_a_peer(self):
+        captured = []
+        monitor = hw.Monitor(lambda k, a, d, **fields: captured.append((k, d, fields)))
+        flows = Flows(monitor)
+        for i, reason in enumerate(("no-snapshot", "uncorroborated", "PRIVATE", ["PRIVATE"])):
+            flows.accept(dict(kind="unverified", id=i, seq=i, at=40, hint="PRIVATE", proto="PRIVATE",
+                              gap=reason, ip="192.0.2.33", port=12345, owner=dict(image="PRIVATE")))
+        rows = [f for k, _, f in captured if k == "UNVERIFIED"]
+        self.assertEqual([r["owner_gap"] for r in rows], ["no-snapshot", "uncorroborated", "lookup", "lookup"])
+        self.assertNotRegex(str(captured), "PRIVATE|192.0.2.33|12345")
+        self.assertFalse(monitor.seen)
+        self.assertFalse(monitor.sockets)
+
     def test_ownership_change_closes_counter_and_retires_parent(self):
         self.f.accept(row(tx=3))
         prior = next(d["subject"] for k, d in self.events if k == "FIRST")

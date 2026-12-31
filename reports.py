@@ -23,6 +23,16 @@ import versions
 COLLECTOR = "M1.1"
 APPS = ("Claude", "Codex", "Amp", "Antigravity", "OpenCode")
 PROTOCOLS = ("tcp4", "tcp6", "udp4", "udp6")
+OWNER_GAPS = {
+    "lookup": "Owner could not be verified",
+    "no-lifetime": "Socket lacked a process lifetime",
+    "no-image": "Socket lacked an executable ID",
+    "no-live-owner": "Process disappeared before verification",
+    "no-snapshot": "No live or exit snapshot was available",
+    "lost-exit": "Process disappeared before exit confirmation",
+    "exit-check": "Exit snapshot did not pass identity checks",
+    "uncorroborated": "No recent matching CLI image was confirmed",
+}
 KINDS = ("TCP_IO", "TARGET", "DECISION", "FIRST", "ATTEMPT", "CONNECTED", "CLOSED", "END", "UNKNOWN",
          "TRANSFER", "PEER", "KNOWN", "NEW", "HISTORY", "CACHE", "MARKER",
          "LOG", "GAP", "RECOVER", "STATUS", "TOTAL", "UNVERIFIED")
@@ -602,7 +612,12 @@ class CaptureHealth:
                 raise ValueError("invalid report coverage count")
             return value
 
-        if row["event"] == "STATUS":
+        if row["event"] == "UNVERIFIED":
+            code = row.get("owner_gap")
+            reason = OWNER_GAPS.get(code) if isinstance(code, str) else None
+            label = "Unverified · " + (reason or OWNER_GAPS["lookup"])
+            self.metrics[label] = self.metrics.get(label, 0) + 1
+        elif row["event"] == "STATUS":
             snapshot = collector_snapshot(row.get("source"), row)
             if snapshot:
                 if self.snapshot and self.snapshot["source"] != snapshot["source"]:
@@ -1139,7 +1154,7 @@ def review(path, pin=None, share=None, simulation=None, uploads=None, *, baselin
         if not isinstance(row.get("time"), str) or not isinstance(row.get("session", ""), str):
             raise ValueError("invalid report timestamp or session")
         sessions.add(row.get("session"))
-        if kind in ("STATUS", "GAP", "DECISION", "TARGET", "TCP_IO"):
+        if kind in ("STATUS", "GAP", "DECISION", "TARGET", "TCP_IO", "UNVERIFIED"):
             capture.record(row)
         if kind == "STATUS" and "diagnostic_reads" in row:
             checks = tuple(diagnostics.describe(row["diagnostic_reads"]))
