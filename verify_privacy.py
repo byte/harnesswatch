@@ -1,4 +1,5 @@
 """macOS-only outbound isolation checks. Report aggregates, never raw CLI output."""
+import argparse
 import errno
 import json
 from pathlib import Path
@@ -11,6 +12,44 @@ import tempfile
 PROFILE = "(version 1)(allow default)(deny network-outbound (remote ip))"
 SANDBOX = ["/usr/bin/sandbox-exec", "-p", PROFILE]
 PYTHON = [sys.executable, "-B"]
+
+
+def audited_dashboard(harnesswatch):
+    """Drive a bounded real watch. Return counts only, even on a failure."""
+    import dashboard
+    from unittest.mock import patch
+
+    results = []
+    original = dashboard.Dashboard.__init__
+
+    def setup(ui, root, *args):
+        original(ui, root, *args)
+
+        def inspect():
+            if ui.worker.is_alive():
+                root.after(100, inspect)
+                return
+            ui.switch("Connections")
+            peers = ui.snapshot["peers"]
+            matched = [p for p in peers if p.network]
+            ui.search.set("Network hint")
+            if len(ui.details) != len(matched):
+                raise RuntimeError("range search mismatch")
+            for item, (_, detail) in ui.details.items():
+                if ui.table.set(item, "Range hint") == "—" or "recipient unverified" not in " ".join(detail()):
+                    raise RuntimeError("range hint missing")
+            results.append((len(peers), len(matched)))
+            ui.close()
+
+        root.after(100, inspect)
+
+    with patch.object(dashboard.Dashboard, "__init__", setup):
+        code = harnesswatch.main()
+    if code or not results:
+        return code or 1
+    peers, matched = results[0]
+    print(json.dumps({"peers": peers, "matched": matched}))
+    return 0
 
 
 def audited_cli():
@@ -31,7 +70,7 @@ def audited_cli():
     attempts.clear()
     import harnesswatch
     sys.argv = [harnesswatch.__file__, *sys.argv[2:]]
-    result = harnesswatch.main()
+    result = audited_dashboard(harnesswatch) if "--dashboard" in sys.argv else harnesswatch.main()
     if attempts:
         return 90
     return result
@@ -59,7 +98,7 @@ def check_controls():
     print("Loopback controls denied | TCP, UDP connect and UDP sendto | IPv4 and IPv6")
 
 
-def check(folder):
+def check(folder, desktop=False):
     def invoke(*args, expected=0, isolated=True):
         cmd = (SANDBOX if isolated else []) + PYTHON + [__file__, "--audited", *args]
         result = subprocess.run(cmd, capture_output=True, timeout=90)
@@ -68,13 +107,26 @@ def check(folder):
         return result.stdout
 
     private, counts, pin = (folder / name for name in ("private", "counts", "pin"))
-    live = invoke("--backend", "events", "--network-only", "--verbose", "--seconds", "6", "--save", private)
-    if b"LIVE events" not in live or not live.count(b" FIRST "):
-        raise RuntimeError("no independent live activity to evaluate")
-    invoke("--review", private, "--pin", pin)
+    live = invoke("--backend", "events", "--network-only", "--verbose", "--seconds", "6",
+                  "--save", private, *(["--dashboard"] if desktop else []))
+    review = invoke("--review", private, "--pin", pin)
+    if desktop:
+        import reports
+        metrics = json.loads(live)
+        first = sum(row["event"] == "FIRST" for row in reports.read(private))
+        print("Isolated desktop | peer groups", metrics["peers"], "| range matches", metrics["matched"])
+        if not first or not metrics["matched"]:
+            print("Inconclusive | no observed range match")
+            return 2
+        if b"At review only | Network hint" not in review:
+            raise RuntimeError("range evidence missing at review")
+    else:
+        first = live.count(b" FIRST ")
+        if b"LIVE events" not in live or not first:
+            raise RuntimeError("no independent live activity to evaluate")
     invoke("--review", private, "--share", counts)
     aggregate = json.loads(counts.read_bytes())
-    if (set(aggregate) != {"schema", "counts"} or aggregate["counts"]["FIRST"] != live.count(b" FIRST ")
+    if (set(aggregate) != {"schema", "counts"} or aggregate["counts"]["FIRST"] != first
             or any(path.stat().st_mode & 0o777 != mode for path, mode in
                    ((private, 0o600), (pin, 0o400), (counts, 0o600)))):
         raise RuntimeError("private output or export failed")
@@ -82,8 +134,11 @@ def check(folder):
     damaged.write_text('["Authorization: CANARY", "?value=CANARY"]\n')
     invoke("--replay", damaged, expected=1)
     invoke("--review", private, "--share", counts, expected=1)
-    print("IP-restricted CLI | live first sightings", aggregate["counts"]["FIRST"],
+    print("IP-restricted watch | live first sightings", aggregate["counts"]["FIRST"],
           "| pin, share, overwrite refusal and malformed replay checked")
+
+    if desktop:
+        return 0
 
     # On macOS the SQLite worker needs a separate sandbox. Do not nest it
     # inside the IP test profile. The Python audit hook remains active.
@@ -98,6 +153,9 @@ def check(folder):
 if __name__ == "__main__":
     if sys.argv[1:2] == ["--audited"]:
         raise SystemExit(audited_cli())
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--desktop", action="store_true", help="exercise desktop range display instead of CLI and scan")
+    args = parser.parse_args()
     check_controls()
     with tempfile.TemporaryDirectory() as tmp:
-        raise SystemExit(check(Path(tmp)))
+        raise SystemExit(check(Path(tmp), args.desktop))
