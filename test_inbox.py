@@ -1,5 +1,6 @@
 from unittest import TestCase
-from unittest.mock import patch
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
 
 import dashboard
 from dashboard_model import Session
@@ -18,6 +19,8 @@ class InboxTests(TestCase):
                 self.session.record(dict(self.first, flow=flow), True)
         latest, original = self.session.snapshot()["alerts"]
         self.assertEqual((latest.count, original.count), (1, 2))
+        self.assertEqual(latest.target, ("Connections", ("Amp", "192.0.2.1", 443, "tcp4")))
+        self.assertIn("all observed owners", " ".join(dashboard.alert_text(original)))
         details = " ".join(dashboard.alert_text(original))
         for label in ("#0", "#1", "192.0.2.1:443", "inferred", "delivery unknown", "Observe only"):
             self.assertIn(label, details)
@@ -82,7 +85,38 @@ class InboxTests(TestCase):
         alert, = self.session.snapshot()["alerts"]
         self.assertTrue(alert.badge)
         self.assertEqual(alert.count, 4)
+        self.assertEqual(alert.target[0], "Evidence")
+        self.assertEqual(alert.target[1][:2], ("Claude", "New record"))
+        self.assertNotIn("127.0.0.1", repr(alert.target))
         self.assertNotIn("canary", repr(alert))
+
+    def test_evidence_jump_requires_exact_redacted_origin_and_summary(self):
+        row = dict(source="events", time=self.first["time"], app="OpenCode",
+                   event="LOG", signal="share-sync", detail="private canary")
+        self.session.record(dict(row, event="HISTORY"))
+        self.session.record(row)
+        self.session.record(dict(row, signal="share-create"))
+        snap = self.session.snapshot()
+        alert = snap["alerts"][-1]
+        panel = Mock(view="Inbox", snapshot=snap)
+        panel.grouped.return_value = False
+        panel.table.selection.return_value = ("alert",)
+        panel.details = {"alert": (alert.number, None)}
+        def switch(view):
+            self.assertEqual(view, "Evidence")
+            panel.details = {str(i): ((s.app, s.origin, s.summary), None)
+                             for i, s in enumerate(snap["signals"])}
+        panel.switch.side_effect = switch
+        dashboard.Dashboard.drill_down(panel, SimpleNamespace(num=None))
+        panel.table.selection_set.assert_called_once_with("1")
+        self.assertEqual(panel.app, "OpenCode")
+        panel.details = {"alert": (alert.number, None)}
+        snap["signals"].pop(1)
+        dashboard.Dashboard.drill_down(panel, SimpleNamespace(num=None))
+        panel.switch.assert_called_once()
+        panel.note.configure.assert_called_once()
+        self.session.record(dict(self.first, event="GAP"))
+        self.assertEqual(self.session.snapshot()["alerts"][0].target, ("Coverage", ()))
 
     def test_group_caps_and_coverage_priority(self):
         with patch("inbox.MAX_GROUPS", 2):

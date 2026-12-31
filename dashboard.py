@@ -96,7 +96,13 @@ def evidence_text(s):
 
 
 def alert_text(alert):
-    return [f"{alert.app}   /   {alert.reason}",
+    action = []
+    if alert.target:
+        view, _ = alert.target
+        detail = {"Connections": "all observed owners at this endpoint",
+                  "Evidence": "this local evidence group", "Coverage": "session coverage"}[view]
+        action.append("Return or double-click to open " + detail + ".")
+    return [f"{alert.app}   /   {alert.reason}", *action,
             f"First detected {alert.first}     Last {alert.last}     {alert.count:,} records",
             "Observe only   ·   No HarnessWatch rule applied", *alert.lines,
             "Recent detections   ·   Newest first", *alert.recent]
@@ -369,19 +375,48 @@ class Dashboard:
         return self.view == "Connections" and self.by_process.get()
 
     def drill_down(self, event):
-        if self.view != "Connections" or self.grouped():
+        if self.grouped() or self.view not in ("Connections", "Inbox"):
             return
         selected = self.table.selection()
         item = self.table.identify_row(event.y) if event.num == 1 else selected[0] if selected else None
-        if item in self.details:
-            key = self.details[item][0]
-            self.app = key[0]
-            self.search.set("=" + endpoint(key))
-            self.protocol.set(key[3][:3].upper())
-            for box in self.selectors:
-                box.current(0)
-            self.upgrade.set(False)
-            self.group_button.invoke()
+        if item not in self.details:
+            return
+        key = self.details[item][0]
+        if self.view == "Inbox":
+            alert = next((a for a in self.snapshot["alerts"] if a.number == key), None)
+            if not alert or not alert.target:
+                return
+            view, key = alert.target
+            if view == "Coverage":
+                self.switch(view)
+                return
+            if view == "Evidence":
+                # Match the exact redacted group, never a peer observed near its timestamp.
+                if not any((s.app, s.origin, s.summary) == key for s in self.snapshot["signals"]):
+                    self.note.configure(text="This evidence group is no longer retained. See the original alert.")
+                    return
+                self.app = alert.app
+                self.changes.set(False)
+                self.switch(view)
+                match = next((row for row, (ref, _) in self.details.items() if ref == key), None)
+                if match:
+                    self.table.selection_set(match)
+                    self.table.focus(match)
+                    self.table.see(match)
+                    self.inspect()
+                else:
+                    self.switch("Inbox")
+                    self.note.configure(text="This evidence group is no longer retained. See the original alert.")
+                return
+            self.changes.set(False)
+        self.app = key[0]
+        self.search.set("=" + endpoint(key))
+        self.protocol.set(key[3][:3].upper())
+        for box in self.selectors:
+            box.current(0)
+        self.upgrade.set(False)
+        self.by_process.set(True)
+        self.regroup()
 
     def regroup(self):
         self.switch("Connections", keep_query=True)

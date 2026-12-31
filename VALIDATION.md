@@ -1,5 +1,9 @@
 # Platform validation
 
+## Inbox navigation
+
+On Intel macOS with Aqua Tk, `uv run --offline --python 3.13 python -Bu verify_dashboard.py` exercised Return on a destination alert after 100 receiver-confirmed one-byte sends. The dashboard isolated the two observed process groups at that exact test address, port and transport. The test also covered return to Inbox, pause, restart and missing baseline. `python3 -B -W error::ResourceWarning -m unittest -q test_inbox test_dashboard` passed 21 tests, including fixture checks for the exact new-record evidence group, historical lookalikes, evicted evidence, redaction and the coverage target. No browser profile was read in this test.
+
 ## Keyboard and reading access
 
 On Intel macOS with Aqua Tk, `uv run --offline --python 3.13 python -Bu verify_dashboard.py` exercised F6, Command + I, stable details across refresh, Escape and Tab in both a live watch and an unavailable collector. The watch counted 100 flows and 100 bytes split between two disposable OpenCode-named processes. At 900 × 585, a window-only rendering showed the selected row with white text on dark blue and the inspector under the table. A focused run of `python3 -B -W error::ResourceWarning -m unittest -q test_dashboard test_tray test_activity test_pin_review test_toolmap test_inbox` passed 46 tests.

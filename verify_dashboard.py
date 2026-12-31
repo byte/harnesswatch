@@ -187,6 +187,13 @@ def exercise(client, failure=False, tools=None):
                         ui.search.set(f"127.0.0.1:{key[2]}")
                         assert len(ui.details) == 1
                         assert "100 records" in ui.text.get("1.0", "end")
+                        ui.table.focus_force()
+                        root.update()
+                        ui.table.event_generate("<Return>")
+                        root.update()
+                        assert ui.grouped() and ui.app == "OpenCode" and len(ui.details) == 2
+                        assert ui.search.get() == f"=127.0.0.1:{key[2]}" and ui.protocol.get() == "TCP"
+                        ui.tabs["Inbox"].invoke()
                         ui.mute_button.invoke()
                         assert "OpenCode" in ui.snapshot["muted"]
                         ui.read_button.invoke()

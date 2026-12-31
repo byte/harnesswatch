@@ -23,6 +23,7 @@ class Alert:
     lines: tuple
     badge: bool
     important: bool
+    target: tuple = ()
 
 
 class Inbox:
@@ -35,10 +36,10 @@ class Inbox:
         self.serial = self.evicted = 0
         self.read_through = 0
 
-    def add(self, row, reason, identity=(), lines=(), important=False, count=1, quiet=False):
+    def add(self, row, reason, identity=(), lines=(), important=False, count=1, quiet=False, target=()):
         now = time.monotonic()
         app = row["app"] if row["app"] in reports.APPS else "Monitor"
-        key = app, reason, identity, quiet
+        key = app, reason, identity, quiet, target
         prior = self.latest.get(key)
         previous = self.groups.get(prior)
         when = row.get("observed", row["time"])
@@ -60,7 +61,7 @@ class Inbox:
         self.serial += 1
         self.latest[key] = self.serial
         self.groups[self.serial] = Alert(self.serial, app, reason, when, when, now, count,
-                                         (event,), tuple(lines), badge, important)
+                                         (event,), tuple(lines), badge, important, target)
         if len(self.groups) > MAX_GROUPS:
             removed, _ = self.groups.popitem(last=False)
             self.latest = {k: v for k, v in self.latest.items() if v != removed}
@@ -94,7 +95,7 @@ class Inbox:
                  sending, *notes]
         identity = key, reports.owner_label(owner), owner.get("image"), owner.get("version"), tuple(notes)
         self.add(row, reason, identity, lines, important=decision and row["outcome"] == "blocked",
-                 quiet=quiet and not decision)
+                 quiet=quiet and not decision, target=("Connections", key))
 
     def snapshot(self):
         alerts = list(reversed(self.groups.values()))

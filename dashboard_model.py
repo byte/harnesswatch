@@ -265,7 +265,8 @@ class Session:
             if "diagnostic_reads" in row:
                 self.checks = row["diagnostic_reads"]
             if row.get("changes"):
-                self.inbox.add(row, "Coverage changed", tuple(row["changes"]), row["changes"], important=True)
+                self.inbox.add(row, "Coverage changed", tuple(row["changes"]), row["changes"], important=True,
+                               target=("Coverage", ()))
                 self.notices.appendleft((stamp(row["time"]), "Changed", ", ".join(row["changes"])))
             return
         if kind in ("GAP", "RECOVER", "UNVERIFIED", "UNKNOWN"):
@@ -273,10 +274,10 @@ class Session:
                 if self.history is not None:
                     self.history.record(row)
                 message = row["detail"][:400]
-                self.inbox.add(row, "Coverage gap", message, (message,), important=True)
+                self.inbox.add(row, "Coverage gap", message, (message,), important=True, target=("Coverage", ()))
             elif kind in ("UNKNOWN", "UNVERIFIED"):
                 self.inbox.add(row, "Unknown destination" if kind == "UNKNOWN" else "Unverified owner",
-                               important=True)
+                               important=True, target=("Coverage", ()))
             self.gaps += int(kind == "GAP")
             self.unresolved += int(kind in ("UNVERIFIED", "UNKNOWN"))
             if "interrupted" in row or (kind == "GAP" and "interval" in row and "missing_flows" in row):
@@ -300,7 +301,7 @@ class Session:
             if kind != "HISTORY":
                 reason = "Possible chat title" if sensitive else summary.split(" | ")[0]
                 self.inbox.add(row, reason, summary, (summary, *notes, "Local evidence only. Delivery unknown."),
-                               important=sensitive, count=count)
+                               important=sensitive, count=count, target=("Evidence", key))
             if len(self.signals) > MAX_SIGNALS:
                 self.signals.popitem(last=False)
                 self.omitted += 1
