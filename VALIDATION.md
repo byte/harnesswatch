@@ -1,5 +1,11 @@
 # Platform validation
 
+## Counts-only export preview
+
+On Intel macOS 14.7.8, `uv run --offline --python 3.13 python -Bu verify_privacy.py --desktop` denied outbound IP traffic to the observer and its children. Sandbox controls rejected IPv4 and IPv6 TCP connects, UDP connects and UDP sends. The six-second passive dashboard watch recorded 55 first sightings across 13 peer groups. The counts-only preview matched the new 0600 export byte for byte. The private pin, overwrite refusal and malformed replay controls passed. This covers the tested processes and operations only.
+
+`python3 -B -W error::ResourceWarning -m unittest -q` ran 361 tests with one Windows-only skip. Cases covered no output file for preview, title and diagnostic canaries, incomplete journals, duplicate object keys, boolean and floating-point schemas, nonfinite numbers, escaped brackets, wide objects and the depth limit. Python 3.14.4 accepted 2,000 nested arrays before adding the explicit pre-decode check.
+
 ## Report failure during capture
 
 A disconnected Ubuntu 24.04 6.8.0-31 x86-64 guest used a dedicated 64 KiB tmpfs, initially empty. A separate probe confirmed ENOSPC. The live Linux event CLI used the desktop session model without Tk and wrote a private report there. The controlled receiver confirmed 155 one-byte UDP sends from a disposable OpenCode-named client. All 155 attempts were counted, including five sent after the warning. The model showed one storage gap, stayed degraded and returned status 1 on stop. The report retained 50 contiguous complete rows, was readable for preview and failed normal completion validation. The filename canary stayed out of the session snapshot.

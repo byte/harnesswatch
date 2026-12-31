@@ -758,6 +758,62 @@ class ReportTests(unittest.TestCase):
         self.assertEqual(reports.current(dict(expires=self.row["time"]),
                                          dt.datetime(2027, 1, 1, tzinfo=dt.timezone.utc)), {})
 
+    def test_count_preview_only_writes_the_requested_allowlisted_file(self):
+        self.file.write_text(json.dumps(dict(self.row, detail="PRIVATE-CANARY", entries=700)) + "\n" +
+                             json.dumps(dict(self.row, event="GAP", local_title="PRIVATE-CANARY")))
+        expected = b'{"counts": {"FIRST": 1, "GAP": 1}, "schema": 1}\n'
+        before = list(self.dir.iterdir())
+        output = io.StringIO()
+        with patch("sys.argv", ["hw", "--review", str(self.file), "--preview-share"]), \
+                contextlib.redirect_stdout(output):
+            self.assertEqual(hw.main(), 0)
+        self.assertEqual(output.getvalue().encode(), expected)
+        self.assertEqual(list(self.dir.iterdir()), before)
+        with contextlib.redirect_stdout(io.StringIO()):
+            reports.review(self.file, share=self.pin)
+            with self.assertRaises(FileExistsError):
+                reports.review(self.file, share=self.pin)
+        self.assertEqual(self.pin.read_bytes(), expected)
+        if os.name != "nt":
+            self.assertEqual(self.pin.stat().st_mode & 0o777, 0o600)
+        for flags in ([], ["--review", "a", "--share", "b"], ["--review", "a", "--pin", "b"],
+                      ["--review", "a", "--baseline", "b"], ["--review", "a", "--dashboard"]):
+            with patch("sys.argv", ["hw", "--preview-share", *flags]), \
+                    contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                hw.main()
+
+    def test_report_depth_is_bounded_independent_of_decoder_recursion(self):
+        detail = json.dumps('}"\\' + '[{]' * 100 + '[[\\"')
+        for n in (31, 32):
+            line = '{"detail":' + detail + ',"rows":' + '[' * n + '1' + ']' * n + '}'
+            self.file.write_text(line)
+            if n == 31:
+                row, = reports.read(self.file)
+                self.assertEqual(row["detail"], json.loads(detail))
+            else:
+                with patch.object(reports.json, "loads", side_effect=AssertionError), \
+                        self.assertRaisesRegex(ValueError, "nesting"):
+                    list(reports.read(self.file))
+        self.file.write_text(json.dumps(dict(self.row, fields=[{} for _ in range(200)])))
+        self.assertEqual(len(list(reports.read(self.file))[0]["fields"]), 200)
+
+    def test_invalid_frames_cannot_produce_partial_count_previews_or_exports(self):
+        for extra in ('"event":"GAP"', '"s":{"x":1,"x":2}', '"schema":true', '"schema":1.0',
+                      '"n":NaN', '"n":Infinity', '"n":-Infinity', '"n":1e999',
+                      '"n":' + '[' * 2000 + '0' + ']' * 2000):
+            line = '{"event":"FIRST","detail":"PRIVATE-CANARY",' + extra + '}'
+            self.file.write_text(json.dumps(self.row) + "\n" + line)
+            for action in (reports.PREVIEW_SHARE, self.pin):
+                with contextlib.redirect_stdout(io.StringIO()) as output, self.assertRaises(ValueError) as error:
+                    reports.review(self.file, share=action)
+                self.assertNotIn("CANARY", str(error.exception))
+                self.assertFalse(output.getvalue())
+                self.assertFalse(self.pin.exists())
+        self.file.write_text(json.dumps(dict(self.row, event_id=1, journal="row")))
+        with contextlib.redirect_stdout(io.StringIO()) as output, self.assertRaises(ValueError):
+            reports.review(self.file, share=reports.PREVIEW_SHARE)
+        self.assertEqual(output.getvalue(), "")
+
     def test_share_counts_only_and_no_pin_replay(self):
         self.row["source"] = "replay"
         self.file.write_text(json.dumps(self.row))

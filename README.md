@@ -190,6 +190,7 @@ This option requires Mac events and disables automatic fallback. The collector c
 ./harnesswatch.py --review run.jsonl
 ./harnesswatch.py --review run.jsonl --pin build-v1.jsonl
 ./harnesswatch.py --backend events --profile work --workload build --baseline build-v1.jsonl
+./harnesswatch.py --review run.jsonl --preview-share
 ./harnesswatch.py --review run.jsonl --share counts.json
 ```
 
@@ -242,7 +243,7 @@ New pins from sessions with diagnostic status also retain the final check states
 
 A new pin from a watch with structured Sift evidence also records the set of nonempty field categories, title presence, possible chat-title warnings, unmapped field presence and cached response evidence. It omits raw titles, field values and individual parameter names. The comparison calls out additional indicators even when every peer is known, once for history and independently for new cache observations. An existing title warning stays visible even if it was present in the pin. An older pin without that breakdown cannot establish which categories are new. A difference means the reference lacked that evidence. It does not date the change or prove a new transmission.
 
-`--share` prints and writes only counts by allowlisted event type. It sends nothing. Output files refuse overwrites and symlink traversal. The private JSONL contains session-scoped process tokens, executable image UUIDs where available, app version, network addresses, timestamps, evidence summaries and user-supplied labels. Keep it on the machine.
+`--preview-share` prints just the JSON that `--share` would save for the same input. It creates no file. Both operations count rows by allowlisted event type, including coverage notices. A row can summarize many observations. Counts can reveal activity volume. No addresses, app names, hostnames, timestamps, field values or notes are included. Neither operation sends anything. Reports, pins and peer annotations use UTF-8 JSON lines up to 64 KiB and 32 nested containers. Duplicate keys, nonfinite values and non-integer schema versions are rejected. Output files refuse overwrites and symlink traversal. The private JSONL contains session-scoped process tokens, executable image UUIDs where available, app version, network addresses, timestamps, evidence summaries and user-supplied labels. Keep it on the machine.
 
 ### Optional upload alert
 

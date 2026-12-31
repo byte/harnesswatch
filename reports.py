@@ -1,9 +1,11 @@
 """Local report inspection, explicit pinning and allowlist-only sharing."""
 from collections import Counter, deque
 from contextlib import contextmanager
+from dataclasses import dataclass
 import datetime as dt
 import ipaddress
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -237,6 +239,37 @@ class LiveJournal(Journal):
             self.fail("Timed out waiting for storage. Final write status unknown.")
 
 
+def check_depth(line):
+    # Keep ordinary records on the fast path. In larger records count
+    # containers outside strings, skipping escaped quotes and backslashes.
+    if line.count(b"[") + line.count(b"{") <= 32:
+        return
+    depth = 0
+    quoted = False
+    for match in re.finditer(rb'\\.|["{}\[\]]', line):
+        token = match[0]
+        if token == b'"':
+            quoted = not quoted
+        elif not quoted:
+            depth += 1 if token in (b"[", b"{") else -1
+            if not 0 <= depth <= 32:
+                raise ValueError("invalid report nesting")
+
+
+def unique_fields(pairs):
+    result = dict(pairs)
+    if len(result) != len(pairs):
+        raise ValueError("invalid report duplicate field")
+    return result
+
+
+def finite_number(raw):
+    value = float(raw)
+    if not math.isfinite(value):
+        raise ValueError("invalid report number")
+    return value
+
+
 def read(path, preview=False):
     tracking = finished = linked = False
     pin_count = None
@@ -250,8 +283,17 @@ def read(path, preview=False):
                 break
             if len(line) > 65536:
                 raise ValueError("oversized report row")
-            item = json.loads(line)
-            if not isinstance(item, dict) or item.get("schema", 1) != 1:
+            # Apply the same strict framing to previews, private review,
+            # annotations and pins. Keep versionless legacy records readable.
+            check_depth(line)
+            try:
+                item = json.loads(line.decode("utf-8-sig"), object_pairs_hook=unique_fields,
+                                  parse_constant=finite_number,
+                                  parse_float=finite_number)
+            except (ValueError, RecursionError):
+                raise ValueError("invalid report JSON") from None
+            schema = item.get("schema", 1) if isinstance(item, dict) else None
+            if type(schema) is not int or schema != 1:
                 raise ValueError("invalid report schema")
             number += 1
             if number == 1:
@@ -1011,6 +1053,32 @@ class PeerBytes:
                 f"{growth} | continued sockets skipped {self.continued}")
 
 
+PREVIEW_SHARE = object()
+
+
+@dataclass(frozen=True)
+class EventCounts:
+    """Only retain a count for each allowed event, never text from a report."""
+    values: tuple
+
+    @classmethod
+    def capture(cls, counts):
+        return cls(tuple(counts.get(kind, 0) for kind in KINDS))
+
+    def payload(self):
+        if (len(self.values) != len(KINDS) or not any(self.values)
+                or any(type(n) is not int or not 0 <= n < 2**63 for n in self.values)):
+            raise ValueError("invalid report counts")
+        counts = {kind: n for kind, n in zip(KINDS, self.values) if n}
+        return json.dumps(dict(schema=1, counts=counts), sort_keys=True)
+
+    def save(self, path):
+        data = (self.payload() + "\n").encode("ascii")
+        with private_file(path, binary=True) as output:
+            if output.write(data) != len(data):
+                raise OSError("short counts write")
+
+
 def review(path, pin=None, share=None, simulation=None, uploads=None, *, baseline=None, choices=(), plan_only=False):
     if ((choices and not baseline) or (baseline and (share or simulation or uploads))
             or (plan_only and (pin or choices or share or simulation or uploads))):
@@ -1045,7 +1113,7 @@ def review(path, pin=None, share=None, simulation=None, uploads=None, *, baselin
                 raise ValueError("invalid report for analysis, need a complete live journal")
             if simulation:
                 simulation.record(row)
-        kind = row["event"]
+        kind = row.get("event")
         if kind not in KINDS:
             raise ValueError("invalid report event")
         counts[kind] += 1
@@ -1273,12 +1341,13 @@ def review(path, pin=None, share=None, simulation=None, uploads=None, *, baselin
         if plan_only:
             from pin_review import prepare
             return prepare(baseline, reference, list(pinned()))
-    # Rebuild from a fixed enum. Never copy user-controlled labels or details.
-    safe = json.dumps(dict(schema=1, counts=dict(counts)), sort_keys=True)
-    print("Aggregate event counts", safe)
+    aggregate = EventCounts.capture(counts)
+    if share is PREVIEW_SHARE:
+        print(aggregate.payload())
+        return
+    print("Aggregate event counts", aggregate.payload())
     if share:
-        with private_file(share) as f:
-            print(safe, file=f)
+        aggregate.save(share)
         return
     if simulation:
         simulation.show()

@@ -124,8 +124,13 @@ def check(folder, desktop=False):
         first = live.count(b" FIRST ")
         if b"LIVE events" not in live or not first:
             raise RuntimeError("no independent live activity to evaluate")
+    preview = invoke("--review", private, "--preview-share")
+    if counts.exists():
+        raise RuntimeError("preview unexpectedly saved a file")
     invoke("--review", private, "--share", counts)
-    aggregate = json.loads(counts.read_bytes())
+    if preview != counts.read_bytes():
+        raise RuntimeError("export differs from preview")
+    aggregate = json.loads(preview)
     if (set(aggregate) != {"schema", "counts"} or aggregate["counts"]["FIRST"] != first
             or any(path.stat().st_mode & 0o777 != mode for path, mode in
                    ((private, 0o600), (pin, 0o400), (counts, 0o600)))):
@@ -135,7 +140,7 @@ def check(folder, desktop=False):
     invoke("--replay", damaged, expected=1)
     invoke("--review", private, "--share", counts, expected=1)
     print("IP-restricted watch | live first sightings", aggregate["counts"]["FIRST"],
-          "| pin, share, overwrite refusal and malformed replay checked")
+          "| pin, exact counts preview, share, overwrite refusal and malformed replay checked")
 
     if desktop:
         return 0

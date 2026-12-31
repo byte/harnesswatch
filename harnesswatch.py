@@ -1250,6 +1250,8 @@ def main():
     mode.add_argument("--review", type=Path, help="inspect a saved report offline")
     export = p.add_mutually_exclusive_group()
     export.add_argument("--pin", type=Path, help="pin a reviewed live report as a read-only baseline")
+    export.add_argument("--preview-share", dest="share", action="store_const", const=reports.PREVIEW_SHARE,
+                        help="preview only the counts JSON from --review, without writing a file")
     export.add_argument("--share", type=Path, help="write event counts only, never upload")
     p.add_argument("--opensnitch", metavar="EXECUTABLE", help="preview disabled deny proposals from a Linux --review")
     export.add_argument("--export-deny", nargs=2, metavar=("ID", "FILE.json.disabled"),
@@ -1330,7 +1332,7 @@ def main():
                                 or args.review or args.capabilities):
         p.error("--chrome-default requires a live diagnostic watch or --scan")
     if (args.pin or args.share) and not args.review:
-        p.error("--pin and --share require --review")
+        p.error("--pin, --preview-share and --share require --review")
     if args.accept_change and not (args.review and args.baseline and args.pin):
         p.error("--accept-change requires --review FILE --baseline OLD --pin NEW")
     if args.review and args.baseline and (args.share or args.preview_rules or args.upload_alert
