@@ -13,6 +13,7 @@ import threading
 
 import change_notes
 import diagnostics
+import network_ranges
 import sift_fields
 import versions
 
@@ -1262,6 +1263,9 @@ def review(path, pin=None, share=None, simulation=None, uploads=None, *, baselin
             print("  Inferred bundle functions", ", ".join(sorted(functions[token])))
         print("  Source", item["source"], "| profile", item["profile"], "| workload", item["workload"])
         print("  Evidence", item["method"], "| expires", item["expires"] or "unknown")
+        hint = network_ranges.lookup(item["ip"])
+        if hint:
+            print("  At review only |", hint.describe(network_ranges.today()))
         for field in CONTEXT:
             print(" ", field, item[field] or "unknown")
     if pin or baseline:

@@ -3,6 +3,7 @@ from collections import OrderedDict, deque
 from dataclasses import dataclass, replace
 import time
 
+import network_ranges
 import reports
 
 
@@ -93,6 +94,9 @@ class Inbox:
                  f"Host   {dest.get('host') or 'unknown'}   ·   Operator   {dest.get('operator') or 'unknown'}",
                  f"Purpose   {dest.get('purpose') or 'unknown'}   ·   {dest.get('confidence') or 'unknown'}",
                  sending, *notes]
+        hint = network_ranges.lookup(key[1])
+        if hint:
+            lines.append("At detection · " + hint.describe(network_ranges.today()))
         identity = key, reports.owner_label(owner), owner.get("image"), owner.get("version"), tuple(notes)
         self.add(row, reason, identity, lines, important=decision and row["outcome"] == "blocked",
                  quiet=quiet and not decision, target=("Connections", key))

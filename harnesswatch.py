@@ -22,6 +22,7 @@ import engine
 from flows import scoped_peer
 import localfiles
 import logsignals
+import network_ranges
 import policy
 import reports
 import services
@@ -1434,6 +1435,10 @@ def execute(args, adapter, audit, desktop=None):
         if desktop is None and alert:
             print(f"{at}  ALERT    {app:<12}  {alert}", flush=True)
         if desktop is None and (verdict or display.show(source, kind, app, extra, received)):
+            if destination:
+                hint = network_ranges.lookup(extra["ip"])
+                if hint:
+                    visible += " | " + hint.describe(network_ranges.today())
             print(f"{at}  {kind:<8} {app:<12}  {detail}{visible}", flush=True)
         if desktop or (out and not out.failed):
             record = dict(schema=1, collector=reports.COLLECTOR, source=source, session=session,

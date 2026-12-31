@@ -295,6 +295,14 @@ This creates a **new outbound deny proposal** for [OpenSnitch 1.8.0](https://git
 
 Only recognized Linux candidates with an unspecified profile are eligible. Supply a canonical path without symlinks to an executable ELF file. Scripts and generic interpreter paths are unsupported. Annotated destinations, parent or image constraints, mismatched Claude versions and ambiguous address families are excluded. Policy translation, app-wide blocking, automatic import and fallback to IP-only rules are unavailable. If the journal or executable changes, preview again. Keep proposals away from active rule directories. See [what the importer test covers](VALIDATION.md#opensnitch-disabled-proposals).
 
+### Network hints
+
+The **Range hint** column compares the peer address to 194 public IPv4 and IPv6 ranges from [Google](https://www.gstatic.com/ipranges/goog.json), [Cloudflare IPv4](https://www.cloudflare.com/ips-v4), [Cloudflare IPv6](https://www.cloudflare.com/ips-v6) and [Fastly](https://api.fastly.com/public-ip-list). Select a row for the matched prefix, confidence and snapshot date. Find can search these labels. Narrow windows keep sighting times in the inspector.
+
+These are low-confidence infrastructure hints. A provider can serve unrelated customers. A match cannot identify a hostname, recipient, request, physical location or purpose. A dash means no match in this limited snapshot. A label can disagree with your annotations. The bundled snapshot was collected on 2026-12-31 UTC. After 30 days the table shows Outdated and the inspector flags the stale snapshot. There are no automatic updates or lookups.
+
+The CLI, desktop and Inbox show the same hints. Private review and replay use the installed snapshot at display time, which can differ from conditions during capture. The hints never enter saved journals, pins, policy or counts-only exports.
+
 ### Optional destination annotations
 
 No DNS, WHOIS or cloud enrichment runs. Host, operator, service, recipient and purpose remain unknown from a numeric socket alone. To add your own unverified local context, pass `--context peers.jsonl` with one object per exact app, address, port and protocol. Example using a documentation-only address

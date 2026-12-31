@@ -1,5 +1,11 @@
 # Platform validation
 
+## Offline network hints
+
+On Intel macOS 14.7.8 with Aqua Tk, `uv run --offline --python 3.13 python -Bu verify_dashboard.py` found seven live peer groups in the [bundled public ranges](README.md#network-hints) in one run. Search and details identified the matched groups. Two controlled processes made 100 real connections to one independent loopback receiver. All 100 flows and 100 bytes were counted and the loopback peer had no range label. By process kept the address, range and process visible at 900 × 585. Pause, restart and unavailable input passed. This tests lookup and display, without establishing the service using any address.
+
+`python3 -B -W error::ResourceWarning -m unittest -q` ran 343 tests with one Windows-only skip. Tests checked both ends and both neighbors of every bundled prefix, IPv4-mapped IPv6, dates, conflicting annotations, unknown addresses, search-independent inspector details and exclusion from policy, replay journals, pins and counts-only exports. No native Windows or Linux GUI qualification is implied.
+
 ## Claude storage key detection
 
 The marker reader follows the LevelDB [log framing](https://github.com/google/leveldb/blob/main/doc/log_format.md), [write batch records](https://github.com/google/leveldb/blob/main/db/write_batch.cc), [internal key suffix](https://github.com/google/leveldb/blob/main/db/dbformat.h) and [checksum masking](https://github.com/google/leveldb/blob/main/util/crc32c.h). It accepts only the exact bare diagnostic key or its Claude HTTPS local storage form with a Latin-1 or little-endian UTF-16 key. Other key formats can be missed. It does not reconstruct the active database or distinguish compaction from a new write. The checksums detect accidental damage and provide no authentication.

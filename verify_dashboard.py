@@ -110,6 +110,23 @@ def exercise(client, failure=False, tools=None, share_log=False):
                         assert ui.table.bbox(item) and ui.text.winfo_ismapped()
                         assert "Latest owner" in ui.text.get("1.0", "end")
                         assert peer.flows == total == 100
+                        assert ui.table.set(item, "Range hint") == "—"
+                        assert ui.table.bbox(item, "Range hint")
+                        # Check range presentation on other live sockets if present.
+                        # The controlled clients use only loopback, never a public service.
+                        matches = [p for p in ui.snapshot["peers"] if p.network]
+                        if matches:
+                            ui.choose(dashboard.ALL)
+                            ui.search.set("Network hint")
+                            assert len(ui.details) == len(matches)
+                            for entry, (_, detail) in ui.details.items():
+                                assert ui.table.set(entry, "Range hint") != "—"
+                                assert "recipient unverified" in " ".join(detail())
+                            ui.choose("OpenCode")
+                            ui.search.set("127.0.0.1")
+                            root.update_idletasks()
+                            item = next(i for i, (row_key, _) in ui.details.items() if row_key == key)
+                        print("Live range matches", len(matches), "unmatched controlled peer OK")
                         if not share_log:
                             assert "Network only" in ui.note.cget("text")
                         keyboard("Latest owner")
@@ -141,6 +158,10 @@ def exercise(client, failure=False, tools=None, share_log=False):
                         assert ui.find_label.winfo_width() >= ui.find_label.winfo_reqwidth()
                         assert ui.search_box.winfo_width() >= 60
                         assert ui.table.winfo_height() >= 102
+                        group_item = next(iter(ui.details))
+                        assert ui.table.bbox(group_item, "Range hint")
+                        assert ui.table.bbox(group_item, "Process")
+                        assert ui.table.bbox(group_item, "Destination")[2] >= 140
                         groups = [ui.snapshot["groups"][k] for k, _ in ui.details.values()]
                         assert len(groups) == len({p.process_label for p in groups}) == 2
                         assert all(p.flows == 50 and (p.sent or 0) + (p.initial_sent or 0) == 50 for p in groups)

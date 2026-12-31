@@ -10,6 +10,7 @@ from time import monotonic
 
 from activity import History
 from inbox import Inbox
+import network_ranges
 import policy
 import reports
 import versions
@@ -66,6 +67,7 @@ class Peer:
     observed_at: float = 0
     transition: bool = False
     outcomes: tuple = ()
+    network: network_ranges.Hint = None
 
     def options(self):
         return (self.process_label, reports.owner_label(self.owner),
@@ -335,14 +337,16 @@ class Session:
             key = reports.key(row)
             peer = self.peers.get(key)
             if peer is None:
-                peer = self.peers[key] = Peer(key, row["time"], row["time"])
+                peer = self.peers[key] = Peer(key, row["time"], row["time"],
+                                              network=network_ranges.lookup(key[1]))
                 if len(self.peers) > MAX_PEERS:
                     self.peers.popitem(last=False)
                     self.omitted += 1
             index = process_key(row, key)
             group = self.groups.get(index)
             if group is None:
-                group = self.groups[index] = Peer(key, row["time"], row["time"], process_label=process_label(row))
+                group = self.groups[index] = Peer(key, row["time"], row["time"],
+                                                 process_label=process_label(row), network=peer.network)
                 if len(self.groups) > MAX_GROUPS:
                     self.groups.popitem(last=False)
                     self.group_omissions += 1

@@ -3,6 +3,7 @@ import sys
 import threading
 import time
 
+import network_ranges
 import tray
 
 from dashboard_model import Session, size, stamp
@@ -71,6 +72,10 @@ def peer_text(p):
     if p.incomplete:
         lines.append("Some byte readings were interrupted.")
     lines.append(f"Destination evidence   {dest.get('method') or 'Unknown'}   ·   {dest.get('confidence') or 'unknown'}")
+    if p.network:
+        lines.append(p.network.describe(network_ranges.today()))
+    if dest.get("observed"):
+        lines.append("Destination observed   " + dest["observed"])
     for field in CONTEXT:
         lines.append(f"{field.title()}   {dest.get(field) or 'Unknown'}")
     lines.extend(p.notes)
@@ -321,6 +326,7 @@ class Dashboard:
         self.table.tag_configure("issue", foreground=AMBER)
         self.empty = self.label(grid, "", MUTED, justify="center")
         self.table.bind("<<TreeviewSelect>>", self.inspect)
+        self.table.bind("<Configure>", self.fit_table)
         self.table.bind("<Return>", self.drill_down)
         self.table.bind("<Double-Button-1>", self.drill_down)
         inspector = tk.Frame(panes, bg=WASH)
@@ -549,14 +555,23 @@ class Dashboard:
             self.snapshot = self.session.snapshot(self.grouped())
             self.refresh()
 
+    def fit_table(self, event=None):
+        if self.view == "Connections":
+            width = event.width if event else self.table.winfo_width()
+            # Keep the numeric peer and the range hint visible at minimum size.
+            # The inspector also displays both sighting times.
+            visible = (0, 1, 7, 2, 3, 4, 5) + ((6,) if width >= 760 else ())
+            self.table.configure(displaycolumns=visible)
+
     def switch(self, tab, keep_query=False):
         self.view = tab
         self.clear_table()
         for name, button in self.tabs.items():
             button.configure(style="Selected.TButton" if name == tab else "TButton")
         columns = {
-            "Connections": [("Harness", 95), ("Destination", 190), ("Protocol", 75),
-                            ("Sent ↑", 76), ("Received ↓", 93), ("Latest", 108), ("Time", 75)],
+            "Connections": [("Harness", 84), ("Destination", 163), ("Protocol", 69),
+                            ("Sent ↑", 64), ("Received ↓", 84), ("Latest", 89), ("Time", 75),
+                            ("Range hint", 84)],
             "Evidence": [("Harness", 100), ("Source", 100), ("Local signal", 330), ("Records", 78), ("Found", 85)],
             "Inbox": [("Harness", 105), ("Reason", 300), ("Records", 85), ("Last", 100)],
             "Coverage": [("Source", 150), ("State", 122), ("Observation", 385)]
@@ -567,10 +582,12 @@ class Dashboard:
             self.extra.pack(before=self.note, fill="x", pady=(0, 6))
         if self.session:
             self.snapshot = self.session.snapshot(self.grouped())
+        self.table.configure(displaycolumns="#all")
         self.table.configure(columns=[h for h, _ in columns])
         for name, width in columns:
             self.table.heading(name, text=name)
             self.table.column(name, width=width, minwidth=55, anchor="w")
+        self.fit_table()
         self.preview_button.pack_forget()
         self.group_button.pack_forget()
         for control in (self.protocol_box, self.changes_box, self.read_button, self.mute_button):
@@ -620,6 +637,7 @@ class Dashboard:
         only = self.changes.get()
         if self.view == "Connections":
             proto = self.protocol.get()
+            today = network_ranges.today()
             entries = self.matching_groups() if self.grouped() else ((p.key, p) for p in data["peers"])
             for key, p in entries:
                 app, _, _, transport = p.key
@@ -629,7 +647,8 @@ class Dashboard:
                     continue
                 change = bool(p.changes)
                 cells = (app, endpoint(p.key), transport.upper(), size(p.sent), size(p.received),
-                         p.process_label or ("Changed" if change else p.activity), stamp(p.last))
+                         p.process_label or ("Changed" if change else p.activity), stamp(p.last),
+                         (p.network.provider if p.network.current(today) else "Outdated") if p.network else "—")
                 yield key, cells, "change" if change else "", lambda p=p: peer_text(p)
         elif self.view == "Evidence":
             for s in reversed(data["signals"]):
