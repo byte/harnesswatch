@@ -304,15 +304,22 @@ static NSDictionary *retiredOwner(pid_t pid, uint64_t key, NSString *image) {
 // A process that exited before its first callback has no live path. A
 // different launch may corroborate the CLI image only. Never reuse another
 // process's lifetime, lineage, path, version, or credential evidence.
-static NSDictionary *exitOwner(pid_t pid, uint64_t key, NSString *image, NSString *name) {
-    if (!key || !image || ![name isKindOfClass:[NSString class]] ||
-        ![@[@"amp", @"codex", @"claude", @"agy"] containsObject:name]) return nil;
-    ProcessSnapshot snapshot = {0};
-    if (proc_pidinfo(pid, 18, 1, &snapshot, sizeof(snapshot)) != sizeof(snapshot)) return nil;
+static BOOL cliName(NSString *name) {
+    return [name isKindOfClass:[NSString class]] &&
+        ( [name isEqual:@"amp"] || [name isEqual:@"codex"] ||
+          [name isEqual:@"claude"] || [name isEqual:@"agy"] );
+}
+
+static BOOL exiting(ProcessSnapshot snapshot) {
+    return snapshot.bsd.pbi_status == SZOMB || (snapshot.bsd.pbi_flags & PROC_FLAG_INEXIT);
+}
+
+static NSDictionary *exitOwner(pid_t pid, uint64_t key, NSString *image, NSString *name,
+                               ProcessSnapshot snapshot, BOOL early) {
+    if (!key || !image || !cliName(name) || !exiting(snapshot)) return nil;
     struct proc_bsdinfo b = snapshot.bsd;
     Identity idn = snapshot.idn;
-    if ((b.pbi_status != SZOMB && !(b.pbi_flags & PROC_FLAG_INEXIT)) ||
-        (b.pbi_flags & PROC_FLAG_PSUGID) ||
+    if ((b.pbi_flags & PROC_FLAG_PSUGID) ||
         b.pbi_pid != (uint32_t)pid || b.pbi_uid != getuid() ||
         b.pbi_ruid != getuid() || !b.pbi_start_tvsec || idn.unique != key ||
         uuid_is_null(idn.image) ||
@@ -327,7 +334,7 @@ static NSDictionary *exitOwner(pid_t pid, uint64_t key, NSString *image, NSStrin
         return @{@"app":app, @"component":@"cli", @"image":image, @"version":@"unknown",
                  @"process":@(key), @"parent":@(idn.parent), @"uid":@(b.pbi_uid),
                  @"birth":@(b.pbi_start_tvsec + b.pbi_start_tvusec / 1e6),
-                 @"exit_snapshot":@YES};
+                 @"exit_snapshot":@YES, @"early_snapshot":@(early)};
     }
     return nil;
 }
@@ -343,7 +350,16 @@ static NSDictionary *subject(NSDictionary *d, BOOL *excluded, HWImageWatch **wat
     NSString *socketImage = [d[@"uuid"] isKindOfClass:[NSString class]] ?
         [d[@"uuid"] uppercaseString] : nil;
     uint64_t key = [d[@"uniqueProcessID"] unsignedLongLongValue];
+    // The parent may reap the task while proc_pidpath is running. Take
+    // one combined credentials/lifetime snapshot first for CLI candidates.
+    // The name only selects this lookup. It cannot establish attribution.
+    NSString *name = d[@"processName"];
+    BOOL candidate = !testPID && key && socketImage && cliName(name);
+    ProcessSnapshot early = {0};
+    BOOL captured = candidate && proc_pidinfo(pid, 18, 1, &early, sizeof(early)) == sizeof(early);
+    BOOL live = captured && !exiting(early);
     char buf[PROC_PIDPATHINFO_MAXSIZE];
+    errno = 0;
     NSString *path = proc_pidpath(pid,buf,sizeof(buf)) > 0 ? @(buf) : nil;
     BOOL disappeared = !path && errno == ESRCH;
     NSString *app = testPID ? @"Loopback" : family(path);
@@ -351,12 +367,12 @@ static NSDictionary *subject(NSDictionary *d, BOOL *excluded, HWImageWatch **wat
         *excluded = YES;
         return nil;
     }
-    Identity idn = {0};
-    struct proc_bsdinfo bsd = {0};
+    Identity idn = early.idn;
+    struct proc_bsdinfo bsd = early.bsd;
     Identity confirmed = {0};
     errno = 0;
-    if (!app || !key || proc_pidinfo(pid,17,0,&idn,sizeof(idn)) != sizeof(idn) ||
-        key != idn.unique || proc_pidinfo(pid,PROC_PIDTBSDINFO,0,&bsd,sizeof(bsd)) != sizeof(bsd) ||
+    if (!app || !key || (!live && proc_pidinfo(pid,17,0,&idn,sizeof(idn)) != sizeof(idn)) ||
+        key != idn.unique || (!live && proc_pidinfo(pid,PROC_PIDTBSDINFO,0,&bsd,sizeof(bsd)) != sizeof(bsd)) ||
         proc_pidpath(pid,buf,sizeof(buf)) <= 0 || ![path isEqual:@(buf)] ||
         proc_pidinfo(pid,17,0,&confirmed,sizeof(confirmed)) != sizeof(confirmed) ||
         confirmed.unique != key || uuid_compare(confirmed.image, idn.image) != 0 ||
@@ -372,9 +388,15 @@ static NSDictionary *subject(NSDictionary *d, BOOL *excluded, HWImageWatch **wat
                 return retired;
             }
         }
-        NSString *name = d[@"processName"];
-        if (!testPID && (disappeared || (midExit && [path.lastPathComponent isEqual:name]))) {
-            NSDictionary *ended = exitOwner(pid, key, socketImage, name);
+        if (candidate && (disappeared || (midExit && [path.lastPathComponent isEqual:name]))) {
+            // Still require ESRCH and an exiting snapshot. A live record
+            // taken before an exec or credential change cannot stand in.
+            BOOL wasExiting = captured && exiting(early);
+            ProcessSnapshot snapshot = early;
+            BOOL available = wasExiting ||
+                proc_pidinfo(pid, 18, 1, &snapshot, sizeof(snapshot)) == sizeof(snapshot);
+            NSDictionary *ended = available ?
+                exitOwner(pid, key, socketImage, name, snapshot, wasExiting) : nil;
             if (ended) {
                 *watch = [[HWImageWatch alloc] initExited];
                 return ended;
@@ -421,7 +443,7 @@ static NSDictionary *subject(NSDictionary *d, BOOL *excluded, HWImageWatch **wat
     }
     if (!uuid_is_null(idn.image) && (recent.count < 4096 || cached)) {
         NSString *cli = [component isEqual:@"cli"] &&
-            [@[@"amp", @"codex", @"claude", @"agy"] containsObject:path.lastPathComponent]
+            cliName(path.lastPathComponent)
             ? path.lastPathComponent : @"";
         recent[@(key)] = @{@"owner":owner, @"cli":cli, @"until":@(secondsNow() + 15),
                            @"pid":@(pid), @"watch":*watch};

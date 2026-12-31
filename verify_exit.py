@@ -122,6 +122,7 @@ def run(directory, count):
         finally:
             stop.set()
             reader.join(3)
+    early = Counter()
     recovered = Counter()
     observed = Counter()
     missing = Counter()
@@ -139,9 +140,10 @@ def run(directory, count):
         observed[mode] += 1
         if owner.get("exit_snapshot"):
             recovered[mode] += 1
+            early[mode] += int(bool(owner.get("early_snapshot")))
     for mode in ("cold", "prime", "other image", "immediate wait", "10ms wait"):
         print(mode, "matched", observed[mode], "/", observed[mode] + missing[mode],
-              "via exit snapshot", recovered[mode])
+              "via exit snapshot", recovered[mode], "captured before path lookup", early[mode])
     print("errors", errors, "extras", len(matched.keys() - confirmed.keys()), "notices", dict(notices))
     if (errors or matched.keys() - confirmed.keys() or missing["prime"] or recovered["other image"] or recovered["cold"]
             or reader.is_alive() or any(n for k, n in notices.items() if not k.startswith("name only"))):

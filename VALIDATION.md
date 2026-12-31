@@ -159,6 +159,8 @@ In the last run, 927 and 959 matches respectively used the exit snapshot. Every 
 
 The same build passed the unchanged and both executable handoff scenarios. Three further passive four-app comparisons matched 49/49, 50/50 and 50/50 independently sampled TCP sockets. Eleven Antigravity samples lacked an executable UUID, so those trials also returned 2.
 
+A later fast-exit change takes the combined identity snapshot before requesting the path for CLI candidates. The focused `python3 -Bu verify_exit.py --count 20` check matched 20/20 immediate and 20/20 delayed waits. All 40 matches used early exiting snapshots. The live reference launch matched and the cold and different-image controls were withheld. There were two name-only notices, no extras and no validation errors. This shows the earlier evidence path actually ran. It cannot establish a change in miss rate versus the 1,000-client trials. The three `verify_exec.py` cases charged all 13 receiver-confirmed bytes to an unchanged owner, and only the first three to the original owner across both executable handoffs.
+
 ### Stress and UDP counter reconciliation
 
 Run `python3 -B verify_stress.py` after preparing the helper. The verifier uses the production buffered reader and flow engine with a test-only process filter. It checks loopback UDP datagrams against actual sender endpoints and reconciles the multiset of observed sender ports. It measures the time to an empty active set at a refresh begun after sending stopped. Terminal rendering, vendor attribution and local diagnostics are outside this test. A failed load, missing byte, mismatched port, counter discontinuity or recovery over ten seconds fails the gate. Other warnings return 2.
