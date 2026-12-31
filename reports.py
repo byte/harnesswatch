@@ -35,6 +35,10 @@ STATSIG = {
 SIFT_KEYS = {"sift-cache": "sift_indicators", "sift-chrome": "chrome_sift_indicators"}
 OPENCODE = {
     "catalog-fetch-failed": "Model catalog GET models.dev/api.json failed",
+    "runtime-opencode-prefix": ("Selected provider ID starting with opencode | possible project, "
+                                "session, request and client headers | send unverified"),
+    "runtime-other-provider": ("Selected other model provider | possible session and parent "
+                               "session headers | send unverified"),
     "share-create": "Session share creation started | success unknown",
     "share-sync": "Share sync started | may include messages and diffs | delivery unknown",
     "share-remove": "Session share removal started | removal unconfirmed",

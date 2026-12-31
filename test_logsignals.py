@@ -60,6 +60,38 @@ class LogSignalsTests(unittest.TestCase):
         self.assertEqual(dates, {"catalog-fetch-failed": ("2026-01-01T00:00:00.123Z",
                                                          "2026-01-02T00:00:00.123Z")})
 
+    def test_opencode_runtime_grouping_and_minimization(self):
+        row = (b'timestamp=2026-01-01T00:00:00.123Z level=INFO run=abcdef12 '
+               b'message="llm runtime selected" llm.runtime=ai-sdk llm.provider=opencode '
+               b'llm.model=CANARY/name:v1 sessionID=CANARY')
+        other = row.replace(b"opencode", b"privateCANARY").replace(b"ai-sdk", b"native")
+        rejected = [b"quoted " + row, row.replace(b"INFO", b"DEBUG"),
+                    row.replace(b"llm.model", b"llm.other"), row.replace(b"ai-sdk", b"unknown"),
+                    row.replace(b"opencode", b"opencode?key=CANARY"),
+                    row.replace(b"selected", b"selected later"), row.replace(b"llm.provider=", b"")]
+        self.assertEqual(self.check("OpenCode", b"\n".join(rejected) + b"\n"), ({}, 0))
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            path = root / ".local/share/opencode/log/opencode.log"
+            path.parent.mkdir(parents=True)
+            path.write_bytes(row + b"\n" + row.replace(b"opencode", b"opencode-go") + b"\n" + other)
+            seen = []
+            def capture(kind, app, detail, **fields):
+                if app == "OpenCode":
+                    seen.append((kind, detail, fields))
+            reader = hw.Evidence(root, capture)
+            self.addCleanup(reader.close)
+            reader.logs()
+            with path.open("ab") as handle:
+                handle.write(b"\n")
+            reader.logs()
+            reader.logs()
+            self.assertEqual([(k, f["signal"], f["entries"]) for k, _, f in seen], [
+                ("HISTORY", "runtime-opencode-prefix", 2), ("LOG", "runtime-other-provider", 1)])
+            self.assertNotIn("CANARY", str(seen) + str(reader.offsets))
+            self.assertIn("possible project", seen[0][1])
+            self.assertTrue(all("send unverified" in detail for _, detail, _ in seen))
+
     def test_opencode_share_lifecycle_private_and_not_replayed(self):
         header = b'timestamp=2026-01-01T00:00:00.123Z level=INFO run=abcdef12 message='
         session = b' sessionID=ses_000000123456CANARY12345678'

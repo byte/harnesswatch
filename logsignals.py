@@ -19,6 +19,12 @@ CATALOG_FAILURE = re.compile(
     rb'^timestamp=\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z level=ERROR run=[A-Za-z0-9_-]{1,64} '
     rb'message="Failed to fetch models\.dev" cause="Cause\(\[Fail\(HttpClientError: '
     rb'Transport error \(GET https://models\.dev/api\.json\)')
+# The runtime selection log precedes the request. Match the structured
+# prefix only. Never retain provider, model, session or project values.
+RUNTIME = re.compile(
+    rb'^timestamp=\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z level=INFO run=[a-f0-9]{8} '
+    rb'message="llm runtime selected" llm\.runtime=(?:ai-sdk|native) '
+    rb'llm\.provider=([A-Za-z0-9_.-]{1,80}) llm\.model=[A-Za-z0-9_./:+-]{1,200}(?= |$)')
 # OpenCode 1.18.30 ShareNext writes logfmt before each operation. Match
 # the generated session ID shape but never return it or any trailing fields.
 SHARE_RECORD = re.compile(
@@ -37,6 +43,12 @@ SHARE_HTTP = re.compile(rb" shareID=[A-Za-z0-9_-]{1,128} status=[45]\d\d(?= |$)"
 def opencode_signal(line):
     if CATALOG_FAILURE.match(line):
         return "catalog-fetch-failed"
+    runtime = RUNTIME.match(line)
+    if runtime:
+        # Match the installed build's providerID.startsWith("opencode")
+        # header branch. This prefix cannot establish a remote operator.
+        return ("runtime-opencode-prefix" if runtime[1].startswith(b"opencode")
+                else "runtime-other-provider")
     match = SHARE_RECORD.match(line)
     if not match:
         return
@@ -97,7 +109,7 @@ def signals(app, raw, start, end, dates=None):
         elif app == "OpenCode":
             signal = opencode_signal(line)
             if signal:
-                # Both recognizers require the same fixed-width UTC prefix.
+                # All recognizers require the same fixed-width UTC prefix.
                 stamp = line[10:34].decode("ascii")
                 try:
                     datetime.fromisoformat(stamp[:-1])
