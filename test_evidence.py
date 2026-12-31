@@ -1,19 +1,38 @@
 import os
 import sqlite3
+import struct
 import sys
 import tempfile
 import unittest
 from pathlib import Path
 
 import harnesswatch as hw
+import storage_keys
 
 
-def level_table(key):
+def fragment(kind, data):
+    checksum = storage_keys.checksum(bytes([kind]) + data)
+    return struct.pack("<IHB", checksum, len(data), kind) + data
+
+
+def batch(key, value=None):
+    def length(n):
+        out = bytearray()
+        while n > 127:
+            out.append(128 | n & 127)
+            n >>= 7
+        return bytes(out) + bytes([n])
+    data = struct.pack("<QIB", 42, 1, int(value is not None)) + length(len(key)) + key
+    return data if value is None else data + length(len(value)) + value
+
+
+def level_table(key, value=b""):
     # Single uncompressed entry and index block with one restart each.
     def block(k, v):
         blob = bytes([0, len(k), len(v)]) + k + v + bytes(4) + b"\x01\0\0\0"
-        return blob + bytes(5), len(blob)
-    data, size = block(key, b"")
+        crc = storage_keys.checksum(blob + bytes(1))
+        return blob + bytes(1) + crc.to_bytes(4, "little"), len(blob)
+    data, size = block(key + struct.pack("<Q", 1), value)
     index, length = block(b"x", bytes([0, size]))
     footer = bytes([0, 0, len(data), length]) + bytes(36)
     return data + index + footer + bytes.fromhex("57fb808b247547db")
@@ -128,14 +147,64 @@ class EvidenceTests(unittest.TestCase):
         (folder / "0.ldb").write_bytes(b"bad")
         (folder / "1.ldb").write_bytes(level_table(key))
         log = folder / "2.log"
-        log.write_bytes(key)
+        record = fragment(1, batch(key))
+        log.write_bytes(record)
         self.reader.summit()
-        log.write_bytes(key * 2)
+        log.write_bytes(record * 2)
         self.reader.summit()
         self.reader.summit()
         self.assertEqual([a[0] for a in self.events if a[1] == "Claude"],
                          ["HISTORY", "HISTORY", "MARKER"])
         self.assertEqual(sum(a[0] == "GAP" for a in self.events), 1)
+
+    def test_only_exact_marker_keys_can_produce_events(self):
+        folder = self.reader.claude / "Local Storage/leveldb"
+        folder.mkdir(parents=True)
+        key = b"cai_glistening_summit.next"
+        unrelated = b"_https://example.org\0\x01" + key
+        (folder / "data.ldb").write_bytes(level_table(unrelated, key))
+        log = folder / "changes.log"
+        log.write_bytes(fragment(1, batch(b"unrelated", key)) + fragment(1, batch(key+b"-copy")))
+        self.reader.summit()
+        self.assertFalse(self.events)
+        chrome = b"_https://claude.ai\0\x01" + key
+        wide = b"_https://claude.ai\0\x00" + "cai_glistening_summit.last".encode("utf-16-le")
+        with log.open("ab") as f:
+            f.write(fragment(1, batch(chrome, b"CANARY")) + fragment(1, batch(wide)))
+        self.reader.summit()
+        self.assertEqual(len(self.events), 2)
+        self.assertTrue(all(e[0] == "MARKER" and "delivery unverified" in e[2] for e in self.events))
+        self.assertNotIn("CANARY", str(self.events))
+
+    def test_fragment_boundaries_checksums_and_corruption(self):
+        # Known CRC32C check value after LevelDB's rotate and addition.
+        self.assertEqual(storage_keys.checksum(b"123456789"), 0xc78ab0e5)
+        key = b"cai_glistening_summit.last"
+        data = batch(key, b"x"*70000)
+        split = (fragment(2, data[:32761]) + fragment(3, data[32761:65522]) +
+                 fragment(4, data[65522:]))
+        self.assertEqual(list(storage_keys.log_keys(split)), [key])
+        short = batch(key)
+        padding = fragment(1, batch(b"x", bytes(32737)))
+        self.assertEqual(len(padding), 32762)
+        padded = padding + bytes(6) + fragment(1, short)
+        self.assertEqual(list(storage_keys.log_keys(padded)), [b"x", key])
+        for bad in (split[:-1], split[:32768], split[32768:], split[:4], b"plain text " + key,
+                    padded[:32762] + b"x" + padded[32763:], fragment(1, short+b"x"),
+                    fragment(1, short[:-1]), fragment(1, short[:12]+b"\x02"), fragment(4, short),
+                    fragment(1, short)[:-1]+b"!", fragment(1, short[:12]+b"\0\x81\x00x")):
+            with self.assertRaises(ValueError):
+                list(storage_keys.log_keys(bad))
+        with self.assertRaises(ValueError):
+            list(hw.table_keys(b"\xff" + level_table(key)[1:]))
+
+    def test_incomplete_batch_cannot_emit_early_keys(self):
+        folder = self.reader.claude / "Local Storage/leveldb"
+        folder.mkdir(parents=True)
+        key = b"cai_glistening_summit.last"
+        (folder / "partial.log").write_bytes(fragment(1, batch(key)) + b"bad")
+        self.reader.summit()
+        self.assertEqual([event[0] for event in self.events], ["GAP"])
 
     def test_worker_marker_update(self):
         self.reader.claude.mkdir(parents=True)

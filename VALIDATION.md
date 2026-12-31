@@ -1,5 +1,11 @@
 # Platform validation
 
+## Claude storage key detection
+
+The marker reader follows the LevelDB [log framing](https://github.com/google/leveldb/blob/main/doc/log_format.md), [write batch records](https://github.com/google/leveldb/blob/main/db/write_batch.cc), [internal key suffix](https://github.com/google/leveldb/blob/main/db/dbformat.h) and [checksum masking](https://github.com/google/leveldb/blob/main/util/crc32c.h). It accepts only the exact bare diagnostic key or its Claude HTTPS local storage form with a Latin-1 or little-endian UTF-16 key. Other key formats can be missed. It does not reconstruct the active database or distinguish compaction from a new write. The checksums detect accidental damage and provide no authentication.
+
+On Intel macOS 14.7.8, two calls to `Evidence.summit()` on one reader checked four actual tables and one log with no marker or gap. CPU time was 192.29 ms for the first pass and 0.74 ms on unchanged files. This is an installation compatibility check for the files present. Positive signals were tested on controlled records only. `python3 -B -W error::ResourceWarning -m unittest -q` ran 339 tests with one Windows-only skip. Tests include marker text in values and unrelated keys, exact keys, deletes, fragmented writes, partial batches, damaged checksums and suppression of duplicate scans.
+
 ## Per-harness checks and share warnings
 
 On Intel macOS 14.7.8 with Aqua Tk, `uv run --offline --python 3.13 python -Bu verify_dashboard.py --share-log` used a **temporary log fixture** and two disposable OpenCode-named clients. After the initial local check it appended a sync record, muted informational badges and verified a priority alert at the next read. Return selected the new evidence group with delivery unknown, leaving the historical group separate and the test value hidden. The normal and grouped views kept Find usable at 900 × 585. An independent receiver and the dashboard each counted 100 actual loopback connections and 100 bytes, 67 of them observed as subsequent TCP growth. There was no vendor session or share request.

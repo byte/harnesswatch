@@ -302,14 +302,14 @@ class Tests(unittest.TestCase):
         self.assertIn("HTTP 202 (accepted) | 1 records", str(self.events))
         self.assertNotRegex(str(self.events), "SECRET|PRIVATE")
 
-    def test_marker_trace_is_not_delivery(self):
+    def test_unstructured_marker_text_is_not_evidence(self):
         folder = self.evidence.claude / "Local Storage/leveldb"
         folder.mkdir(parents=True)
         (folder / "old.log").write_bytes(b"cai_glistening_summit.next SECRET")
         self.evidence.summit()
         self.evidence.summit()
         self.assertEqual(len(self.events), 1)
-        self.assertIn("delivery unverified", str(self.events))
+        self.assertIn("GAP", str(self.events))
         self.assertNotIn("SECRET", str(self.events))
         (folder / "old.ldb").write_bytes(b"not a database")
         self.evidence.summit()

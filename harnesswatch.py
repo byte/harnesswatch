@@ -26,6 +26,7 @@ import policy
 import reports
 import services
 import sift_fields
+import storage_keys
 import versions
 import volume
 
@@ -566,37 +567,71 @@ def snappy(data):
 
 def table_keys(data):
     """Recover prefix-compressed keys only, including stale or deleted records."""
-    if data[-8:] != bytes.fromhex("57fb808b247547db"):
+    if len(data) < 48 or data[-8:] != bytes.fromhex("57fb808b247547db"):
         raise ValueError("unsupported table")
 
+    budget = 64 * 1024 * 1024
+    records = 250_000
+
     def block(handle):
+        nonlocal budget, records
         start, pos = varint(handle, 0)
         size, _ = varint(handle, pos)
-        if start + size + 5 > len(data) or size > 8_388_608:
+        if start + size + 5 > len(data)-48 or size > 8_388_608:
             raise ValueError("invalid block")
+        expected = int.from_bytes(data[start+size+1:start+size+5], "little")
+        if storage_keys.checksum(memoryview(data)[start:start+size+1]) != expected:
+            raise ValueError("damaged table block")
         buf = data[start:start+size]
         codec = data[start+size]
         if codec == 1:
             buf = snappy(buf)
         elif codec:
             raise ValueError("unsupported compression")
-        end = len(buf) - 4 * (1 + int.from_bytes(buf[-4:], "little"))
+        budget -= len(buf)
+        if budget < 0 or len(buf) < 8:
+            raise ValueError("invalid table size")
+        restarts = int.from_bytes(buf[-4:], "little")
+        end = len(buf) - 4 * (1 + restarts)
+        if not restarts or end < 0 or buf[end:end+4] != bytes(4):
+            raise ValueError("invalid restart table")
+        restart = 1
+        next_offset = int.from_bytes(buf[end+4:end+8], "little") if restarts > 1 else end
         pos, key = 0, b""
         while pos < end:
+            if pos > next_offset:
+                raise ValueError("misaligned restart")
+            at_restart = pos == next_offset
+            if at_restart:
+                restart += 1
+                offset = end + 4 * restart
+                next_offset = int.from_bytes(buf[offset:offset+4], "little") if restart < restarts else end
             prefix, pos = varint(buf, pos)
+            if at_restart and prefix:
+                raise ValueError("nonzero restart prefix")
             n, pos = varint(buf, pos)
             v, pos = varint(buf, pos)
-            if prefix > len(key) or pos+n+v > end:
+            records -= 1
+            budget -= prefix
+            if records < 0 or budget < 0 or prefix > len(key) or pos+n+v > end:
                 raise ValueError("invalid record")
             key = key[:prefix] + bytes(buf[pos:pos+n])
             yield key, memoryview(buf)[pos+n:pos+n+v]
             pos += n + v
-        if pos != end:
+        if pos != end or restart != restarts:
             raise ValueError("invalid block end")
 
     _, pos = varint(data, len(data)-48)
     _, pos = varint(data, pos)
-    for _, handle in block(data[pos:]):
+    index = data[pos:len(data)-8]
+    limit, _ = varint(index, 0)
+    previous = 0
+    for _, handle in block(index):
+        start, offset = varint(handle, 0)
+        size, end = varint(handle, offset)
+        if start < previous or start+size+5 > limit or end != len(handle):
+            raise ValueError("invalid data block order")
+        previous = start + size + 5
         for key, _ in block(handle):
             yield key
 
@@ -953,22 +988,22 @@ class Evidence:
                     after = os.fstat(f.fileno())
                 if len(data) != info.st_size or signature(after) != signature(info):
                     raise ValueError("changed during scan")
-                keys = table_keys(data) if path.suffix == ".ldb" else (data,)
-                counts = collections.Counter(
-                    m[1].decode() for key in keys
-                    for m in re.finditer(rb"cai_glistening_summit\.(next|last)", key))
+                table = path.suffix == ".ldb"
+                keys = table_keys(data) if table else storage_keys.log_keys(data)
+                counts = collections.Counter(marker for key in keys
+                                             if (marker := storage_keys.marker(key, table)))
                 previous = self.markers.get(path, {})
                 for marker, count in counts.items():
                     if count > previous.get(marker, 0):
                         self.send("HISTORY" if historical else "MARKER", "Claude",
-                                  f"Glistening Summit .{marker} trace | delivery unverified",
+                                  f"Glistening Summit .{marker} key | may be deleted | delivery unverified",
                                   signal="summit-" + marker)
                 self.markers[path] = counts
                 self.tables[path] = sig
             except (OSError, ValueError, IndexError):
                 incomplete = True
         if incomplete:
-            self.gap("Claude storage scan incomplete (unreadable or over 16 MiB)", "Claude tables")
+            self.gap("Claude storage scan incomplete (unreadable, unsupported or over limit)", "Claude tables")
         else:
             self.recover("Claude tables")
 
