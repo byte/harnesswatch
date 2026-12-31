@@ -15,6 +15,23 @@ from verify_portable import selected
 
 
 @contextmanager
+def measure_sweeps(trial):
+    # Instrument collection only in this verifier. Record no socket data
+    # from the operating system here, just the sweep's monotonic interval.
+    original = portable.collect
+    def measure(*args):
+        start = time.monotonic()
+        sample = original(*args)
+        trial.sweeps.append((start, time.monotonic()))
+        return sample
+    try:
+        portable.collect = measure
+        yield
+    finally:
+        portable.collect = original
+
+
+@contextmanager
 def interpreter(windows_events=False):
     # Select the test interpreter in this verifier only. Keep the production
     # same-user checks, lifetime checks, public/local filter and sampler.
@@ -147,6 +164,10 @@ class Trial:
         self.stop = threading.Event()
         self.targets = {}
         self.times = {}
+        self.sweeps = []
+        self.held_intervals = {}
+        self.tcp_counts = None
+        self.recovered_udp = 0
         self.observed = Counter()
         self.gaps = Counter()
         self.native = None
@@ -161,10 +182,14 @@ class Trial:
                 self.ready.set()
             self.samples = fields.get("sample", self.samples)
             self.blanks = fields.get("missing_counter_rows", self.blanks)
+            if "tcp_observations" in fields:
+                self.tcp_counts = fields["tcp_readings"], fields["tcp_observations"]
+                self.recovered_udp = fields.get("recovered_udp_rows", 0)
             self.losses = fields.get("losses", self.losses)
         if kind in ("GAP", "UNVERIFIED"):
             labels = ("malformed", "unresolved", "empty sample", "No nettop sample",
-                      "process snapshot", "Process snapshot", "missing table", "access denied")
+                      "process snapshot", "Process snapshot", "missing table", "access denied",
+                      "closed or reused descriptor")
             label = next((name for name in labels if name in detail), "other")
             self.gaps["sampled " + label] += 1
         if kind == "FIRST" and app == "verifier":
@@ -191,6 +216,7 @@ class Trial:
 
         def retire():
             _, key, start, client, remote = heapq.heappop(pending)
+            self.held_intervals[key][1] = time.monotonic()
             client.close()
             self.times[key] = time.monotonic() - start
             if remote:
@@ -240,6 +266,7 @@ class Trial:
                             data, origin = receiver.recvfrom(2)
                         if origin[:2] != (host, key[1]) or data != b"H":
                             raise RuntimeError("receiver mismatch")
+                        self.held_intervals[key] = [time.monotonic(), None]
                         lifetime = (0, 0.04, 0.25, 0.75, 1.5)[(i + j) % 5]
                         heapq.heappush(pending, (start + lifetime, key, start, client, remote))
                     except BaseException:
@@ -265,8 +292,17 @@ class Trial:
     def report(self):
         extra = set(self.observed) - self.times.keys()
         duplicates = sum(n - 1 for n in self.observed.values())
-        print("rows with missing counters", self.blanks, "| sampled losses", {name: self.losses[name] for name in
-              ("malformed", "unresolved", "missing table", "access denied", "empty sample")
+        if self.tcp_counts is not None:
+            readings, total = self.tcp_counts
+            print("Linux TCP_INFO rows", readings, "of", total, "| missing", total - readings)
+            print("UDP rows recovered on reread", self.recovered_udp)
+        elif self.sweeps:
+            print("Sampled byte counters unavailable")
+        else:
+            print("rows with missing counters", self.blanks)
+        print("sampled losses", {name: self.losses[name] for name in
+              ("malformed", "unresolved", "missing table", "access denied", "empty sample",
+               "closed or reused descriptor")
               if self.losses.get(name)})
         print("samples", self.samples, "notices", dict(self.gaps), "extra", len(extra),
               "duplicate FIRST", duplicates, "receiver errors", self.errors)
@@ -299,6 +335,13 @@ class Trial:
                 if matched:
                     failed = True
                 continue
+            if self.sweeps:
+                eligible = [key for key, (begin, end) in self.held_intervals.items()
+                            if key[0] == proto and end is not None
+                            and any(begin <= start and finish <= end for start, finish in self.sweeps)]
+                missed = sum(not self.observed[key] for key in eligible)
+                print(proto, "missed across a complete sweep", missed, "of", len(eligible))
+                failed |= bool(missed)
             if not delivered["1000+"] or not matched["1000+"]:
                 inconclusive = True
         return 1 if failed else 2 if inconclusive else 0
@@ -308,6 +351,8 @@ class Trial:
         seconds = 5 + (self.attempts + self.rate - 1) // self.rate
         with ExitStack() as stack, interpreter(self.windows_events):
             self.listen(stack)
+            if sys.platform != "darwin":
+                stack.enter_context(measure_sweeps(self))
             stack.enter_context(windows_decisions(self) if self.windows_events else compare_events(self))
             worker = threading.Thread(target=self.sender, daemon=True)
             worker.start()

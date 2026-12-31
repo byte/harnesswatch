@@ -84,6 +84,64 @@ class LinuxTables(unittest.TestCase):
         (self.task / "ns/net").unlink()
         self.assertFalse(linuxwatch.snapshot(self.root, include_local=True).bindings)
 
+    def test_batch_revalidates_process_once_after_all_descriptors(self):
+        (self.task / "fd/5").symlink_to("socket:[38]")
+        line = self.table.read_text().splitlines()[1].replace(" 37", " 38").replace("0123", "0124")
+        with self.table.open("a") as f:
+            print(line, file=f)
+        original = linuxwatch.identity
+        with patch.object(linuxwatch, "identity", wraps=original) as check:
+            sample = linuxwatch.snapshot(self.root)
+            self.assertEqual(len(sample.rows), 2)
+            self.assertEqual(check.call_count, 2)
+        initial = original(self.task, self.uid, "net:[4]")
+        for last in (None, PermissionError(), ProcessLookupError()):
+            with patch.object(linuxwatch, "identity", side_effect=[initial, last]):
+                sample = linuxwatch.snapshot(self.root)
+                self.assertFalse(sample.rows)
+                self.assertEqual(sample.denied + sample.unresolved, 2)
+
+    def test_busy_udp_table_retries_only_initial_unseen_inodes_once(self):
+        task = self.task
+        (task / "fd/5").symlink_to("socket:[38]")
+        (task / "fd/6").symlink_to("socket:[39]")
+        sample = portable.Snapshot()
+        owners = linuxwatch.holders(self.root, self.uid, "net:[4]", sample)
+        header = b"sl local_address rem_address inode\n"
+        def line(inode):
+            return f"0: 0100007F:0123 01010101:01BB 07 000:000 00:00 00 {self.uid} 0 {inode}\n".encode()
+        class ChangingTable(io.BytesIO):
+            seeks = 0
+            def seek(inner, offset):
+                inner.seeks += 1
+                self.assertEqual(inner.seeks, 1)
+                inner.write(line(38) + line(400))  # only 38 has a known holder
+                return super().seek(offset)
+        for old, expected in ((line(37), 1), (line(37) + line(9) * 100, 2)):
+            result = portable.Snapshot()
+            with ChangingTable(header + old) as stream:
+                linuxwatch.table(stream, "udp4", self.uid, owners, "net:[4]", result, True)
+                self.assertEqual(stream.seeks, expected - 1)
+            self.assertEqual(len(result.rows), expected)
+            self.assertEqual(result.recovered_udp, expected - 1)
+            self.assertFalse(result.unresolved)
+
+    def test_descriptor_replacement_never_yields_a_destination(self):
+        original = os.readlink
+        for second in ("socket:[38]", FileNotFoundError()):
+            reads = iter(["socket:[37]", second])
+            def change(path):
+                if path != self.task / "fd/4":
+                    return original(path)
+                target = next(reads)
+                if isinstance(target, Exception):
+                    raise target
+                return target
+            with patch("linuxwatch.os.readlink", side_effect=change):
+                sample = linuxwatch.snapshot(self.root)
+            self.assertFalse(sample.rows)
+            self.assertEqual((sample.changed_fds, sample.unresolved), (1, 0))
+
     def test_reused_pid(self):
         original = linuxwatch.identity
         def changed(*args):
@@ -97,6 +155,23 @@ class LinuxTables(unittest.TestCase):
 
 
 class SampleMeasurementTests(unittest.TestCase):
+    def test_miss_across_one_complete_sweep_fails(self):
+        from verify_sampling import Trial
+        trial = Trial(2, 100)
+        trial.targets["tcp4", "127.0.0.1", 1234] = None
+        trial.samples, trial.last = 2, 1
+        trial.times = {("tcp4", 10): 1.5, ("tcp4", 11): .2}
+        trial.held_intervals = {("tcp4", 10): (0., 1.5), ("tcp4", 11): (.9, 1.1)}
+        trial.sweeps = [(1., 1.2)]
+        trial.observed["tcp4", 10] = 1
+        trial.event("STATUS", "Monitor", "", tcp_observations=7, tcp_readings=3)
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(trial.report(), 0)
+            trial.sweeps = [(1., 1.05)]
+            self.assertEqual(trial.report(), 1)
+        self.assertIn("Linux TCP_INFO rows 3 of 7 | missing 4", out.getvalue())
+        self.assertIn("missed across a complete sweep 1 of 2", out.getvalue())
+
     def test_lifetime_buckets_and_failure_statuses(self):
         from verify_sampling import Trial, bucket
         self.assertEqual([bucket(x) for x in (.009, .01, .1, .5, 1)],

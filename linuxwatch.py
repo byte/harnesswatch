@@ -76,12 +76,19 @@ def holders(root, uid, namespace, result):
     return sockets
 
 
-def table(stream, proto, uid, sockets, namespace, result, include_local):
+def table(stream, proto, uid, sockets, namespace, result, include_local, *, retry=False):
     header = stream.readline().split()
     if b"local_address" not in header or b"inode" not in header:
         raise ValueError
     v6 = proto.endswith("6")
+    # procfs iterates a changing table by position. Drain candidate rows
+    # promptly, without interleaving expensive per-process lookups. Keep
+    # only already matched user/inode pairs, never the whole system table.
+    candidates = {}
+    visited = set()
+    length = 0
     for line in stream:
+        length += len(line)
         try:
             fields = line.split()
             if int(fields[7]) != uid:
@@ -89,6 +96,7 @@ def table(stream, proto, uid, sockets, namespace, result, include_local):
             inode = int(fields[9])
             if not inode or inode not in sockets:
                 continue
+            visited.add(inode)
             remote = endpoint(fields[2], v6)
             peer = scoped_peer(*remote, include_local=include_local)
             binding = (include_local and proto.startswith("udp") and remote[1] == 0
@@ -101,23 +109,53 @@ def table(stream, proto, uid, sockets, namespace, result, include_local):
                 result.unresolved += 1
                 continue
             (before, handle), = owners.items()
-            if (os.readlink(handle) != f"socket:[{inode}]" or
-                    identity(handle.parent.parent, uid, namespace) != before):
-                result.unresolved += 1
+            # Confirm this descriptor immediately. Waiting for all rows
+            # before checking allows more short sockets to close or change.
+            try:
+                if os.readlink(handle) != f"socket:[{inode}]":
+                    result.changed_fds += 1
+                    continue
+            except FileNotFoundError:
+                result.changed_fds += 1
                 continue
-            app, pid, started, device, image, _ = before
-            if binding:
-                if local[0][1]:
-                    result.bindings[app, pid, proto] += 1
-                continue
-            result.rows.add((app, (pid, started, device, image), proto, local,
-                             peer, "Linux executable candidate"))
+            candidates.setdefault((before, handle.parent.parent), {})[inode] = local, peer
         except PermissionError:
             result.denied += 1
         except OSError:
             result.unresolved += 1
         except (ValueError, OverflowError, IndexError):
             result.malformed += 1
+
+    for (before, process), entries in candidates.items():
+        # One lifetime/credential recheck brackets every descriptor check
+        # for this process. Reject its entire batch on an identity change.
+        try:
+            if identity(process, uid, namespace) != before:
+                result.unresolved += len(entries)
+                continue
+        except PermissionError:
+            result.denied += len(entries)
+            continue
+        except (OSError, ValueError):
+            result.unresolved += len(entries)
+            continue
+        app, pid, started, device, image, _ = before
+        for local, peer in entries.values():
+            if peer:
+                result.rows.add((app, (pid, started, device, image), proto, local,
+                                 peer, "Linux executable candidate"))
+                if retry:
+                    result.recovered_udp += 1
+            elif local[0][1]:
+                result.bindings[app, pid, proto] += 1
+
+    # In a multi-page UDP table, removals between reads can move an
+    # unvisited socket behind the kernel's position cursor. Spend at most
+    # one extra pass on inodes already held but absent from this table.
+    if not retry and proto.startswith("udp") and length >= 4096 and len(visited) < len(sockets):
+        missing = {key: value for key, value in sockets.items() if key not in visited}
+        stream.seek(0)
+        table(stream, proto, uid, missing, namespace, result, include_local, retry=True)
 
 
 def measure_tcp(result, sockets, uid, namespace):

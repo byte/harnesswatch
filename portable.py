@@ -16,6 +16,8 @@ class Snapshot:
     protocols: dict = field(default_factory=dict)
     rows: set = field(default_factory=set)
     unresolved: int = 0
+    changed_fds: int = 0
+    recovered_udp: int = 0
     denied: int = 0
     malformed: int = 0
     counters: dict = field(default_factory=dict)
@@ -177,7 +179,8 @@ def probe(platform, include_local=False):
     for name, cell in sample.coverage(platform).items():
         print(f"{name:<19} {cell['status']:<14} {cell['reason']}")
     print("Matched socket rows", len(sample.rows), "| denied checks", sample.denied,
-          "| unresolved", sample.unresolved, "| malformed", sample.malformed)
+          "| unresolved", sample.unresolved, "| descriptor races", sample.changed_fds,
+          "| malformed", sample.malformed)
     return int("sampled" not in sample.protocols.values())
 
 
@@ -189,7 +192,7 @@ def watch(monitor, platform, seconds, now):
     prior_problems = set()
     prior_bindings = []
     binding_interval = None
-    measured_tcp = total_tcp = 0
+    measured_tcp = total_tcp = recovered_udp = 0
     sequence = 0
     stale = delayed = False
     cadence = stamp = None
@@ -205,9 +208,12 @@ def watch(monitor, platform, seconds, now):
             coverage["collector"] = dict(status="unavailable", reason="sampling interrupted")
         fields = dict(coverage=coverage, **health())
         if platform == "linux":
-            fields.update(tcp_readings=measured_tcp, tcp_observations=total_tcp)
+            fields.update(tcp_readings=measured_tcp, tcp_observations=total_tcp,
+                          recovered_udp_rows=recovered_udp)
             if final:
                 label += f" | TCP_INFO readings {measured_tcp}/{total_tcp}"
+                if recovered_udp:
+                    label += f" | UDP rows recovered on reread {recovered_udp}"
         if final:
             fields["active"] = len(flows.active)
         monitor.send("STATUS", "Monitor", label, **fields)
@@ -263,6 +269,7 @@ def watch(monitor, platform, seconds, now):
             measured, total = sample.counter_coverage()
             measured_tcp += measured
             total_tcp += total
+            recovered_udp += sample.recovered_udp
             previous, wall, current = completed, clock, sample
             if "sampled" not in sample.protocols.values():
                 status("No readable socket table", True)
@@ -301,6 +308,7 @@ def watch(monitor, platform, seconds, now):
                 monitor.send("RECOVER", "Monitor", f"{p} readable again")
             prior_problems = problems
             for reason, count in (("unresolved", sample.unresolved), ("access denied", sample.denied),
+                                  ("closed or reused descriptor", sample.changed_fds),
                                   ("malformed", sample.malformed), ("missing table", len(problems))):
                 if count:
                     monitor.loss(reason, count)

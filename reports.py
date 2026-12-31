@@ -421,6 +421,7 @@ class CaptureHealth:
                                ("late_first_sightings", "late first sightings"),
                                ("sources_without_metadata", "sources removed without metadata"),
                                ("missing_counter_rows", "samples with missing byte readings"),
+                               ("recovered_udp_rows", "UDP rows recovered on reread"),
                                ("sample_age_ms", "last sample age ms"),
                                ("sample", "samples"), ("sample_interval_ms", "last sample interval ms")):
                 if row.get(key) is not None:
@@ -459,6 +460,7 @@ class CaptureHealth:
                                ("native pipe drops", "dropped native frames"),
                                ("owner discontinuity", "owner changes or revalidation failures"),
                                ("unresolved", "unresolved sampled rows"),
+                               ("closed or reused descriptor", "closed or reused descriptors"),
                                ("access denied", "denied checks"),
                                ("missing table", "missing table samples"),
                                ("dropped sample", "sample snapshots dropped before display"),
