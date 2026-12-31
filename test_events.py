@@ -226,6 +226,14 @@ class EventTests(unittest.TestCase):
             with self.assertRaisesRegex(engine.Unavailable, "source lost"):
                 next(events)
 
+    def test_display_probe_keeps_only_fixed_notice_categories(self):
+        from verify_display import notice_category
+        self.assertEqual(notice_category(b" GAP ... Peer first seen over 500 ms PRIVATE"),
+                         "late first sighting")
+        self.assertEqual(notice_category(b" GAP ... PRIVATE"), "other coverage notice")
+        self.assertEqual(notice_category(b" GAP ... macOS socket event delivery failed"),
+                         "kernel delivery")
+
     def test_buffer_shutdown_releases_blocked_producer(self):
         from eventsource import buffered
         import itertools

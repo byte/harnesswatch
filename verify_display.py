@@ -49,6 +49,25 @@ FIRST = re.compile(rb"\sFIRST\s+Amp\s+flow (\d+) \| tcp4 127\.0\.0\.1 port (\d+)
 STATE = re.compile(rb"\s(END|CONNECTED|ATTEMPT)\s+Amp\s+flow (\d+) ")
 
 
+def notice_category(line):
+    # There may be traffic from other running apps. Never retain unknown text.
+    for fragment, category in (
+        (b" Output delayed over ", "output delayed"),
+        (b" Peer first seen over ", "late first sighting"),
+        (b"macOS socket event delivery failed", "kernel delivery"),
+        (b"System delivery counters unavailable", "kernel counters unavailable"),
+        (b"OS removed a source", "incomplete source"),
+        (b"Event heartbeat delayed", "late heartbeat"),
+        (b"sequence", "sequence gap"),
+        (b"native pipe drops", "pipe drop"),
+        (b"unverified owner", "owner unavailable"),
+        (b"unknown UDP destination", "missing destination"),
+    ):
+        if fragment in line:
+            return category
+    return "other coverage notice"
+
+
 def measure(client, watch, n, refused, stall_output):
     seen = defaultdict(deque)
     # Only consider the exact local ports allocated by this receiver.
@@ -66,9 +85,7 @@ def measure(client, watch, n, refused, stall_output):
             if b" LIVE events |" in line:
                 ready.set()
             if b" GAP " in line:
-                notices["coverage notices (all applications)"] += 1
-            if b" Output delayed over " in line:
-                notices["output delayed"] += 1
+                notices[notice_category(line)] += 1
             if b" Output caught up" in line:
                 notices["output recovered"] += 1
             match = FIRST.search(line)
@@ -142,7 +159,8 @@ def measure(client, watch, n, refused, stall_output):
     latencies.sort()
     extra = sum(len(rows) for rows in seen.values())
     print("refused" if refused else "received", n, "displayed", len(latencies),
-          "extra", extra, "states", dict(events), "notices", dict(notices))
+          "extra", extra, "states", {k.decode(): v for k, v in events.items()},
+          "notices across all applications", dict(notices))
     print("rate", round(n / duration, 2), "peak 1-minute load", round(max(load), 2))
     if not latencies:
         return 1

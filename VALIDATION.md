@@ -143,6 +143,10 @@ In a 600.58-second foreground watch before reader optimization, evidence was ena
 
 For the Claude cache, five paired reads of 16,001 real entries found zero differences in filenames, modification timestamps, sizes or inode numbers between bulk attributes and individual stat calls. Median CPU time for enumeration was 66.27 ms versus 169.42 ms. After integration, two incremental scans took 73.4 and 69.7 ms of CPU, after a first historical pass of 1.77 CPU seconds and 6.34 seconds elapsed. The reader falls back to the regular scan on an unsupported attribute layout and rejects substituted symlinks. No overall idle qualification follows from the reader improvements alone.
 
+The ten-minute test (`python3 -B verify_display.py --attempts 60000`) exercised the buffered production CLI on the a0144c0 code path. The receiver verified 60,000 bytes on 60,000 TCP connections. At 100.00 attempts/s with peak one-minute host load of 4.80, all 60,000 FIRST and 60,000 END lines matched with no extras. Attempt-to-stdout p50/p95/p99 was 1.242/2.224/4.979 ms. This meets the latency target in that workload. There were 59,998 ATTEMPT and 59,997 CONNECTED events and one all-app coverage notice. Its reason was not retained. Exit 2 correctly flags partial evidence. Future runs retain fixed notice categories without raw output. This workload was under much lighter scheduling pressure than the prolonged mixed run.
+
+A subsequent 1,000-refusal test on the current-user build delivered all 1,000 FIRST and END lines, 374 ATTEMPT events and no CONNECTED events. Display p50/p95/p99 was 1.019/1.593/4.362 ms. The discrepancy between 1 and 374 explicit attempts across runs further illustrates why a missing state cannot be inferred from socket visibility.
+
 ## Additional runtime checks
 
 - In a separate load run the event engine handled 60,000 connected IPv4 UDP flows to a local receiver over 63.74 seconds, about 941/s. All first sightings and removals matched, with no sequence gaps or active entries left behind. The longest observed heartbeat interval was 1.23 seconds. This fell short of sustaining 1,000/s.
@@ -151,7 +155,7 @@ For the Claude cache, five paired reads of 16,001 real entries found zero differ
 - A separate network-only run tracked 354 flows over 604.8 seconds while other loopback tests were active. The command used 84.38 user and 26.20 system CPU seconds and peaked at about 68 MiB RSS as reported by macOS time. This includes startup and compilation. It overlapped the deliberately short process test, and the older helper flagged 49 identity gaps. It was a busy workload, so the proposed idle CPU budget remains unverified.
 - A sampled fallback run recorded 847 socket rows over 16 headers. Across 12 first peers, p50/p95/p99 time from header receipt to notification dispatch was 168/173/173 ms. Header cadence was 996/1179/1179 ms. This omits connections entirely between samples. No sampled completeness claim follows.
 - Pausing a dedicated helper for 6.25 seconds produced a delayed-heartbeat notice and a recovery. The reader continues draining during the grace period and fails if an active source has no heartbeat for 30 seconds.
-- The local regression suite includes 65 tests for the CLI, source failure, process identity, flow state, counters, report permissions, baseline comparisons, cache and WAL evidence, privacy and replay.
+- The local regression suite includes 66 tests for the CLI, source failure, process identity, flow state, counters, report permissions, baseline comparisons, cache and WAL evidence, privacy and replay.
 
 ## Boundaries
 
