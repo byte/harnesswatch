@@ -78,6 +78,10 @@ def cache_index(fd, chunks=None):
         result.update(entries)
 
 
+CODEX_HELPERS = ("codex", "Codex", "codex-code-mode-host",
+                 "Codex (Aperitif)", "Codex (Aperitif Renderer)")
+
+
 class Owner(NamedTuple):
     app: str
     start: float
@@ -129,7 +133,7 @@ def processes(classify, only=None):
         if ".app/Contents/" in exe:
             role = "bundle component"
         if "/ChatGPT.app/Contents/" in exe:
-            role = "Codex helper" if "codex" in exe.lower() else "shared ChatGPT host"
+            role = "Codex helper" if os.path.basename(exe) in CODEX_HELPERS else "shared ChatGPT host"
         result[pid] = Owner(app, start, role)
     return result
 

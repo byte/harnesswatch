@@ -45,6 +45,31 @@ class CollectorTests(unittest.TestCase):
             self.assertEqual(self.m.losses["unresolved"], 1)
             self.assertEqual(self.events[-1][:2], ("KNOWN", "Codex"))
 
+    def test_replay_cannot_infer_identity_from_a_bundle_path(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "legacy"
+            rows = ["codex-work/ChatGPT.app/Contents/MacOS/CodexNotes.4",
+                    "other/.gemini/antigravity/language_server.5", "ChatGPT.6"]
+            path.write_text("".join(json.dumps(["2026-01-01T00:00:00Z", name, "tcp4",
+                            42, "1.1.1.1", 443, 1, 1]) + "\n" for name in rows))
+            peers = []
+            monitor = hw.Monitor(lambda *a, **k: peers.append(k) if a[0] == "PEER" else None)
+            hw.replay([path], monitor)
+            self.assertEqual(monitor.observations, 1)
+            self.assertEqual(monitor.losses["unresolved"], 1)
+            self.assertEqual(peers[0]["subject"]["role"], "shared")
+            self.assertEqual(peers[0]["subject"]["confidence"], "name-only")
+
+    def test_replay_rejects_malformed_and_oversized_rows_without_raw_text(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "legacy"
+            prefix = ["2026-01-01T00:00:00Z", "amp.4", "tcp4", 42, "1.1.1.1", 443]
+            for bad in [True, -1, 2**64, 1.5, "CANARY" * 12000]:
+                path.write_text(json.dumps(prefix + [bad, 1]))
+                with self.assertRaisesRegex(ValueError, "^invalid recording row 1$"):
+                    hw.replay([path], self.m)
+            self.assertFalse(self.events)
+
     def test_delayed_owner_and_pid_reuse(self):
         index = macos.Lifetimes(hw.classify, self.m.send)
         old = macos.Owner("Claude", 1, "bundle component")

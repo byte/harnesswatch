@@ -376,8 +376,12 @@ static NSDictionary *subject(NSDictionary *d, BOOL *excluded, HWImageWatch **wat
     NSString *version = @"unknown";
     NSRange range = [path rangeOfString:@".app/Contents/"];
     if (range.location != NSNotFound) {
+        // A parent directory or an unrelated component can contain "codex".
+        // Treat unrecognized ChatGPT executables as shared hosts.
+        NSArray *codex = @[@"codex", @"Codex", @"codex-code-mode-host",
+                           @"Codex (Aperitif)", @"Codex (Aperitif Renderer)"];
         component = [path containsString:@"/ChatGPT.app/Contents/"] &&
-            ![path.lowercaseString containsString:@"codex"] ? @"shared-host" : @"bundle";
+            ![codex containsObject:path.lastPathComponent] ? @"shared-host" : @"bundle";
         NSString *plist = [[path substringToIndex:NSMaxRange(range)] stringByAppendingString:@"Info.plist"];
         id value = [NSDictionary dictionaryWithContentsOfFile:plist][@"CFBundleShortVersionString"];
         if ([value isKindOfClass:[NSString class]] && [value length] < 32 &&

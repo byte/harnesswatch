@@ -47,6 +47,9 @@ def now():
 
 def classify(exe, replay=False):
     """Match the executable, never a substring of its arguments."""
+    if replay:
+        # A supplied path cannot establish installation or bundle membership.
+        exe = exe.rsplit("/", 1)[-1]
     for app, bundle in (("Claude", "Claude"), ("Codex", "ChatGPT"),
                         ("Codex", "Codex"), ("Antigravity", "Antigravity"),
                         ("Antigravity", "Antigravity IDE")):
@@ -68,6 +71,7 @@ def classify(exe, replay=False):
 REPLAY_NAMES = {
     "Claude": "Claude", "Claude Helper": "Claude", "Codex": "Codex",
     "Codex (Aperitif": "Codex", "Codex (Aperitif)": "Codex", "ChatGPT": "Codex",
+    "Codex (Aperitif Renderer)": "Codex",
     "Antigravity": "Antigravity", "Antigravity Hel": "Antigravity",
     "Antigravity IDE": "Antigravity", "Antigravity Helper": "Antigravity",
     "codex-code-mode-host": "Codex", "SkyComputerUseS": "Codex",
@@ -115,7 +119,7 @@ class Monitor:
         return int(bool(self.losses["malformed"] and not self.observations))
 
     def observe(self, stamp, app, pid, proto, local, peer, rx, tx, component=None,
-                prior_socket=None):
+                prior_socket=None, recorded=False):
         ip, port = peer
         key = app, ip, port
         sock = key, pid, proto, local
@@ -142,10 +146,15 @@ class Monitor:
         counter = "continued socket sent counter" if prior_socket else "first sent counter"
         msg = f"{ip} port {port} {proto} | {counter} {value}"
         if component:
-            msg += f" | {component} (inferred)"
+            confidence = "name-only" if recorded else "inferred"
+            msg += f" | {component} ({confidence})"
         if hint:
             msg += f" | historical match only: {hint}"
-        self.send(status, app, msg, at=stamp, ip=ip, port=port,
+        extra = {}
+        if recorded:
+            extra["subject"] = dict(component=component, confidence="name-only",
+                                    role="shared" if component == "shared-host" else "candidate")
+        self.send(status, app, msg, at=stamp, ip=ip, port=port, **extra,
                   protocol=proto, component=component, first_sent=tx, first_received=rx,
                   counter_continuation=prior_socket is not None)
 
@@ -250,26 +259,41 @@ def parse_nettop(stream, monitor, tick):
 def replay(paths, monitor):
     for path in paths:
         monitor.sockets.clear()
-        with path.open() as src:
-            for n, line in enumerate(src, 1):
+        with path.open("rb") as src:
+            for n, line in enumerate(iter(lambda: src.readline(65537), b""), 1):
                 try:
-                    stamp, proc, proto, local, ip, port, rx, tx = json.loads(line)
+                    if len(line) > 65536:
+                        raise ValueError
+                    item = json.loads(line)
+                    if not isinstance(item, list):
+                        raise ValueError
+                    stamp, proc, proto, local, ip, port, rx, tx = item
+                    if not all(isinstance(v, str) for v in (stamp, proc, proto, ip)):
+                        raise ValueError
+                    for v in (local, port, rx, tx):
+                        if type(v) is not int and not (isinstance(v, str) and v.isascii() and v.isdigit()):
+                            raise ValueError
+                    if not (0 <= int(local) <= 65535 and 0 <= int(port) <= 65535
+                            and 0 <= int(rx) < 2**64 and 0 <= int(tx) < 2**64):
+                        raise ValueError
                     if stamp.endswith("Z"):
                         stamp = stamp[:-1] + "+00:00"
                     stamp = dt.datetime.fromisoformat(stamp).isoformat()
                     name, _, pid = proc.rpartition(".")
-                    if not pid.isdigit():
+                    if not pid.isascii() or not pid.isdigit() or not 0 < int(pid) < 2**31:
                         raise ValueError
                     app = classify(name, replay=True)
-                    if not app and name == "language_server":
+                    if not app and name.rsplit("/", 1)[-1] == "language_server":
                         monitor.loss("unresolved")
                     if not app or proto not in ("tcp4", "tcp6", "udp4", "udp6"):
                         continue
                     peer = remote(f"[{ip}]:{port}")
                     if peer:
+                        component = ("shared-host" if name.rsplit("/", 1)[-1] == "ChatGPT"
+                                     else "recorded name")
                         monitor.observe(stamp, app, int(pid), proto, int(local),
-                                        peer, int(rx), int(tx))
-                except (ValueError, TypeError, AttributeError):
+                                        peer, int(rx), int(tx), component, recorded=True)
+                except (ValueError, TypeError, AttributeError, RecursionError, OverflowError):
                     raise ValueError(f"invalid recording row {n}") from None
 
 

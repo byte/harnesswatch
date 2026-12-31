@@ -14,7 +14,7 @@ Remaining limits include missing UDP peer and TCP state metadata, attribution of
 |---|---|---|
 | Vendor integration | Three passive process-level comparisons and separate CLI report runs | Cold start, approved tasks, helper use and shutdown by variant |
 | Short sockets | Receiver reconciliation, overlapping closes, refusals, exec changes, queue pressure | TCP state omissions, unconnected UDP destinations, processes exiting before the first user check |
-| Attribution and replay | Strict name fixtures, inferred owner checks, real inherited TCP socket | Complete shared host and intermediary proxy matrix |
+| Attribution and replay | Strict name fixtures, inferred owner checks, real inherited TCP socket | Other shared hosts and real intermediary configurations |
 | Diagnostics | Rotation, schema drift, WAL, reader stall, genuine Claude and Codex signals | Positive signal per detector and app version |
 | Baselines | Nine controlled CLI sessions, immutable rollback, independent field and coverage tests | Changes during genuine vendor upgrades |
 | Privacy | Redaction, private output, restricted SQLite worker, passive observer socket snapshots | Independent DNS and short outbound activity checks across installation and all modes |
@@ -68,6 +68,12 @@ python3 -B verify_native.py --per-case 1000 --rate 100
 For the ten-minute workload, increase the per-case count to 10000. The receiver confirms a byte for every socket. The verifier matches attempted connections to the first native callback using the listener endpoint and caller's local port, then checks source removal. For IPv6 sends with an unknown destination it can match only the local port in this isolated workload. The monitor never fills an unknown address from the test fixture.
 
 Exit 0 indicates matching activity, closures and destinations. Exit 1 indicates missing/extra events, absent closures, an unreconciled final sent counter or collector failure. Exit 2 means activity and closures matched but destination information was incomplete or system-wide delivery failures were detected. The check reports that limitation deliberately.
+
+### Shared hosts, proxy boundaries and historical replay
+
+`python3 -B verify_proxy.py` runs eight disposable clients with misleading arguments. Each sends one byte to a local relay. An independent second receiver checks every forwarded byte. No installed app, proxy configuration or system shell is involved. The original classifiers mislabeled both ChatGPT and CodexNotes as Codex-specific when the parent directory contained codex. Exact basename checks corrected both. The event helper matched five expected socket owners and their local ports, including two shared roles. The unrelated shell, generic language server and ClaudeNotes were excluded. No downstream relay connection was assigned to a client. Three passive vendor checks on this build matched 56/56, 56/56 and 55/55 public TCP sockets. All 18 Antigravity observations lacked an image UUID.
+
+Three original recordings contained 24,395 rows. Before and after the replay changes, 23,464 observations reached the monitor and 931 generic language-server rows remained unresolved. The legacy CSV contained 21 distinct entries. The CLI replay showed 15 KNOWN peers in a 0600 report. All 15 were explicitly name-only on review and pinning was refused. This checks compatibility with retained recordings. It cannot recover historical sockets missed between samples.
 
 ### Overlapping connections and byte verification
 
@@ -270,7 +276,7 @@ A healthy 32-second session recorded 83 flows across all four apps and matched a
 - A separate network-only run tracked 354 flows over 604.8 seconds while other loopback tests were active. The command used 84.38 user and 26.20 system CPU seconds and peaked at about 68 MiB RSS as reported by macOS time. This includes startup and compilation. It overlapped the deliberately short process test, and the older helper flagged 49 identity gaps. It was a busy workload, so the proposed idle CPU budget remains unverified.
 - A sampled fallback run recorded 847 socket rows over 16 headers. Across 12 first peers, p50/p95/p99 time from header receipt to notification dispatch was 168/173/173 ms. Header cadence was 996/1179/1179 ms. This omits connections entirely between samples. No sampled completeness claim follows.
 - Pausing a dedicated helper for 6.25 seconds produced a delayed-heartbeat notice and a recovery. The reader continues draining during the grace period and fails if an active source has no heartbeat for 30 seconds.
-- The local regression suite includes 83 tests for the CLI, source failure, process identity, flow state, counters, report permissions, baseline comparisons, cache and WAL evidence, privacy and replay.
+- The local regression suite includes 85 tests for the CLI, source failure, process identity, flow state, counters, report permissions, baseline comparisons, cache and WAL evidence, privacy and replay.
 
 ## Boundaries
 
