@@ -7,7 +7,7 @@ import time
 
 import diagnostics
 from eventsource import buffered, helper, stream, Unavailable
-from flows import Continuity, Flows, SampledFlows
+from flows import Continuity, Flows, SampledFlows, WatchClock
 
 
 def capabilities(mode, observed=(), ready=False, diagnostics=True):
@@ -56,6 +56,38 @@ def capabilities(mode, observed=(), ready=False, diagnostics=True):
     for name in ("hold", "deny", "retry", "terminate"):
         result[name] = cell("unavailable", "observation only")
     return result
+
+
+class EventIntervals:
+    """Keep event identity and coverage scoped to one healthy reader interval."""
+    def __init__(self, monitor):
+        self.monitor = monitor
+        self.number = 1
+        self.processes = {}
+        self.last = None
+        self.interrupted = False
+
+    def process(self, lifetime, serial):
+        if lifetime not in self.processes:
+            if len(self.processes) >= 4096:
+                self.processes.pop(next(iter(self.processes)))
+            self.processes[lifetime] = serial
+        return self.processes[lifetime]
+
+    def reset(self, reason, **fields):
+        self.number += 1
+        self.processes.clear()
+        self.interrupted = True
+        fields.setdefault("missing_flows", None)
+        self.monitor.send("GAP", "Monitor", f"{reason} | new coverage interval {self.number}",
+                          interval=self.number, last_heartbeat=self.last, **fields)
+
+    def heartbeat(self, item):
+        self.last = item.get("heartbeat")
+        if self.interrupted:
+            self.interrupted = False
+            self.monitor.send("RECOVER", "Monitor", f"Reader resumed | interval {self.number}",
+                              interval=self.number, last_heartbeat=self.last)
 
 
 def observed_features(item):

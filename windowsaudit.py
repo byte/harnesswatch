@@ -192,48 +192,76 @@ def feed(seconds, stopping, include_local):
     try:
         api = Audit()
         failure = api.enabled()
-        minimum = api.timestamp()
-        with api.future() as (signal, handle):
-            start = pulse = policy = time.monotonic()
-            wall = minimum
-            cutoff = drain_until = None
-            yield dict(kind="ready", failure=failure)
-            while True:
-                now = time.monotonic()
-                if now - policy >= 5:
-                    if api.enabled() != failure:
-                        raise engine.Unavailable("Windows connection audit policy changed")
-                    policy = now
-                if now - pulse >= 1:
-                    clock = api.timestamp()
-                    if now - pulse > 5 or abs((clock - wall) / 10_000_000 - (now - pulse)) > 2:
-                        raise engine.Unavailable("Windows audit clock or heartbeat interrupted")
-                    pulse, wall = now, clock
-                    yield dict(kind="pulse")
-                if cutoff is None and (stopping() or (seconds and now - start >= seconds)):
-                    # Let delayed decisions arrive without including later activity.
-                    cutoff, drain_until = api.timestamp(), now + 0.75
-                if cutoff is not None and now >= drain_until:
-                    if api.enabled() != failure:
-                        raise engine.Unavailable("Windows connection audit policy changed")
-                    break
-                batch = api.batch(handle, include_local)
-                if not batch:
-                    if api.wait(signal, 100) not in (0, 258):
-                        raise engine.Unavailable("Windows audit subscription wait failed")
-                    continue
-                latest = api.timestamp()
-                for item in batch:
-                    if not item:
+        start = None
+        clock = engine.WatchClock()
+        recovering = False
+        while True:
+            minimum = api.timestamp()
+            clock.sample()
+            with api.future() as (signal, handle):
+                pulse = policy = time.monotonic()
+                if start is None:
+                    start = pulse
+                wall = minimum
+                cutoff = drain_until = None
+                yield dict(kind="ready", failure=failure, heartbeat=clock.wall,
+                           sleep_clock=bool(clock.timers))
+                while True:
+                    now = time.monotonic()
+                    if now - policy >= 5:
+                        if api.enabled() != failure:
+                            raise engine.Unavailable("Windows connection audit policy changed")
+                        policy = now
+                    gap = clock.sample()
+                    if gap:
+                        break
+                    if now - pulse >= 1:
+                        ticks = api.timestamp()
+                        if now - pulse > 5 or abs((ticks - wall) / 10_000_000 - (now - pulse)) > 2:
+                            gap = dict(reason="Windows audit clock or heartbeat interrupted",
+                                       heartbeat_age_ms=round((now - pulse) * 1000))
+                            break
+                        pulse, wall = now, ticks
+                        recovering = False
+                        yield dict(kind="pulse", heartbeat=clock.wall, sleep_clock=bool(clock.timers))
+                    if cutoff is None and (stopping() or (seconds and now - start >= seconds)):
+                        # Let delayed decisions arrive without including later activity.
+                        cutoff, drain_until = api.timestamp(), now + 0.75
+                    if cutoff is not None and now >= drain_until:
+                        if api.enabled() != failure:
+                            raise engine.Unavailable("Windows connection audit policy changed")
+                        return
+                    batch = api.batch(handle, include_local)
+                    if not batch:
+                        if api.wait(signal, 100) not in (0, 258):
+                            raise engine.Unavailable("Windows audit subscription wait failed")
                         continue
-                    if item["kind"] == "decision":
-                        if not minimum <= item["ticks"] <= latest:
-                            yield dict(kind="gap", reason="event outside watch")
+                    latest = api.timestamp()
+                    # A clock jump inside EvtNext or owner lookup invalidates the
+                    # batch's time comparisons, even before the next heartbeat.
+                    gap = clock.sample()
+                    if gap:
+                        break
+                    for item in batch:
+                        if not item:
                             continue
-                        if cutoff is not None and item["ticks"] > cutoff:
-                            continue
-                        item["delay_ms"] = (latest - item.pop("ticks")) // 10000
-                    yield item
+                        if item["kind"] == "decision":
+                            if not minimum <= item["ticks"] <= latest:
+                                yield dict(kind="gap", reason="event outside watch")
+                                continue
+                            if cutoff is not None and item["ticks"] > cutoff:
+                                continue
+                            item["delay_ms"] = (latest - item.pop("ticks")) // 10000
+                        yield item
+            # Never consume queued records from the old time interval again.
+            yield dict(kind="interval", **gap)
+            if cutoff is not None or stopping() or (seconds and now - start >= seconds):
+                raise engine.Unavailable("Windows audit interrupted at stop")
+            if recovering:
+                raise engine.Unavailable("Windows audit recovery clock unstable")
+            if api.enabled() != failure:
+                raise engine.Unavailable("Windows connection audit policy changed")
+            recovering = True
     except PermissionError:
         raise engine.Unavailable("Permission denied reading Windows audit policy or Security log") from None
     except (OSError, AttributeError) as exc:
@@ -261,13 +289,18 @@ def watch(monitor, seconds):
     ready = False
     failure = None
     observed = set()
-    processes = {}
+    intervals = engine.EventIntervals(monitor)
+    sleep_clock = None
     last = time.monotonic()
     delivered = 0
     delayed = False
 
-    def status(message, final=False):
-        fields = dict(coverage=coverage(observed, ready, failure), losses=dict(monitor.losses),
+    def status(message, final=False, failed=False):
+        caps = coverage(observed, ready, failure)
+        if failed:
+            caps["collector"] = dict(status="unavailable", reason="Windows audit interrupted")
+        fields = dict(coverage=caps, losses=dict(monitor.losses), interval=intervals.number,
+                      last_heartbeat=intervals.last, sleep_clock=sleep_clock,
                       windows_block_audit=failure)
         if final:
             fields.update(active=None, decisions=delivered)
@@ -278,6 +311,9 @@ def watch(monitor, seconds):
                 feed(seconds, stopping, monitor.include_local), timeout=5) as stream:
             for item in stream:
                 kind = item["kind"]
+                if kind in ("ready", "pulse"):
+                    intervals.heartbeat(item)
+                    sleep_clock = item.get("sleep_clock")
                 if kind == "ready":
                     ready, failure = True, item["failure"]
                     scope = "permits and blocks" if failure else "permits only, block auditing disabled"
@@ -288,6 +324,9 @@ def watch(monitor, seconds):
                     if time.monotonic() - last >= 30:
                         last = time.monotonic()
                         status(f"Windows audit subscription active | {delivered} decisions")
+                elif kind == "interval":
+                    intervals.reset(**{key: value for key, value in item.items() if key != "kind"})
+                    delayed = False
                 elif kind == "gap":
                     monitor.loss(item["reason"])
                 elif kind in ("lag", "caught_up"):
@@ -308,13 +347,10 @@ def watch(monitor, seconds):
                                      "Audit delivery over 500 ms" if delayed else "Audit caught up",
                                      audit_delay_ms=item["delay_ms"])
                     lifetime = item["lifetime"]
-                    if lifetime not in processes:
-                        if len(processes) >= 4096:
-                            processes.pop(next(iter(processes)))
-                        processes[lifetime] = delivered
+                    token = intervals.process(lifetime, delivered)
                     component = "shared ChatGPT host" if item["shared"] else "Windows executable candidate"
                     owner = dict(component=component, confidence="inferred", method="Windows audit and live image",
-                                 process=processes[lifetime], lifetime="process start time",
+                                 process=token, lifetime="process start time",
                                  user_scope="current user", role="shared" if item["shared"] else "process")
                     peer = (app, ip, port)
                     change = ""
@@ -329,10 +365,13 @@ def watch(monitor, seconds):
                                  f" | {component} | delivery unknown",
                                  at=item["at"], protocol=proto, ip=ip, port=port, subject=owner,
                                  direction="outbound", outcome=outcome, audit_delay_ms=item["delay_ms"],
-                                 time_basis="Windows Security event", **fields)
+                                 time_basis="Windows Security event", interval=intervals.number, **fields)
         if not ready:
             raise engine.Unavailable("Windows audit subscription did not start")
         status(f"Windows audit ended | {delivered} decisions | trailing events may arrive after stop", True)
     except engine.Unavailable as exc:
-        monitor.send("GAP", "Monitor", f"{exc} | no settings changed", missing_flows=None)
+        if ready:
+            status("Windows audit interrupted", failed=True)
+        monitor.send("GAP", "Monitor", f"{exc} | no settings changed", missing_flows=None,
+                     interval=intervals.number, last_heartbeat=intervals.last)
         raise

@@ -399,7 +399,7 @@ class CaptureHealth:
     """Bounded summary of coverage evidence, separate from app signals."""
     def __init__(self):
         self.snapshot = self.reference = None
-        self.block_audit = None
+        self.block_audit = self.sleep_clock = None
         self.metrics = {}
         self.peak = {}
 
@@ -426,6 +426,10 @@ class CaptureHealth:
                                ("sample", "samples"), ("sample_interval_ms", "last sample interval ms")):
                 if row.get(key) is not None:
                     self.metrics[label] = measured(row[key])
+            if row.get("sleep_clock") is not None:
+                if type(row["sleep_clock"]) is not bool:
+                    raise ValueError("invalid report sleep clock")
+                self.sleep_clock = row["sleep_clock"]
             if "windows_block_audit" in row:
                 if row.get("source") != "events" or type(row["windows_block_audit"]) is not bool:
                     raise ValueError("invalid report Windows audit coverage")
@@ -478,6 +482,12 @@ class CaptureHealth:
                                ("interrupted", "interrupted observations")):
                 if key in row:
                     self.peak[label] = max(self.peak.get(label, 0), measured(row[key]))
+            for key, label in (("sleep_change_ms", "sleep offset change ms"),
+                               ("wall_shift_ms", "wall clock change ms")):
+                if key in row:
+                    if type(row[key]) is not int:
+                        raise ValueError("invalid report clock shift")
+                    self.peak[label] = max(self.peak.get(label, 0), measured(abs(row[key])))
             if row.get("system_delivery_failures"):
                 label = "host delivery warnings across all listeners"
                 self.metrics[label] = self.metrics.get(label, 0) + 1
@@ -491,6 +501,8 @@ class CaptureHealth:
             if self.reference:
                 for change in coverage_changes(self.reference, snap):
                     print("  vs reference |", change)
+        if self.sleep_clock is not None:
+            print("Sleep detection |", "paired clocks" if self.sleep_clock else "wall clock comparison only")
         if self.block_audit is not None:
             scope = "permits and blocks" if self.block_audit else "permits only, block auditing disabled"
             print(f"Windows audit policy | {scope} | delayed or missing records possible")

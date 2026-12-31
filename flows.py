@@ -2,6 +2,7 @@
 from collections import Counter, OrderedDict
 from datetime import datetime
 import ipaddress
+import os
 import time
 
 from reports import image_id
@@ -29,7 +30,7 @@ class Continuity:
     def __init__(self):
         self.previous = None
 
-    def check(self, wall, continuous_ms, uptime_ms, span_ms):
+    def check(self, wall, continuous_ms, uptime_ms, span_ms, wall_limit=3000):
         previous = self.previous
         sleep = continuous_ms - uptime_ms
         offset = wall * 1000 - continuous_ms
@@ -45,7 +46,7 @@ class Continuity:
             reason = "clock sample uncertain"
         elif abs(elapsed) > 250 + uncertainty:
             reason = "possible sleep or resume"
-        elif abs(shift) > 3000 + uncertainty:
+        elif abs(shift) > wall_limit + uncertainty:
             reason = "wall clock jump"
         else:
             return None
@@ -53,6 +54,53 @@ class Continuity:
                     next_time=wall, clock_uncertainty_ms=round(uncertainty, 3),
                     sleep_change_ms=round(elapsed), wall_shift_ms=round(shift),
                     missing_flows=None)
+
+
+def system_clocks():
+    """Return paired sleep-inclusive and awake clocks in nanoseconds, if available."""
+    if os.name == "nt":
+        import ctypes as c
+        kernel = c.WinDLL("kernel32")
+        def timer(name):
+            query = getattr(kernel, name)
+            query.argtypes = [c.POINTER(c.c_uint64)]
+            query.restype = None
+            def read():
+                count = c.c_uint64()
+                query(c.byref(count))
+                return count.value * 100
+            return read
+        return timer("QueryInterruptTimePrecise"), timer("QueryUnbiasedInterruptTimePrecise")
+    if hasattr(time, "CLOCK_BOOTTIME"):
+        return lambda: time.clock_gettime_ns(time.CLOCK_BOOTTIME), time.monotonic_ns
+    return None
+
+
+class WatchClock:
+    """Check continuity in the collector thread, before any display queue."""
+    def __init__(self):
+        self.clock = Continuity()
+        self.wall = self.stamp = None
+        try:
+            self.timers = system_clocks()
+        except (OSError, AttributeError):
+            self.timers = None
+
+    def sample(self):
+        start = time.monotonic_ns()
+        if self.timers:
+            try:
+                boot = self.timers[0]()
+                awake = self.timers[1]()
+            except OSError:
+                self.timers = None
+        if not self.timers:
+            # Retain wall-clock checks when no separate sleep clock exists.
+            boot = awake = start
+        self.wall = time.time_ns() / 1e9
+        self.stamp = time.monotonic_ns()
+        span = (self.stamp - start) / 1e6
+        return self.clock.check(self.wall, boot / 1e6, awake / 1e6, span, wall_limit=2000)
 
 
 def udp_measurement(fields):

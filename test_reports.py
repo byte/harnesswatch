@@ -34,7 +34,8 @@ class ReportTests(unittest.TestCase):
         status = dict(event="STATUS", time=self.row["time"], source="events", schema=1,
                       session="s", coverage=coverage, evidence_enabled=False,
                       losses={"sequence": 7, "CANARY": 3}, missing_counter_rows=2)
-        rows = [self.row, status, dict(status, event="GAP", queue_delay_ms=630)]
+        rows = [self.row, dict(status, sleep_clock=True),
+                dict(status, event="GAP", queue_delay_ms=630, wall_shift_ms=-4300, sleep_change_ms=750)]
         self.file.write_text("".join(json.dumps(r) + "\n" for r in rows))
         share = self.dir / "counts"
         with contextlib.redirect_stdout(io.StringIO()) as out:
@@ -42,6 +43,10 @@ class ReportTests(unittest.TestCase):
             reports.review(self.file, share=share)
         self.assertIn("missing native sequence numbers 7", out.getvalue())
         self.assertIn("Peak reported output delay ms 630", out.getvalue())
+        self.assertIn("Sleep detection | paired clocks", out.getvalue())
+        self.assertIn("Peak reported wall clock change ms 4300", out.getvalue())
+        self.assertIn("Peak reported sleep offset change ms 750", out.getvalue())
+        self.assertNotIn("4300", share.read_text() + self.pin.read_text())
         self.assertIn("samples with missing byte readings 2", out.getvalue())
         self.assertNotIn("CANARY", out.getvalue() + self.pin.read_text())
         self.assertEqual(set(json.loads(share.read_text())), {"schema", "counts"})
@@ -57,6 +62,10 @@ class ReportTests(unittest.TestCase):
                          ["collector changed from events to sampled"])
 
     def test_reject_untrusted_capture_fields(self):
+        for row in (dict(event="STATUS", sleep_clock="CANARY"), dict(event="GAP", wall_shift_ms=True),
+                    dict(event="GAP", sleep_change_ms=2**64)):
+            with self.assertRaises(ValueError):
+                reports.CaptureHealth().record(row)
         for value in (False, -1, "CANARY", 2**64):
             with self.assertRaises(ValueError):
                 reports.CaptureHealth().record(dict(event="GAP", heartbeat_age_ms=value))

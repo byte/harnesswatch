@@ -32,6 +32,12 @@ With `--include-local`, a separate status line counts bound UDP sockets without 
 
 On Windows and Linux the sampler keeps reading while the terminal is slow. Up to three completed snapshots can wait for display. If a newer snapshot replaces an older one, the monitor reports the number skipped and starts a new coverage interval. A skipped snapshot can contain any number of connections. A three-second wait without a fresh sample warns, and a ten-second stall stops the watch with a failure. The last sample time, age and interval appear in private status records. A recovered reader starts a fresh interval.
 
+### Interrupted watches
+
+A GAP marks an interruption. A new interval clears old process associations. RECOVER means the reader is responding again. Missing events can still be unknown. On Linux and Windows, clock checks compare wall time and elapsed time. Private review shows whether a separate sleep clock was available. A sweep interrupted by a clock change is discarded so the next sample cannot turn an unobserved interval into a transfer.
+
+In Linux event mode a missing heartbeat warns at three seconds and stops the watch at four. A queued event from before a detected clock change displays reader receipt time. Linux also starts a fresh interval after reported loss. The Windows audit reader drops an affected batch, closes the old subscription and checks policy again before resuming with future events only. Policy changes, unstable recovery and interruptions while stopping fail visibly.
+
 ### Linux event mode
 
 On a test system with the optional observer provisioned, use one foreground watch for all five families.

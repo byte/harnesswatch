@@ -206,7 +206,7 @@ class PortableTests(unittest.TestCase):
             def send(kind, app, detail, **fields):
                 records.append(dict(event=kind, source="sampled", detail=detail, **fields))
             monitor = hw.Monitor(send, include_local=local)
-            frames = iter([(i, 1., 1., "stamp", 1., snap) for i, snap in
+            frames = iter([(i, 1., 1., "stamp", 1., None, False, True, snap) for i, snap in
                            enumerate((sample, sample, missing, sample), 1)] + [None])
             with patch.object(portable, "snapshots", return_value=contextlib.nullcontext(
                     (lambda: next(frames), None))), patch.object(portable.time, "monotonic", return_value=1.):
@@ -267,6 +267,53 @@ class PortableTests(unittest.TestCase):
                 collect.assert_called_once_with(platform, local)
                 self.assertEqual("local peers included" in out.getvalue(), local)
                 self.assertNotIn("2390", out.getvalue())
+
+    def test_sleep_wall_and_unavailable_clocks(self):
+        clock = hw.engine.WatchClock()
+        ticks = iter((0, 1, 2, 3, 4))
+        awake = iter((0, 1, 1.3, 2.3, 3.3))
+        clock.timers = (lambda: next(ticks) * 10**9, lambda: next(awake) * 10**9)
+        with patch("time.time_ns", side_effect=[t * 10**9 for t in (10, 11, 12, 25, 26)]):
+            self.assertIsNone(clock.sample())
+            self.assertIsNone(clock.sample())
+            slept = clock.sample()
+            self.assertEqual(slept["reason"], "possible sleep or resume")
+            self.assertEqual(slept["sleep_change_ms"], 700)
+            self.assertEqual(clock.sample()["wall_shift_ms"], 12000)
+            self.assertIsNone(clock.sample())
+        clock.timers = None
+        with patch("time.monotonic_ns", return_value=0), patch("time.time_ns", return_value=0):
+            clock.sample()
+            self.assertIsNone(clock.sample())
+
+    def test_clock_change_inside_sweep_discards_snapshot(self):
+        calls = []
+        def collect(*args):
+            calls.append(1)
+            sample = portable.Snapshot(protocols={"tcp4": "sampled"})
+            sample.rows.add(("Amp", (11, 22), "tcp4", ("127.0.0.1", 333),
+                             ("1.1.1.1", 444 if len(calls) == 2 else 443), "cli"))
+            return sample
+        def pause(stop, delay):
+            if len(calls) == 3:
+                stop.set()
+        records = []
+        def send(kind, app, message, **fields):
+            records.append(dict(kind=kind, **fields))
+        gap = dict(reason="wall clock jump", wall_shift_ms=5000, missing_flows=None)
+        for platform in ("linux", "win32"):
+            calls.clear()
+            records.clear()
+            with patch.object(portable, "collect", side_effect=collect), \
+                    patch.object(portable, "pause", pause), \
+                    patch.object(hw.engine, "WatchClock") as factory:
+                factory.return_value.wall = 10
+                factory.return_value.sample.side_effect = [None, None, None, gap, None, None]
+                portable.watch(hw.Monitor(send), platform, 0, hw.now)
+            first = [r for r in records if r["kind"] == "FIRST"]
+            self.assertEqual([(r["port"], r["interval"]) for r in first], [(443, 1), (443, 2)])
+            self.assertEqual([r.get("wall_shift_ms") for r in records if r["kind"] == "GAP"], [5000])
+            self.assertTrue(any(r["kind"] == "RECOVER" and r["interval"] == 2 for r in records))
 
     def test_stale_source_splits_lifetimes_and_recovers(self):
         stale = threading.Event()

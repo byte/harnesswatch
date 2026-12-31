@@ -144,6 +144,52 @@ class AuditTests(unittest.TestCase):
         self.assertEqual(events[1]["delay_ms"], 3)
         self.assertNotIn("ip", events[2])
 
+    def test_time_change_mid_batch_reopens_future_only_and_rechecks_policy(self):
+        for changed in (False, True):
+            api = Mock()
+            api.enabled.side_effect = [True, not changed, True]
+            api.timestamp.side_effect = [TICKS, TICKS + 10, TICKS + 100, TICKS + 150, TICKS + 200]
+            api.future.side_effect = [nullcontext((1, 2)), nullcontext((3, 4))]
+            api.batch.side_effect = [[decision()], [decision(), dict(decision(), ticks=TICKS + 120)]]
+            gap = dict(reason="possible sleep or resume", sleep_change_ms=800)
+            with patch.object(audit, "Audit", return_value=api), \
+                    patch.object(engine, "WatchClock") as factory, \
+                    patch.object(audit.time, "monotonic", side_effect=[0, .01, .02, .03, .81]):
+                clock = factory.return_value
+                clock.wall = 42
+                clock.sample.side_effect = [None, None, gap, None, None, None, None]
+                feed = audit.feed(0, iter([False, False, True]).__next__, False)
+                if changed:
+                    with self.assertRaisesRegex(engine.Unavailable, "policy changed"):
+                        list(feed)
+                    self.assertEqual(api.future.call_count, 1)
+                else:
+                    rows = list(feed)
+                    self.assertEqual([x["kind"] for x in rows],
+                                     ["ready", "interval", "ready", "gap", "decision"])
+                    self.assertEqual(rows[3]["reason"], "event outside watch")
+                    self.assertNotIn("ip", rows[1])
+                    self.assertEqual([call.args[0] for call in api.batch.call_args_list], [2, 4])
+
+    def test_audit_recovery_clears_process_tokens_and_marks_failure(self):
+        def interrupted():
+            yield dict(kind="ready", failure=True, heartbeat=1.)
+            yield decision()
+            yield dict(kind="interval", reason="wall clock jump")
+            yield dict(kind="ready", failure=True, heartbeat=12.)
+            yield decision()
+            raise engine.Unavailable("audit interrupted")
+        rows = []
+        def receive(kind, app, detail, **fields):
+            rows.append(dict(kind=kind, **fields))
+        with patch.object(audit, "feed", return_value=interrupted()), self.assertRaises(engine.Unavailable):
+            audit.watch(hw.Monitor(receive), 0)
+        self.assertEqual([(x["interval"], x["subject"]["process"]) for x in rows
+                          if x["kind"] == "DECISION"], [(1, 1), (2, 2)])
+        self.assertEqual([x["interval"] for x in rows if x["kind"] == "RECOVER"], [2])
+        self.assertEqual(rows[-2]["coverage"]["collector"]["status"], "unavailable")
+        self.assertEqual(rows[-1]["last_heartbeat"], 12.)
+
     def test_policy_revocation_fails_and_closes_subscription(self):
         api = Mock()
         api.enabled.side_effect = [True, False]

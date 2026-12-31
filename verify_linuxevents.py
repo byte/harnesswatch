@@ -83,16 +83,81 @@ def exercise(attempts, rate):
     return 1 if missed or duplicates or extras else 2 if gaps else 0
 
 
+def recovery():
+    """Pause only this test's child observer. Keep the client and reader live."""
+    import signal
+    import socket
+    import time
+    from unittest.mock import patch
+
+    feed = linuxevents.feed
+    matches, warnings, resumed, received = [], [], [], []
+    worker = None
+    with socket.socket(type=socket.SOCK_DGRAM) as receiver, socket.socket(type=socket.SOCK_DGRAM) as sender:
+        receiver.settimeout(1)
+        receiver.bind(("127.0.0.1", 0))
+        sender.connect(receiver.getsockname())
+        def send():
+            sender.send(b"H")
+            received.append(receiver.recvfrom(2) == (b"H", sender.getsockname()))
+
+        def pause(proc):
+            send()
+            time.sleep(.1)
+            proc.send_signal(signal.SIGSTOP)
+            try:
+                send()
+                time.sleep(3.15)
+            finally:
+                proc.send_signal(signal.SIGCONT)
+            time.sleep(.2)
+            send()
+
+        def observe(proc, seconds, stopping, local):
+            nonlocal worker
+            for item in feed(proc, seconds, stopping, local):
+                if item["kind"] == "pulse" and worker is None:
+                    worker = threading.Thread(target=pause, args=(proc,))
+                    worker.start()
+                yield item
+
+        def receive(kind, app, detail, **row):
+            if kind == "GAP" and "heartbeat_age_ms" in row:
+                warnings.append(row["heartbeat_age_ms"])
+            if kind == "RECOVER" and "interval" in row:
+                resumed.append(row["interval"])
+            if (kind == "TARGET" and app == "OpenCode" and row["protocol"] == "udp4"
+                    and (row["ip"], row["port"]) == receiver.getsockname()
+                    and row["local_port"] == sender.getsockname()[1]):
+                matches.append((row["interval"], row["subject"]["process"]))
+
+        try:
+            with patch.object(linuxevents, "feed", observe):
+                linuxevents.watch(Monitor(receive, include_local=True), 5)
+        finally:
+            if worker is not None:
+                worker.join(6)
+    print("UDP confirmed", sum(received), "matched", len(matches), "warning ms", warnings,
+          "recovery intervals", resumed)
+    if received != [True] * 3:
+        return 2
+    return int(not (len(warnings) == 1 and warnings[0] >= 3000 and resumed == [2]
+                    and [i for i, _ in matches] == [1, 2, 2]
+                    and matches[0][1] != matches[1][1] == matches[2][1]))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--attempts", type=int, default=100)
     parser.add_argument("--rate", type=int, default=100)
+    parser.add_argument("--recovery", action="store_true",
+                        help="pause the verifier's own helper and check heartbeat recovery instead of load")
     args = parser.parse_args()
     if sys.platform != "linux" or not os.getuid() or min(args.attempts, args.rate) <= 0:
         parser.error("run as an ordinary Linux user with positive counts")
     if Path(sys.executable).name == "opencode":
         try:
-            return exercise(args.attempts, args.rate)
+            return recovery() if args.recovery else exercise(args.attempts, args.rate)
         except engine.Unavailable as exc:
             print(exc)
             return 2

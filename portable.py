@@ -118,14 +118,19 @@ def snapshots(platform, include_local, seconds, now):
         nonlocal finished, failure
         start = time.monotonic()
         number = 0
+        clock = engine.WatchClock()
         try:
             while not stop.is_set():
                 tick = time.monotonic()
                 if number and seconds and tick - start >= seconds:
                     break
+                before = clock.sample()
                 data = collect(platform, include_local)
                 number += 1
-                row = number, tick, time.monotonic(), now(), time.time(), data
+                stamp = now()
+                during = clock.sample()
+                row = (number, tick, time.monotonic(), stamp, clock.wall, during or before,
+                       bool(during), bool(clock.timers), data)
                 with changed:
                     pending.append(row)
                     changed.notify()
@@ -191,7 +196,7 @@ def watch(monitor, platform, seconds, now):
     current = None
     prior_problems = set()
     prior_bindings = []
-    binding_interval = None
+    binding_interval = sleep_clock = None
     measured_tcp = total_tcp = recovered_udp = 0
     sequence = 0
     stale = delayed = False
@@ -200,7 +205,7 @@ def watch(monitor, platform, seconds, now):
     def health():
         age = None if previous is None else round((time.monotonic() - previous) * 1000)
         return dict(last_sample=stamp, sample_age_ms=age, sample_interval_ms=cadence,
-                    sample=flows.sample, interval=flows.interval, losses=dict(monitor.losses))
+                    sample=flows.sample, interval=flows.interval, sleep_clock=sleep_clock, losses=dict(monitor.losses))
 
     def status(label, final=False, unavailable=False):
         coverage = (current or Snapshot()).coverage(platform)
@@ -242,7 +247,7 @@ def watch(monitor, platform, seconds, now):
                 status("Sampling stopped", True, True)
                 monitor.send("GAP", "Monitor", f"Socket sampling stopped ({exc})", **health())
                 raise
-            number, tick, completed, stamp, clock, sample = row
+            number, tick, completed, when, clock, gap, crossed, sleep_clock, sample = row
             dropped = number - sequence - 1
             sequence = number
             cadence = None if previous is None else round((completed - previous) * 1000)
@@ -256,13 +261,21 @@ def watch(monitor, platform, seconds, now):
                 monitor.send("RECOVER", "Monitor", "Sample display caught up")
             if dropped:
                 monitor.loss("dropped sample", dropped)
-            if not stale and (dropped or completed - tick > 2 or
-                              (previous is not None and
-                               (cadence > 2000 or abs(clock - wall - cadence / 1000) > 2))):
-                monitor.send("GAP", "Monitor", "Sampling interrupted, continuity unknown",
-                             interrupted=len(flows.active), sample_interval_ms=cadence,
-                             dropped_samples=dropped, missing_flows=None)
+            if gap or (not stale and (dropped or completed - tick > 2 or
+                    (previous is not None and (cadence > 2000 or abs(clock - wall - cadence / 1000) > 2)))):
+                fields = dict(gap or {})
+                reason = fields.pop("reason", "Sampling interrupted")
+                fields.setdefault("missing_flows", None)
+                monitor.send("GAP", "Monitor", f"{reason} | sample discarded" if crossed
+                             else f"{reason} | starting a new coverage interval",
+                             interrupted=len(flows.active), sample_interval_ms=cadence, last_sample=stamp,
+                             interval=flows.interval + 1, dropped_samples=dropped, **fields)
                 flows.reset()
+                stale = True
+                if crossed:
+                    status("Clock changed during socket sweep", unavailable=True)
+                    continue
+            stamp = when
             changed = (stale or current is None or current.protocols != sample.protocols
                        or current.counter_status != sample.counter_status
                        or current.binding_status != sample.binding_status)
@@ -320,4 +333,6 @@ def watch(monitor, platform, seconds, now):
                               socket_id=cookie, counter_layer="linux-tcp-info" if cookie is not None else None,
                               local_port=endpoint[1] if monitor.include_local else None)
             flows.complete()
-    status(f"{flows.sample} samples | {monitor.observations} matched observations", True)
+    if not flows.sample:
+        raise engine.Unavailable("No complete socket sweep")
+    status(f"{flows.sample} samples | {monitor.observations} matched observations", True, unavailable=stale)

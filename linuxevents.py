@@ -81,7 +81,7 @@ def helper():
         proc.stdout.close()
 
 
-def target(parts, include_local, version_tag=b"R"):
+def target(parts, include_local, version_tag=b"R", clock=None, boundary=0):
     op = parts[0]
     release = None
     if version_tag in VERSIONED and len(parts) == 13:
@@ -98,7 +98,7 @@ def target(parts, include_local, version_tag=b"R"):
         raise ValueError
     app, pid, start, inode, stamp, version, proto, local, port = map(int, parts[1:-1])
     ip = ipaddress.ip_address(parts[-1])
-    delay = time.monotonic_ns() - stamp
+    delay = (clock.stamp if clock else time.monotonic_ns()) - stamp
     if (ip.version != version or not 0 < local <= 65535 or not 0 < port <= 65535
             or min(pid, start, inode, stamp) <= 0 or delay < 0):
         raise ValueError
@@ -118,7 +118,14 @@ def target(parts, include_local, version_tag=b"R"):
         raise ValueError
     peer = scoped_peer(str(ip), port, include_local)
     if peer:
-        when = dt.datetime.now(dt.timezone.utc) - dt.timedelta(microseconds=delay // 1000)
+        when = (dt.datetime.fromtimestamp(clock.wall, dt.timezone.utc) if clock
+                else dt.datetime.now(dt.timezone.utc))
+        if stamp < boundary:
+            # CLOCK_MONOTONIC excludes sleep. Backdating across an offset
+            # change would assign a queued event a false wall timestamp.
+            extra["time_basis"] = "Linux reader receipt after clock interruption"
+        else:
+            when -= dt.timedelta(microseconds=delay // 1000)
         return dict(kind="target", app=name, lifetime=(pid, start, inode),
                     at=when.isoformat(), kernel_delay_ms=delay // 1_000_000,
                     protocol=transport + str(ipaddress.ip_address(peer[0]).version),
@@ -130,10 +137,17 @@ def feed(proc, seconds, stopping, include_local):
     stop_at = None
     pending = b""
     losses = [0, 0]
+    clock = engine.WatchClock()
+    boundary = 0
+    warned = False
     deadline = time.monotonic() + 5
     try:
         while True:
             now = time.monotonic()
+            if ready and not proc.stdin.closed and not warned and now >= deadline - 1:
+                warned = True
+                yield dict(kind="interval", reason="Linux event heartbeat delayed",
+                           heartbeat_age_ms=round((now - deadline + 4) * 1000))
             if now >= deadline:
                 raise engine.Unavailable("Linux event heartbeat or shutdown timed out")
             if ready and not proc.stdin.closed and (stopping() or (stop_at and now >= stop_at)):
@@ -148,6 +162,10 @@ def feed(proc, seconds, stopping, include_local):
                 if not ended or pending or proc.wait(timeout=1):
                     raise engine.Unavailable("Linux event stream interrupted")
                 return
+            gap = clock.sample()
+            if gap:
+                boundary = clock.stamp
+                yield dict(kind="interval", **gap)
             *lines, pending = (pending + block).split(b"\n")
             if len(pending) > 256:
                 raise ValueError
@@ -163,10 +181,11 @@ def feed(proc, seconds, stopping, include_local):
                     now = time.monotonic()
                     stop_at = now + seconds if seconds else None
                     deadline = now + 4
-                    yield dict(kind="ready", version=version)
+                    yield dict(kind="ready", version=version, heartbeat=clock.wall, sleep_clock=bool(clock.timers))
                 elif parts[0] == "P" and len(parts) == 3:
                     if not proc.stdin.closed:
                         deadline = time.monotonic() + 4
+                    warned = False
                     for i, reason in enumerate(("Linux ring overflow", "Linux target incomplete")):
                         total = int(parts[i + 1])
                         if total < losses[i]:
@@ -174,9 +193,9 @@ def feed(proc, seconds, stopping, include_local):
                         if total > losses[i]:
                             yield dict(kind="gap", reason=reason, count=total - losses[i])
                             losses[i] = total
-                    yield dict(kind="pulse")
+                    yield dict(kind="pulse", heartbeat=clock.wall, sleep_clock=bool(clock.timers))
                 elif parts[0] in ("E", "W", "D", "U"):
-                    item = target(parts, include_local, version)
+                    item = target(parts, include_local, version, clock, boundary)
                     if item:
                         yield item
                 elif raw == b"END" and proc.stdin.closed:
@@ -206,14 +225,19 @@ def watch(monitor, seconds):
     ready = delayed = False
     version = b"R"
     observed = set()
-    processes = {}
+    intervals = engine.EventIntervals(monitor)
+    sleep_clock = None
     last = time.monotonic()
 
     def attempts():
         return sum(t.attempts for t in monitor.linux.values())
 
-    def status(message):
-        monitor.send("STATUS", "Monitor", message, coverage=coverage(observed, ready, version),
+    def status(message, failed=False):
+        caps = coverage(observed, ready, version)
+        if failed:
+            caps["collector"] = dict(status="unavailable", reason="Linux observation stopped unexpectedly")
+        monitor.send("STATUS", "Monitor", message, coverage=caps,
+                     interval=intervals.number, last_heartbeat=intervals.last, sleep_clock=sleep_clock,
                      losses=dict(monitor.losses), targets=attempts())
 
     try:
@@ -221,6 +245,9 @@ def watch(monitor, seconds):
                 feed(proc, seconds, stopping, monitor.include_local), timeout=6) as stream:
             for item in stream:
                 kind = item.pop("kind")
+                if kind in ("pulse", "ready"):
+                    intervals.heartbeat(item)
+                    sleep_clock = item.get("sleep_clock")
                 if kind == "ready":
                     ready = True
                     version = item.get("version", b"R")
@@ -234,8 +261,13 @@ def watch(monitor, seconds):
                     if time.monotonic() - last >= 30:
                         last = time.monotonic()
                         status(f"Linux tracing active | {attempts()} attempts")
+                elif kind == "interval":
+                    intervals.reset(**item)
+                    delayed = False
                 elif kind == "gap":
-                    monitor.loss(item["reason"], item["count"])
+                    reason, count = item["reason"], item["count"]
+                    monitor.losses[reason] += count
+                    intervals.reset(f"{reason} | {count:,} rows", lost_rows=count)
                 elif kind in ("lag", "caught_up"):
                     slow = kind == "lag"
                     monitor.send("GAP" if slow else "RECOVER", "Monitor",
@@ -263,12 +295,9 @@ def watch(monitor, seconds):
                         monitor.linux[app] = reports.LinuxTotals()
                     if monitor.linux[app].record(proto, item):
                         observed.update(("measured", proto[:3] + "-bytes"))
-                    if lifetime not in processes:
-                        if len(processes) >= 4096:
-                            processes.pop(next(iter(processes)))
-                        processes[lifetime] = monitor.observations
+                    token = intervals.process(lifetime, monitor.observations)
                     owner = dict(component="Linux event candidate", confidence="name-only", method=METHOD,
-                                 process=processes[lifetime], lifetime="process start and executable inode",
+                                 process=token, lifetime="process start and executable inode",
                                  user_scope="current user", role="candidate")
                     release = item.pop("release", None)
                     basis = "name only"
@@ -276,7 +305,10 @@ def watch(monitor, seconds):
                         owner.update(component="Claude version path candidate", confidence="inferred",
                                      method="Linux version path", version=release)
                         basis = f"version path {release}"
-                    common = dict(subject=owner, outcome="unknown", time_basis="Linux monotonic estimate")
+                    basis_time = item.pop("time_basis", "Linux monotonic estimate")
+                    if basis_time != "Linux monotonic estimate":
+                        basis += " | receipt time only"
+                    common = dict(subject=owner, outcome="unknown", interval=intervals.number, time_basis=basis_time)
                     if "operation" in item:
                         write = item["operation"] == "write"
                         verb = "written to" if write else "read from"
@@ -291,5 +323,8 @@ def watch(monitor, seconds):
                                      f" | {basis} | delivery unknown", direction="outbound", **common, **item)
         status(f"Linux tracing stopped | {attempts()} attempts")
     except engine.Unavailable as exc:
-        monitor.send("GAP", "Monitor", f"{exc} | no settings changed", missing_flows=None)
+        if ready:
+            status("Linux tracing interrupted", failed=True)
+        monitor.send("GAP", "Monitor", f"{exc} | no settings changed", missing_flows=None,
+                     interval=intervals.number, last_heartbeat=intervals.last)
         raise

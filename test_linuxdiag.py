@@ -124,7 +124,7 @@ class DiagTests(unittest.TestCase):
                              counters={ROW: reading} if reading else {},
                              counter_status="sampled" if reading else "unavailable"))
         # Use a deterministic stream here. Queue loss is exercised independently.
-        frames = iter([(i, 1., 1., "stamp", 1., sample)
+        frames = iter([(i, 1., 1., "stamp", 1., None, False, True, sample)
                        for i, sample in enumerate(snapshots, 1)] + [None])
         with patch.object(portable, "snapshots", return_value=contextlib.nullcontext(
                 (lambda: next(frames), None))), patch.object(portable.time, "monotonic", return_value=1.):

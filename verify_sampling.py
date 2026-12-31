@@ -79,7 +79,7 @@ def windows_decisions(trial):
                 kind = row["kind"]
                 if kind == "ready":
                     ready.set()
-                elif kind == "gap":
+                elif kind in ("gap", "interval"):
                     trial.gaps["audit " + row["reason"]] += 1
                 elif kind == "decision" and row["lifetime"][0] == os.getpid():
                     target = row["protocol"], row["ip"], row["port"]

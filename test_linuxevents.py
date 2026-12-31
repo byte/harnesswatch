@@ -140,6 +140,43 @@ class LinuxEventsTests(unittest.TestCase):
                     with self.assertRaises(ValueError):
                         reports.review(saved)
 
+    def test_buffered_event_across_clock_change_uses_receipt_time(self):
+        stamp = time.monotonic_ns() + 1_000_000
+        clock = SimpleNamespace(stamp=stamp, wall=1234567890)
+        parts = frame().split()
+        parts[5] = str(stamp - 10_000_000)
+        row = events.target(parts, False, clock=clock, boundary=stamp)
+        self.assertIn("reader receipt", row["time_basis"])
+        self.assertEqual(row["at"], "2009-02-13T23:31:30+00:00")
+        self.assertEqual(row["kernel_delay_ms"], 10)
+        before = events.target(parts, False, clock=clock)
+        self.assertEqual(before["at"], "2009-02-13T23:31:29.990000+00:00")
+        self.assertNotIn("time_basis", before)
+
+    def test_ring_and_clock_gaps_reset_identity_and_failed_stop_is_visible(self):
+        def interrupted():
+            yield dict(kind="ready", version=b"R3T", heartbeat=1.)
+            yield events.target(frame().split(), False)
+            yield dict(kind="gap", reason="Linux ring overflow", count=4)
+            yield dict(kind="pulse", heartbeat=2.)
+            yield events.target(frame().split(), False)
+            yield dict(kind="interval", reason="possible sleep or resume", sleep_change_ms=700)
+            yield dict(kind="pulse", heartbeat=3.)
+            yield events.target(frame().split(), False)
+            raise engine.Unavailable("collector exited")
+        records = []
+        def receive(kind, app, message, **fields):
+            records.append(dict(kind=kind, **fields))
+        with patch.object(events, "helper", return_value=contextlib.nullcontext()), \
+                patch.object(events, "feed", return_value=interrupted()), self.assertRaises(engine.Unavailable):
+            events.watch(hw.Monitor(receive), 0)
+        self.assertEqual([(x["interval"], x["subject"]["process"]) for x in records
+                          if x["kind"] == "TARGET"], [(1, 1), (2, 2), (3, 3)])
+        self.assertEqual([x["interval"] for x in records if x["kind"] == "RECOVER"], [2, 3])
+        self.assertEqual(records[-2]["coverage"]["collector"]["status"], "unavailable")
+        self.assertEqual(records[-2]["losses"]["Linux ring overflow"], 4)
+        self.assertEqual(records[-1]["last_heartbeat"], 3.)
+
     def test_framing_and_overflow_delta(self):
         seq = self.read(b"R\n", b"P 1", b"1 1\nP 11 1\nP 14 1\nEND\n")
         self.assertEqual([(x["reason"], x["count"]) for x in seq if x["kind"] == "gap"],

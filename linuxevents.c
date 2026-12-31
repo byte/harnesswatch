@@ -1,5 +1,6 @@
 /* Standalone observer for one ordinary user. No external object or config inputs. */
 #include <arpa/inet.h>
+#include <errno.h>
 #include <bpf/bpf.h>
 #include <bpf/btf.h>
 #include <string.h>
@@ -106,9 +107,14 @@ static int watch(struct scope scope, int tcp_io)
     time_t last = 0;
     for (;;) {
         int ready = poll(&stop, 1, 0);
+        if (ready < 0 && errno == EINTR) continue;
         if (ready < 0) goto done;
         if (ready) break;
-        if (ring_buffer__poll(ring, 100) < 0) goto done;
+        /* Linux can interrupt epoll_wait on stop and resume. Keep
+           the same attachments and drain pending targets on retry. */
+        int nread = ring_buffer__poll(ring, 100);
+        if (nread == -EINTR) continue;
+        if (nread < 0) goto done;
         struct timespec now;
         if (clock_gettime(CLOCK_MONOTONIC, &now)) goto done;
         if (now.tv_sec != last && pulse(loss)) goto done;
