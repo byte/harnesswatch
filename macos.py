@@ -18,19 +18,23 @@ class Owner(NamedTuple):
     component: str
 
 
-def processes(classify):
+def processes(classify, only=None):
     # Read executable paths directly from libproc. Only retain matching apps.
     lib = ctypes.CDLL("/usr/lib/libproc.dylib")
-    pids = (ctypes.c_int * 32768)()
-    count = lib.proc_listallpids(pids, ctypes.sizeof(pids))
-    if count <= 0 or count >= len(pids):
-        raise OSError("incomplete process list")
+    if only is None:
+        buffer = (ctypes.c_int * 32768)()
+        count = lib.proc_listallpids(buffer, ctypes.sizeof(buffer))
+        if count <= 0 or count >= len(buffer):
+            raise OSError("incomplete process list")
+        pids = buffer[:count]
+    else:
+        pids = (only,)
     path = ctypes.create_string_buffer(4096)
     # Darwin sys/proc_info.h, PROC_PIDTBSDINFO (3). Last two uint64s
     # are the start time in seconds and microseconds. Reject a changed ABI.
     info = (ctypes.c_uint64 * 17)()
     result = {}
-    for pid in pids[:count]:
+    for pid in pids:
         if pid <= 0 or lib.proc_pidpath(pid, path, len(path)) <= 0:
             continue
         exe = os.fsdecode(path.value)
@@ -62,6 +66,7 @@ class Lifetimes:
         self.frames = collections.deque(maxlen=24)
         self.lock = threading.Condition()
         self.failed = False
+        self.deadline = 0.0
 
     def run(self, stop):
         last = None
@@ -86,20 +91,32 @@ class Lifetimes:
                     last = apps
             stop.wait(0.5)
 
-    def settle(self):
-        # Join once per batch, never block on an individual socket.
-        target = time.time()
-        with self.lock:
-            self.lock.wait_for(lambda: self.frames and self.frames[-1][0] >= target, 0.75)
+    def begin_sample(self):
+        # Share one wait budget across the batch. Some process timestamps
+        # follow the header, so wait for a covering frame only on demand.
+        self.deadline = time.monotonic() + 0.15
 
-    def lookup(self, pid, sampled):
+    def lookup(self, pid, sampled, candidate=False):
         with self.lock:
+            if not self.frames or self.frames[-1][0] < sampled:
+                self.lock.wait_for(lambda: self.frames and self.frames[-1][0] >= sampled,
+                                   max(0, self.deadline - time.monotonic()))
             # A snapshot after the source time can establish that an exited
             # process was alive then. Never extrapolate a retired PID forward.
             for when, frame in self.frames:
                 if when >= sampled:
                     owner = frame.get(pid)
                     return owner if owner and owner.start <= sampled else None
+            known = bool(self.frames and pid in self.frames[-1][1])
+        # Busy machines can lag a full process sweep. Re-read just this PID.
+        # The display label permits a lookup but never establishes an owner.
+        if (candidate or known) and sampled <= time.time():
+            try:
+                owner = processes(self.classify, only=pid).get(pid)
+            except (OSError, AttributeError):
+                return None
+            if owner and owner.start <= sampled:
+                return owner
         return None
 
 

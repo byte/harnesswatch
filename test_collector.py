@@ -54,7 +54,17 @@ class CollectorTests(unittest.TestCase):
         self.assertIsNone(index.lookup(99, 5))
         self.assertIsNone(index.lookup(99, 6.5))
         self.assertEqual(index.lookup(99, 7.5), new)
-        self.assertIsNone(index.lookup(99, 9))
+        with patch("macos.processes", return_value={}):
+            self.assertIsNone(index.lookup(99, 9))
+
+    def test_lagged_snapshot_requires_fresh_kernel_confirmation(self):
+        index = macos.Lifetimes(hw.classify, self.m.send)
+        owner = macos.Owner("Claude", 5, "CLI candidate")
+        with patch("macos.processes", return_value={99: owner}) as fresh:
+            self.assertIsNone(index.lookup(99, 4, True))
+            self.assertEqual(index.lookup(99, 6, True), owner)
+            fresh.assert_called_with(hw.classify, only=99)
+            self.assertIsNone(index.lookup(99, 6, False))
 
     def test_snapshot_retry(self):
         index = macos.Lifetimes(hw.classify, self.m.send)
@@ -76,6 +86,46 @@ class CollectorTests(unittest.TestCase):
         self.assertEqual(self.events[0][:2], ("PEER", "Amp"))
         self.assertEqual(self.m.losses["unresolved"], 1)
 
+    def test_slow_cache_does_not_block_logs_or_network(self):
+        started, release, other = threading.Event(), threading.Event(), threading.Event()
+
+        def cache():
+            started.set()
+            release.wait(3)
+
+        def logs():
+            other.set()
+
+        class Readers:
+            def readers(self):
+                return cache, logs
+
+        def stream(*args):
+            yield "time,,bytes_in,bytes_out,"
+            self.assertTrue(started.wait(1))
+            self.assertTrue(other.wait(1))
+            yield "12:34:00,Claude.99,0,0,"
+            yield "12:34:00," + self.good
+            self.assertEqual(self.m.observations, 1)
+            self.assertFalse(release.is_set())
+            release.set()
+
+        with patch("macos.feed", stream), patch("macos.processes", return_value={}), \
+                patch.object(macos.Lifetimes, "lookup", return_value="Claude"):
+            hw.live(self.m, Readers(), 1)
+        self.assertIn("LIVE sampled", str(self.events))
+
+    @unittest.skipUnless(sys.platform == "darwin", "requires macOS libproc")
+    def test_own_process_has_a_kernel_path_and_start_time(self):
+        import os
+        import time
+        before = time.time()
+        # Framework builds can execute Python.app behind the python3 symlink.
+        owners = macos.processes(lambda exe: "Python" if Path(exe).name.lower().startswith("python")
+                                 and Path(exe).is_absolute() else None)
+        self.assertEqual(owners[os.getpid()].app, "Python")
+        self.assertLessEqual(owners[os.getpid()].start, before)
+
     def test_failed_collector_preserves_totals(self):
         def failed(*args):
             yield "time,,bytes_in,bytes_out,"
@@ -85,7 +135,7 @@ class CollectorTests(unittest.TestCase):
         output = io.StringIO()
         with patch.object(sys, "argv", ["hw", "--network-only"]), \
                 patch("macos.feed", failed), patch("macos.processes", return_value={}), \
-                patch.object(macos.Lifetimes, "settle"), \
+                patch.object(macos.Lifetimes, "begin_sample"), \
                 patch.object(macos.Lifetimes, "lookup", return_value="Claude"), \
                 contextlib.redirect_stdout(output), contextlib.redirect_stderr(output):
             self.assertEqual(hw.main(), 1)

@@ -97,6 +97,7 @@ class Monitor:
         self.sockets = {}
         self.recent = set()
         self.observations = 0
+        self.process_rows = 0
         self.received = collections.Counter()
         self.losses = collections.Counter()
 
@@ -140,7 +141,8 @@ class Monitor:
 
     def summary(self):
         for reason, n in self.losses.items():
-            self.send("GAP", "Monitor", f"{n:,} {reason} rows, incomplete coverage")
+            unit = "row" if n == 1 else "rows"
+            self.send("GAP", "Monitor", f"{n:,} {reason} {unit}, incomplete coverage")
         for app in APPS:
             count = sum(k[0] == app for k in self.seen)
             if count:
@@ -163,7 +165,8 @@ def source_time(raw):
 def parse_nettop(stream, monitor, tick):
     columns = {}
     owner = None
-    headers = process_rows = 0
+    headers = 0
+    previous = monitor.process_rows
     candidate = False
     label_col = 0
     for row in csv.reader(stream):
@@ -174,6 +177,9 @@ def parse_nettop(stream, monitor, tick):
             if "bytes_in" not in columns or "" not in columns:
                 raise ValueError("nettop missing byte counters or process column")
             label_col = row.index("")
+            if headers and previous == monitor.process_rows:
+                monitor.loss("empty sample")
+            previous = monitor.process_rows
             headers += 1
             stamp = now()
             pids = tick()
@@ -191,7 +197,8 @@ def parse_nettop(stream, monitor, tick):
             if not pid.isascii() or not pid.isdigit():
                 monitor.loss("malformed")
                 continue
-            process_rows += 1
+            monitor.process_rows += 1
+            candidate = classify(name, replay=True) or name == "language_server"
             if isinstance(pids, dict):
                 owner = pids.get(int(pid))
             else:
@@ -201,14 +208,11 @@ def parse_nettop(stream, monitor, tick):
                     monitor.loss("malformed")
                     continue
                 stamp = sample.isoformat()
-                owner = pids.lookup(int(pid), sample.timestamp())
-            candidate = classify(name, replay=True) or name == "language_server"
+                owner = pids.lookup(int(pid), sample.timestamp(), candidate)
             continue
         if "*" in label:
             continue
-        if not owner:
-            if candidate:
-                monitor.loss("unresolved")
+        if not owner and not candidate:
             continue
         try:
             proto, conn = label.split(None, 1)
@@ -217,6 +221,9 @@ def parse_nettop(stream, monitor, tick):
                 continue
             peer = remote(dest)
             if peer:
+                if not owner:
+                    monitor.loss("unresolved")
+                    continue
                 rx, tx = (int(row[columns[k]]) for k in ("bytes_in", "bytes_out"))
                 if min(rx, tx) < 0:
                     raise ValueError
@@ -226,7 +233,7 @@ def parse_nettop(stream, monitor, tick):
                                 getattr(owner, "component", None))
         except (ValueError, IndexError):
             monitor.loss("malformed")
-    if not headers or not process_rows:
+    if not headers or not monitor.process_rows:
         raise ValueError("no nettop process rows, check permissions or format")
 
 
@@ -510,7 +517,8 @@ class Evidence:
         for (status, n, groups, display), count in found.items():
             when = dt.datetime.fromtimestamp(latest[status, n, groups, display]).astimezone()
             self.send("HISTORY" if historical else "CACHE", "Claude",
-                      f"Sift | s-cdn.anthropic.com | {status} | {count} entries | {n} fields | {groups}"
+                      f"Sift | s-cdn.anthropic.com | {status} | {count} "
+                      f"{'entry' if count == 1 else 'entries'} | {n} fields | {groups}"
                       f" | newest file {when.isoformat(timespec='seconds')}",
                       evidence="sift", entries=count, fields=n, status=status,
                       local_title=display)
@@ -652,8 +660,11 @@ class Evidence:
                 self.send("HISTORY" if historical else "MARKER", "Claude",
                           f"Found {name} | delivery unverified")
 
+    def readers(self):
+        return self.logs, self.statsig, self.worker_markers, self.summit, self.pixels
+
     def poll(self):
-        for reader in (self.pixels, self.summit, self.logs, self.statsig, self.worker_markers):
+        for reader in self.readers():
             try:
                 reader()
             except (OSError, IndexError, ValueError, OverflowError, sqlite3.Error):
@@ -670,16 +681,24 @@ def live(monitor, evidence, seconds):
     headers = 0
     index = Lifetimes(classify, monitor.send)
     worker = threading.Thread(target=index.run, args=(stop,), daemon=True)
-    scanner = None
+    scanners = []
 
-    def scan():
-        monitor.send("STATUS", "Monitor", "Reading local history alongside live traffic")
+    def scan(reader):
+        # Independent cadence keeps a large Chromium cache from delaying log reads.
+        failed = False
         while not stop.is_set():
+            before = time.monotonic()
             try:
-                evidence.poll()
+                reader()
             except Exception as exc:
-                monitor.send("GAP", "Monitor", f"Evidence scan failed ({type(exc).__name__})")
-            if stop.wait(10):
+                if not failed:
+                    monitor.send("GAP", "Monitor", f"{reader.__name__} failed ({type(exc).__name__})")
+                failed = True
+            else:
+                if failed:
+                    monitor.send("RECOVER", "Monitor", f"{reader.__name__} resumed")
+                failed = False
+            if stop.wait(max(1, 10 - (time.monotonic() - before))):
                 return
 
     def heartbeat():
@@ -694,7 +713,7 @@ def live(monitor, evidence, seconds):
             raise ValueError("process collector stopped")
 
     def tick():
-        nonlocal last_header, last_status, stale, headers, scanner
+        nonlocal last_header, last_status, stale, headers
         last_header = time.monotonic()
         headers += 1
         if stale:
@@ -704,8 +723,12 @@ def live(monitor, evidence, seconds):
             monitor.send("STATUS", "Monitor", "LIVE sampled public sockets (~1s). "
                          "Short flows may be missed. TLS fields hidden. Ctrl+C stops.")
             if evidence:
-                scanner = threading.Thread(target=scan, daemon=True)
-                scanner.start()
+                monitor.send("STATUS", "Monitor", "Reading local history alongside live traffic")
+                for reader in evidence.readers():
+                    scanner = threading.Thread(target=scan, args=(reader,),
+                                               name=reader.__name__, daemon=True)
+                    scanners.append(scanner)
+                    scanner.start()
         if last_header - last_status >= 60:
             for sock in monitor.sockets.keys() - monitor.recent:
                 del monitor.sockets[sock]
@@ -713,7 +736,7 @@ def live(monitor, evidence, seconds):
             monitor.send("STATUS", "Monitor", f"{monitor.observations:,} observations"
                          f" | {len(monitor.seen)} distinct app/IP/port combinations")
             last_status = last_header
-        index.settle()
+        index.begin_sample()
         return index
 
     worker.start()
@@ -728,13 +751,14 @@ def live(monitor, evidence, seconds):
         stop.set()
         stream.close()
         worker.join(timeout=1)
-        if scanner:
-            scanner.join(timeout=1)
+        deadline = time.monotonic() + 1
+        for scanner in scanners:
+            scanner.join(timeout=max(0, deadline - time.monotonic()))
             if scanner.is_alive():
-                monitor.send("GAP", "Monitor", "Evidence scan incomplete at stop")
+                monitor.send("GAP", "Monitor", f"{scanner.name} scan incomplete at stop")
         monitor.send("STATUS", "Monitor", f"{monitor.observations:,} socket observations in "
                      f"{time.monotonic()-start:.1f}s")
-    if not headers or not index.frames or index.failed:
+    if not headers or not monitor.process_rows or not index.frames or index.failed:
         raise ValueError("incomplete live coverage, check process and nettop access")
 
 
@@ -778,10 +802,12 @@ def main():
     out = None
 
     output_lock = threading.RLock()
+    closed = False
 
     def emit(kind, app, detail, at=None, **extra):
         with output_lock:
-            write(kind, app, detail, at, **extra)
+            if not closed:
+                write(kind, app, detail, at, **extra)
 
     def write(kind, app, detail, at, **extra):
         at = at or now()
@@ -830,6 +856,7 @@ def main():
         return 1
     finally:
         with output_lock:
+            closed = True
             if out:
                 out.close()
                 out = None

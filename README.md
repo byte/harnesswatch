@@ -12,7 +12,7 @@ cd harnesswatch
 ./harnesswatch.py
 ```
 
-Wait for “LIVE sampled” before launching the app you want to observe. The initial local evidence scan runs separately. Press **Control-C** to stop and see totals. A sandbox that restricts process visibility can prevent live monitoring.
+Wait for “LIVE sampled” before launching the app you want to observe. Local readers start in parallel after the first socket header. Each checks independently about every ten seconds. Press **Control-C** to stop and see totals. A sandbox that restricts process visibility can prevent live monitoring.
 
 On the first run, destinations appear as **PEER**. To spot changes, save a sample while your apps are active, then use that file as the baseline for the next run.
 
@@ -34,6 +34,7 @@ To compare with a CSV, use `./harnesswatch.py --baseline Destinations.csv` with 
 | CACHE | A new or changed Claude cache file matching a Sift pixel key. A matching GIF, HTTP 200 and Sift certificate are stronger evidence than an address alone. |
 | LOG | Newly visible log records. Database writes may appear late. HTTP 202 means accepted for processing. A 503 is an error response. |
 | MARKER | A local trace of a device check. This alone cannot establish delivery. |
+| RECOVER | A previously unavailable source has resumed. Earlier gaps remain. |
 | GAP | A source is unavailable, has limited coverage, or lacks matched sockets. Silence never proves no activity. |
 
 The IP hints are historical DNS matches and may be stale. The script does no active DNS lookups. A new IP does not mean a new recipient. A new request to an old IP can carry different data. The watcher prints each app/IP/port once per run. Local evidence is checked independently, including for known destinations.
