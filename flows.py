@@ -85,7 +85,7 @@ class SampledFlows:
         self.before = sum(self.monitor.losses.values())
 
     def end(self, sock, reason):
-        flow, _, _ = self.active.pop(sock)
+        flow, _, _, _ = self.active.pop(sock)
         self.monitor.sockets.pop(sock, None)
         self.monitor.recent.discard(sock)
         self.monitor.send("END", sock[0][0], f"sampled flow {flow} | {reason} (estimated)",
@@ -97,7 +97,7 @@ class SampledFlows:
             return
         incomplete = sum(self.monitor.losses.values()) != self.before
         keep = {}
-        for sock, (_, sample, process) in list(self.active.items()):
+        for sock, (_, sample, process, _) in list(self.active.items()):
             if sample != self.sample:
                 reason = "missing from incomplete sample" if incomplete else "absent from next sample"
                 self.end(sock, reason)
@@ -106,7 +106,8 @@ class SampledFlows:
         self.processes = keep
         self.before = None
 
-    def observe(self, stamp, app, pid, proto, local, peer, rx, tx, component, local_port=None):
+    def observe(self, stamp, app, pid, proto, local, peer, rx, tx, component, local_port=None,
+                socket_id=None, counter_layer=None):
         sock = (app, *peer), pid, proto, local
         process = app, pid, component
         previous = self.active.get(sock)
@@ -114,8 +115,12 @@ class SampledFlows:
         reset = old is not None and any(
             value is not None and prior is not None and value < prior
             for value, prior in zip((rx, tx), old))
-        if previous and (reset or process != previous[2]):
-            self.end(sock, "counters decreased" if reset else "component changed")
+        replaced = bool(previous and previous[3] is not None and socket_id is not None
+                        and previous[3] != socket_id)
+        if previous and (reset or replaced or process != previous[2]):
+            reason = "socket identity changed" if replaced else (
+                "counters decreased" if reset else "component changed")
+            self.end(sock, reason)
             self.monitor.discontinuities[app] += 1
             previous = None
         if not previous:
@@ -124,13 +129,17 @@ class SampledFlows:
                 self.process_serial += 1
                 self.processes[process] = self.process_serial
         flow = previous[0] if previous else self.serial
-        self.active[sock] = flow, self.sample, process
+        if socket_id is None and previous:
+            socket_id = previous[3]
+        self.active[sock] = flow, self.sample, process, socket_id
         self.monitor.observe(stamp, app, pid, proto, local, peer, rx, tx, component,
                              sampled_flow=flow)
         fields = dict(at=stamp, flow=flow, ip=peer[0], port=peer[1], protocol=proto,
                       sample=self.sample, interval=self.interval, direction=None,
                       time_basis=self.time_basis,
                       counter_scope="sampled tuple")
+        if counter_layer:
+            fields["counter_layer"] = counter_layer
         label = f"sampled flow {flow} | {proto} {peer[0]} port {peer[1]}"
         if proto.startswith("udp"):
             fields.update(counter_scope="socket", peer_may_be_cached=True)
@@ -143,7 +152,7 @@ class SampledFlows:
                          user_scope="current user",
                          role="shared" if component == "shared ChatGPT host" else "socket-owner")
             self.monitor.send("FIRST", app, label, **fields, first_sent=tx, first_received=rx,
-                              subject=owner, discontinuity=reset)
+                              subject=owner, discontinuity=reset or replaced)
         elif old != (rx, tx):
             ds, dr = delta(tx, old[1]), delta(rx, old[0])
             if proto.startswith("udp"):

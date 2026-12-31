@@ -18,6 +18,11 @@ class Snapshot:
     unresolved: int = 0
     denied: int = 0
     malformed: int = 0
+    counters: dict = field(default_factory=dict)
+    counter_status: str = "unavailable"
+
+    def counter_coverage(self):
+        return len(self.counters), sum(row[2].startswith("tcp") for row in self.rows)
 
     def coverage(self, platform):
         result = engine.capabilities("sampled", diagnostics=False)
@@ -45,7 +50,12 @@ class Snapshot:
             result["owner"] = dict(status="permission denied", reason="process metadata checks denied")
         if result["collector"]["status"] != "sampled":
             result["close"] = result["collector"].copy()
-        result["bytes"] = dict(status="unavailable", reason="no transfer counters in these tables")
+        if platform == "linux":
+            matched, total = self.counter_coverage()
+            result["bytes"] = dict(status=self.counter_status,
+                                   reason=f"TCP_INFO on {matched}/{total} TCP rows, UDP unavailable")
+        else:
+            result["bytes"] = dict(status="unavailable", reason="no transfer counters in these tables")
         return result
 
 
@@ -66,8 +76,10 @@ def collect(platform, include_local=False):
 def boundary(platform, include_local=False):
     scope = " | public and local peers" if include_local else " | public peers"
     udp = " | UDP destinations unavailable" if platform == "win32" else " | no per-datagram peers"
+    counters = ("TCP data bytes where available, sends include retries" if platform == "linux"
+                else "byte counts unavailable")
     return (description(platform) + scope + udp + " | experimental 1s sampling, short flows may be missed"
-            " | current user only | no bytes, direction, payloads or app diagnostics"
+            f" | {counters} | current user only | no direction, payloads or app diagnostics"
             " | proxies, VPNs, resolvers and guest boundaries can hide ownership"
             " | no WSL, VM, container or remote attribution")
 
@@ -165,6 +177,7 @@ def watch(monitor, platform, seconds, now):
     previous = wall = last_status = None
     current = None
     prior_problems = set()
+    measured_tcp = total_tcp = 0
     sequence = 0
     stale = delayed = False
     cadence = stamp = None
@@ -179,6 +192,10 @@ def watch(monitor, platform, seconds, now):
         if unavailable:
             coverage["collector"] = dict(status="unavailable", reason="sampling interrupted")
         fields = dict(coverage=coverage, **health())
+        if platform == "linux":
+            fields.update(tcp_readings=measured_tcp, tcp_observations=total_tcp)
+            if final:
+                label += f" | TCP_INFO readings {measured_tcp}/{total_tcp}"
         if final:
             fields["active"] = len(flows.active)
         monitor.send("STATUS", "Monitor", label, **fields)
@@ -228,7 +245,11 @@ def watch(monitor, platform, seconds, now):
                              interrupted=len(flows.active), sample_interval_ms=cadence,
                              dropped_samples=dropped, missing_flows=None)
                 flows.reset()
-            changed = stale or current is None or current.protocols != sample.protocols
+            changed = (stale or current is None or current.protocols != sample.protocols
+                       or current.counter_status != sample.counter_status)
+            measured, total = sample.counter_coverage()
+            measured_tcp += measured
+            total_tcp += total
             previous, wall, current = completed, clock, sample
             if "sampled" not in sample.protocols.values():
                 status("No readable socket table", True)
@@ -241,6 +262,8 @@ def watch(monitor, platform, seconds, now):
             if changed or completed - last_status >= 30:
                 available = ", ".join(p for p, s in sample.protocols.items() if s == "sampled")
                 timing = f" | interval {cadence} ms" if cadence is not None else ""
+                if platform == "linux":
+                    timing += f" | TCP_INFO {sample.counter_status} {measured}/{total}"
                 status(f"LIVE sampled | {available} | {boundary(platform, monitor.include_local)}"
                        f"{timing} | age {round(lag * 1000)} ms")
                 last_status = completed
@@ -254,9 +277,12 @@ def watch(monitor, platform, seconds, now):
                                   ("malformed", sample.malformed), ("missing table", len(problems))):
                 if count:
                     monitor.loss(reason, count)
-            for app, identity, proto, local, peer, component in sorted(sample.rows):
+            for row in sorted(sample.rows):
+                app, identity, proto, local, peer, component = row
+                cookie, rx, tx = sample.counters.get(row, (None, None, None))
                 endpoint = local[0] if platform == "linux" else local
-                flows.observe(stamp, app, identity, proto, local, peer, None, None, component,
+                flows.observe(stamp, app, identity, proto, local, peer, rx, tx, component,
+                              socket_id=cookie, counter_layer="linux-tcp-info" if cookie is not None else None,
                               local_port=endpoint[1] if monitor.include_local else None)
             flows.complete()
     status(f"{flows.sample} samples | {monitor.observations} matched observations", True)

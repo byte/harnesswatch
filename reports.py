@@ -416,6 +416,13 @@ class CaptureHealth:
                                ("sample", "samples"), ("sample_interval_ms", "last sample interval ms")):
                 if row.get(key) is not None:
                     self.metrics[label] = measured(row[key])
+            if "tcp_readings" in row or "tcp_observations" in row:
+                total = measured(row.get("tcp_observations"))
+                readings = measured(row.get("tcp_readings"))
+                if readings > total:
+                    raise ValueError("invalid report TCP coverage")
+                self.metrics["TCP rows with byte measurements"] = readings
+                self.metrics["TCP rows without byte measurements"] = total - readings
             losses = row.get("losses", {})
             if not isinstance(losses, dict):
                 raise ValueError("invalid report losses")
@@ -683,8 +690,14 @@ class PeerBytes:
     def __init__(self):
         self.values = {}
         self.continued = self.incomplete = 0
+        self.tcp_info = False
 
     def record(self, row):
+        if "counter_layer" in row:
+            if (row["counter_layer"] != "linux-tcp-info" or row.get("source") != "sampled"
+                    or row.get("protocol") not in ("tcp4", "tcp6")):
+                raise ValueError("invalid report byte source")
+            self.tcp_info = True
         initial = row["event"] != "TRANSFER"
         if initial and row.get("counter_continuation"):
             self.continued += 1
@@ -709,7 +722,9 @@ class PeerBytes:
                   f" | incomplete readings {self.incomplete}")
         if growth_only:
             return growth
-        return (f"  Socket counters at first sight | sent {size('first_sent')} | "
+        layer = ("  Linux TCP_INFO | data bytes sent include retransmissions\n"
+                 if self.tcp_info else "")
+        return (layer + f"  Socket counters at first sight | sent {size('first_sent')} | "
                 f"received {size('first_received')}\n"
                 f"{growth} | continued sockets skipped {self.continued}")
 

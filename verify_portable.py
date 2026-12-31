@@ -53,17 +53,24 @@ def check(family, kind, attempts, snapshot):
         if tcp:
             receiver.listen()
         seen = set()
+        connections = {}
 
         def observe():
+            readings = {}
             if snapshot is None:
-                return
+                return readings
             result = snapshot()
             if result.protocols.get(proto) != "sampled":
                 raise RuntimeError("table unavailable")
-            for app, identity, protocol, local, peer, _ in result.rows:
+            for row in result.rows:
+                app, identity, protocol, local, peer, _ = row
                 if (identity[0] == os.getpid() and app == "verifier"
                         and protocol == proto and peer == target):
-                    seen.add(local[0][1] if sys.platform == "linux" else local[1])
+                    port = local[0][1] if sys.platform == "linux" else local[1]
+                    seen.add(port)
+                    if row in result.counters:
+                        readings[port] = result.counters[row]
+            return readings
 
         def send(lifetime):
             client = lifetime.enter_context(socket.socket(family, kind))
@@ -75,6 +82,8 @@ def check(family, kind, attempts, snapshot):
                 lifetime.enter_context(remote)
                 remote.settimeout(2)
                 data = remote.recv(1)
+                if lifetime is stack:
+                    connections[origin[1]] = client, remote
             else:
                 data, origin = receiver.recvfrom(16)
             if origin[:2] != client.getsockname()[:2] or data != b"x":
@@ -82,7 +91,23 @@ def check(family, kind, attempts, snapshot):
             return origin[1]
 
         held = {send(stack) for _ in range(attempts)}
-        observe()
+        def receive_exact(sock, size):
+            data = b""
+            while len(data) < size:
+                chunk = sock.recv(size - len(data))
+                if not chunk:
+                    raise RuntimeError("incomplete TCP test")
+                data += chunk
+            return data
+
+        before = observe()
+        for client, remote in connections.values():
+            client.sendall(b"hw")
+            if receive_exact(remote, 2) != b"hw":
+                raise RuntimeError("second send mismatch")
+            remote.sendall(b"ack")
+            if receive_exact(client, 3) != b"ack":
+                raise RuntimeError("reply mismatch")
         started = time.monotonic()
         short = set()
         for _ in range(attempts):
@@ -91,12 +116,22 @@ def check(family, kind, attempts, snapshot):
         elapsed = time.monotonic() - started
         if len(held | short) != 2 * attempts:
             raise RuntimeError("port reuse, inconclusive")
-        observe()
+        after = observe()
         print(f"{proto} received {2*attempts} | short batch {elapsed*1000:.1f} ms")
         if snapshot is not None:
             print(f"  held matched {len(held & seen)}/{attempts} | between samples missed "
                   f"{len(short - seen)}/{attempts} | unexpected {len(seen - held - short)}")
-            return int(not held <= seen or bool(seen - held - short))
+            if not held <= seen or seen - held - short:
+                return 1
+            if tcp and sys.platform == "linux":
+                comparable = held & before.keys() & after.keys()
+                valid = sum(before[p][1:] == (0, 1) and after[p] == (before[p][0], 3, 3)
+                            for p in comparable)
+                print(f"  TCP_INFO initial and growth verified {valid}/{attempts}")
+                if valid != len(comparable):
+                    return 1
+                if valid != attempts:
+                    return 2
         return 0
 
 
@@ -114,18 +149,18 @@ def main():
             snapshot = stack.enter_context(selected(sys.platform))
         else:
             parser.error("run on native Linux or Windows")
-        failures = 0
+        results = []
         kinds = [socket.SOCK_STREAM]
         if sys.platform != "win32" or args.receiver_only:
             kinds.append(socket.SOCK_DGRAM)
         for family in (socket.AF_INET, socket.AF_INET6):
             for kind in kinds:
                 try:
-                    failures += check(family, kind, args.attempts, snapshot)
+                    results.append(check(family, kind, args.attempts, snapshot))
                 except (OSError, ValueError, RuntimeError) as exc:
                     print(f"INCONCLUSIVE {family.name} {kind.name} {type(exc).__name__}")
-                    failures += 1
-        return int(bool(failures))
+                    results.append(1)
+        return 1 if 1 in results else max(results)
 
 
 if __name__ == "__main__":

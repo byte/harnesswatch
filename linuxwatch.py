@@ -4,6 +4,9 @@ import os
 from pathlib import Path
 import re
 import sys
+import time
+
+import linuxdiag
 
 from flows import scoped_peer
 from portable import NAMES, Snapshot
@@ -110,6 +113,41 @@ def table(stream, proto, uid, sockets, namespace, result, include_local):
             result.malformed += 1
 
 
+def measure_tcp(result, sockets, uid, namespace):
+    """Read counters only after a confirmed procfs join. Keep sightings on failure."""
+    rows = [row for row in result.rows if row[2].startswith("tcp")]
+    result.counter_status = "untested" if not rows else "unavailable"
+    if not rows:
+        return
+    # Avoid delaying the next socket sweep if the kernel stops replying.
+    deadline = time.monotonic() + 0.1
+    try:
+        with linuxdiag.channel() as sock:
+            for sequence, row in enumerate(rows, 1):
+                if time.monotonic() >= deadline:
+                    break
+                local, inode = row[3]
+                (before, handle), = sockets[inode].items()
+                reading = linuxdiag.read(sock, sequence, local, row[4], uid, inode)
+                if reading is None:
+                    continue
+                try:
+                    if (os.readlink(handle) != f"socket:[{inode}]" or
+                            identity(handle.parent.parent, uid, namespace) != before):
+                        continue
+                except (ValueError, OSError):
+                    continue
+                result.counters[row] = reading
+                result.counter_status = "sampled"
+    except PermissionError:
+        if not result.counters:
+            result.counter_status = "permission denied"
+    except (AttributeError, OSError, ValueError):
+        # AF_NETLINK or TCP_INFO may be absent, blocked or truncated.
+        # End this pass so a late response cannot be used for another row.
+        pass
+
+
 def snapshot(root=Path("/proc"), *, include_local=False):
     uid = os.geteuid()
     if os.getuid() != uid:
@@ -128,4 +166,6 @@ def snapshot(root=Path("/proc"), *, include_local=False):
         except (OSError, ValueError):
             status = "unavailable"
         result.protocols[proto] = status
+    if sys.platform == "linux" and root == Path("/proc"):
+        measure_tcp(result, sockets, uid, namespace)
     return result
