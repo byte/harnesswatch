@@ -6,6 +6,10 @@ On Intel macOS with Python 3.13 and Tk 8.6, `uv run --offline --python 3.13 pyth
 
 A three-second passive desktop watch separately rendered 12 peer groups, seven local signal groups and eight diagnostic checks. These counts describe one watch. They do not establish which connections carried telemetry. The default non-Tk Python returned a clear error before collector startup. `python3 -B -W error::ResourceWarning -m unittest -q` ran 241 tests with one Windows-only skip. Linux and Windows GUI behavior, accessibility, long-session overhead and native tray integration remain unqualified.
 
+### Offline service labels
+
+A three-second macOS desktop watch with `--opencode-log` and a temporary catalog matched one retained model catalog failure group. Searching for inference matched two provider selection groups. Searching for share sync returned no groups. The detector reads a bounded part of the log. There was no OpenCode launch or test prompt. This validates display and filtering on genuine local records. It does not prove a live OpenCode request, header, session upload or recipient. `python3 -B -m unittest -q test_services test_dashboard test_logsignals test_reports test_collector` passed 84 tests including lookalike hostnames, conflicts, expired labels, invalid imports and preview isolation.
+
 ## Compact terminal
 
 A two-second passive network-only macOS event watch after grouping showed all 12 PEER lines, nine additional FIRST lines and all four app totals. The private report retained 57 FIRST records. No gaps or unverified owners occurred during this comparison. Focused tests separately exercise the grouping deadline, a changed executable image, baseline alerts, different transports, gap recovery and verbose output. The privacy verifier explicitly selects verbose output when reconciling every FIRST against export counts.

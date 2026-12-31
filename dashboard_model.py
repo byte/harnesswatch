@@ -37,6 +37,7 @@ class Peer:
     owner: dict = field(default_factory=dict)
     destination: dict = field(default_factory=dict)
     changes: tuple = ()
+    notes: tuple = ()
     events: int = 0
     flows: int = 0
     activity: str = ""
@@ -105,6 +106,7 @@ class Signal:
     summary: str
     times: reports.EvidenceTimes
     sensitive: bool
+    notes: tuple
     count: int
     changed: bool
 
@@ -145,14 +147,14 @@ class Session:
             self.error = error
             self.revision += 1
 
-    def record(self, row, changed=False):
+    def record(self, row, changed=False, notes=()):
         if row["source"] not in ("events", "sampled"):
             raise ValueError("live observations only")
         with self.lock:
             self.revision += 1
-            self._apply(row, changed)
+            self._apply(row, changed, notes)
 
-    def _apply(self, row, changed):
+    def _apply(self, row, changed, notes):
         app, kind = row["app"], row["event"]
         if kind == "STATUS":
             if "coverage" in row:
@@ -182,7 +184,7 @@ class Session:
             times.record(row, count)
             sensitive = (row["signal"] in reports.SIFT_KEYS and
                          row.get("field_summary", {}).get("title_state") == "sensitive")
-            self.signals[key] = Signal(app, origin, summary, times, sensitive,
+            self.signals[key] = Signal(app, origin, summary, times, sensitive, notes,
                                        count + (old.count if old else 0),
                                        bool(row.get("changes") or old and old.changed))
             if len(self.signals) > MAX_SIGNALS:
@@ -217,6 +219,8 @@ class Session:
                 self.peers.popitem(last=False)
                 self.omitted += 1
         self.peers.move_to_end(key)
+        if kind in START:
+            peer.notes = notes
         peer.update(row, changed)
 
     def status(self):

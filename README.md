@@ -180,6 +180,27 @@ No DNS, WHOIS or cloud enrichment runs. Host, operator, service, recipient and p
 
 Use an explicit expiry with a time zone. Annotations expire locally, remain separate from historical address hints and grant no permission. Avoid putting secrets or customer names in labels.
 
+### Optional offline service catalog
+
+Find searches the visible columns and inspector text, including purpose, attribution and services. Recognized local signals have purpose hints. For example, an OpenCode provider selection suggests inference and a share sync record suggests synchronization. Either can occur without successful delivery. Signal labels stay separate from socket observations.
+
+To add your own advisory classifications, create a JSONL file with one matcher per line. Use non-sensitive labels. This example matches the exact host in an OpenCode catalog failure record.
+
+```json
+{"schema":1,"version":1,"app":"OpenCode","match":"exact","host":"models.dev","service":"Model catalog","purpose":"updates","party":"unknown","confidence":"low","rationale":"Catalog GET failure record","reviewed":"2026-12-31","expires":"2027-06-30"}
+```
+
+```sh
+python3 harnesswatch.py --preview-catalog services.jsonl
+python3 harnesswatch.py --dashboard --catalog services.jsonl
+```
+
+Preview reads the file offline. A watch loads one complete version at startup. To roll back, close and restart with the previous file or omit `--catalog`. HarnessWatch never installs the catalog. These display labels stay out of reports, pins and policy. An explicit `--context` annotation can supply a host for a specific socket. A recognized diagnostic can supply a host for that record alone. There is no lookup by IP or time. Matching a host leaves the actual recipient unverified.
+
+- Use `exact` or `suffix`. Suffix includes the domain itself and subdomains at a dot boundary. Use ASCII DNS labels without wildcards. All matching entries appear together. Disagreement on purpose or party is flagged. Expiry uses the UTC date at observation. Expired entries are marked stale.
+- Purposes are `inference`, `authentication`, `sync`, `telemetry`, `crash reporting`, `fraud prevention`, `updates`, `tool`, `other` and `unknown`. Parties are `first-party`, `third-party`, `shared infrastructure` and `unknown`. Confidence is `low`, `medium` or `high` as supplied by the catalog author.
+- The file limit is 1,024 entries of 2,048 bytes each. Use a single positive version up to 999999. Service and rationale accept 1–100 ASCII letters, digits, spaces, dots, underscores or hyphens starting with a letter or digit. Duplicate matchers, future reviews and malformed entries reject the entire file.
+
 ## Reading the output
 
 | Label | Meaning |

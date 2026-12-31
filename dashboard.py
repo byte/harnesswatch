@@ -51,6 +51,7 @@ def peer_text(p):
     lines.append(f"Destination evidence   {dest.get('method') or 'Unknown'}   ·   {dest.get('confidence') or 'unknown'}")
     for field in CONTEXT:
         lines.append(f"{field.title()}   {dest.get(field) or 'Unknown'}")
+    lines.extend(p.notes)
     if dest.get("expires"):
         lines.append("Annotation expires   " + dest["expires"])
     lines.append("Recent activity   ·   Newest first")
@@ -65,6 +66,7 @@ def evidence_text(s):
         span = s.times.retained
         dates = " through ".join(span[k].isoformat(timespec="seconds") for k in ("first", "last")) if span else "Unknown"
         lines.append(s.times.basis + "   " + dates + ("   ·   Partial dates" if span and s.times.incomplete else ""))
+    lines.extend(s.notes)
     if s.changed:
         lines.append("Changed since the reference")
     lines.append("Local evidence only. No connection or successful upload is inferred from timing.")
@@ -326,7 +328,7 @@ class Dashboard:
         # Stable row IDs preserve selection and scrolling during live updates.
         rows = {}
         for key, cells, tag, detail in self.entries():
-            if query and query not in " ".join(map(str, cells)).casefold():
+            if query and query not in " ".join([*map(str, cells), *detail()]).casefold():
                 continue
             rows[key] = cells, tag, detail
         for item, (key, _) in list(self.details.items()):

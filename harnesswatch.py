@@ -23,6 +23,7 @@ from flows import scoped_peer
 import localfiles
 import logsignals
 import reports
+import services
 import sift_fields
 
 APPS = reports.APPS
@@ -1185,8 +1186,26 @@ def main():
     export.add_argument("--share", type=Path, help="write event counts only, never upload")
     p.add_argument("--workload", default="unspecified", help="short workload label without paths")
     p.add_argument("--profile", default="unspecified", help="short network profile name")
+    mode.add_argument("--preview-catalog", type=Path, help="validate and preview an offline service catalog")
+    p.add_argument("--catalog", type=Path, help="apply advisory catalog labels for this watch only")
     p.add_argument("--context", type=Path, help="offline, expiring peer annotations (JSONL)")
     args = p.parse_args()
+    if args.preview_catalog:
+        if (args.dashboard or args.catalog or args.save or args.pin or args.share or args.reveal_titles
+                or args.baseline or args.context):
+            p.error("catalog preview is a separate offline action")
+        today = dt.datetime.now(dt.timezone.utc).date()
+        try:
+            index = services.load(args.preview_catalog, today)
+        except (OSError, ValueError, TypeError, OverflowError, RecursionError):
+            print("Catalog unavailable or invalid. No entries loaded.", file=sys.stderr)
+            return 1
+        for rule in index.values():
+            print(rule.app, rule.describe(today))
+        print("Preview only. Use --catalog for one watch. No changes saved.")
+        return 0
+    if args.catalog and (args.replay or args.review or args.prepare or args.capabilities):
+        p.error("--catalog requires a live watch or local diagnostic scan")
     if args.dashboard and (args.review or args.replay or args.scan or args.capabilities
                            or args.prepare or args.reveal_titles):
         p.error("--dashboard requires a live watch with titles redacted")
@@ -1298,6 +1317,11 @@ def execute(args, adapter, audit, desktop=None):
                 pipe = (extra["pipe_read_ns"] - extra["native_callback_ns"]) / 1e6
                 cli = (presented - extra["pipe_read_ns"]) / 1e6
                 visible += f" | ms age {age if age is not None else 'unknown'} pipe {pipe:.3f} CLI {cli:.3f}"
+        notes = ()
+        if kind in ("HISTORY", "CACHE", "LOG", "MARKER") or (catalog and destination):
+            notes = services.describe(catalog, app, destination, extra.get("signal"))
+            if notes:
+                visible += " | " + " | ".join(notes)
         if desktop is None and display.show(source, kind, app, extra, received):
             print(f"{at}  {kind:<8} {app:<12}  {detail}{visible}", flush=True)
         if desktop or (out and not out.failed):
@@ -1309,7 +1333,7 @@ def execute(args, adapter, audit, desktop=None):
             if desktop:
                 changed = (ref is not None and "ip" in record and
                            (app, record["ip"], record.get("port")) not in ref)
-                desktop.record(record, changed)
+                desktop.record(record, changed, notes)
             if out and not out.failed:
                 out.write(record)
 
@@ -1341,6 +1365,7 @@ def execute(args, adapter, audit, desktop=None):
         if args.review:
             reports.review(args.review, args.pin, args.share)
             return 0
+        catalog = services.load(args.catalog) if args.catalog else {}
         comparison = reports.Comparison(args)
         ref = None
         if args.baseline:
