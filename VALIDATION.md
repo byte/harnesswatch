@@ -6,6 +6,8 @@ On Intel macOS with Python 3.13 and Tk 8.6, `uv run --offline --python 3.13 pyth
 
 A three-second passive desktop watch separately rendered 12 peer groups, seven local signal groups and eight diagnostic checks. These counts describe one watch. They do not establish which connections carried telemetry. The default non-Tk Python returned a clear error before collector startup. `python3 -B -W error::ResourceWarning -m unittest -q` ran 241 tests with one Windows-only skip. Linux and Windows GUI behavior, accessibility, long-session overhead and native tray integration remain unqualified.
 
+The extended `verify_dashboard.py` run used a disposable reference excluding the test endpoint. All 100 connections appeared as one group with 100 records in the actual Inbox tab. Per-app informational mute, Mark all read and new-session reset passed. `python3 -B -m unittest -q test_inbox test_dashboard test_services` passed 19 checks. Priority and rate-limit cases used controlled inputs. Windows block events were not exercised on Windows.
+
 ### Offline service labels
 
 A three-second macOS desktop watch with `--opencode-log` and a temporary catalog matched one retained model catalog failure group. Searching for inference matched two provider selection groups. Searching for share sync returned no groups. The detector reads a bounded part of the log. There was no OpenCode launch or test prompt. This validates display and filtering on genuine local records. It does not prove a live OpenCode request, header, session upload or recipient. `python3 -B -m unittest -q test_services test_dashboard test_logsignals test_reports test_collector` passed 84 tests including lookalike hostnames, conflicts, expired labels, invalid imports and preview isolation.

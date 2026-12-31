@@ -16,7 +16,7 @@ WASH = "#eff4f7"
 LINE = "#d8e3e9"
 AMBER = "#8d470d"
 ALL = "All harnesses"
-TABS = ("Connections", "Evidence", "Coverage")
+TABS = ("Connections", "Evidence", "Coverage", "Inbox")
 
 
 def endpoint(key):
@@ -71,6 +71,13 @@ def evidence_text(s):
         lines.append("Changed since the reference")
     lines.append("Local evidence only. No connection or successful upload is inferred from timing.")
     return lines
+
+
+def alert_text(alert):
+    return [f"{alert.app}   /   {alert.reason}",
+            f"First detected {alert.first}     Last {alert.last}     {alert.count:,} records",
+            "Observe only   ·   No HarnessWatch rule applied", *alert.lines,
+            "Recent detections   ·   Newest first", *alert.recent]
 
 
 class Dashboard:
@@ -178,6 +185,8 @@ class Dashboard:
         self.protocol_box.pack(side="right")
         self.changes_box = ttk.Checkbutton(tools, variable=self.changes, text="Changes only")
         self.changes_box.pack(side="right", padx=12)
+        self.mute_button = ttk.Button(tools, text="Mute info", command=self.mute)
+        self.read_button = ttk.Button(tools, text="Mark all read", command=self.mark_read)
         self.note = self.label(main, "", MUTED, anchor="w", justify="left", size=12)
         self.note.pack(fill="x", pady=(0, 10))
         panes = ttk.Panedwindow(main, orient="vertical")
@@ -253,6 +262,18 @@ class Dashboard:
         self.app = app
         self.refresh()
 
+    def mute(self):
+        if self.app in APPS:
+            self.session.mute(self.app)
+            self.snapshot = self.session.snapshot()
+            self.refresh()
+
+    def mark_read(self):
+        if self.snapshot and self.snapshot["alerts"]:
+            self.session.acknowledge(self.snapshot["alerts"][0].number)
+            self.snapshot = self.session.snapshot()
+            self.refresh()
+
     def switch(self, tab):
         self.view = tab
         self.clear_table()
@@ -262,12 +283,21 @@ class Dashboard:
             "Connections": [("Harness", 95), ("Destination", 190), ("Protocol", 75),
                             ("Sent ↑", 76), ("Received ↓", 93), ("Latest", 108), ("Time", 75)],
             "Evidence": [("Harness", 100), ("Source", 100), ("Local signal", 330), ("Records", 78), ("Found", 85)],
+            "Inbox": [("Harness", 105), ("Reason", 300), ("Records", 85), ("Last", 100)],
             "Coverage": [("Source", 150), ("State", 122), ("Observation", 385)]
         }[tab]
         self.table.configure(columns=[h for h, _ in columns])
         for name, width in columns:
             self.table.heading(name, text=name)
             self.table.column(name, width=width, minwidth=55, anchor="w")
+        for control in (self.protocol_box, self.changes_box, self.read_button, self.mute_button):
+            control.pack_forget()
+        if tab == "Inbox":
+            self.read_button.pack(side="right")
+            self.mute_button.pack(side="right", padx=8)
+        else:
+            self.protocol_box.pack(side="right")
+            self.changes_box.pack(side="right", padx=12)
         self.protocol_box.configure(state="readonly" if tab == TABS[0] else "disabled")
         self.changes_box.configure(state="disabled" if tab == TABS[2] or not self.args.baseline else "normal")
         self.search.set("")
@@ -297,6 +327,12 @@ class Dashboard:
                     title = "Sift · possible chat title (redacted)"
                 yield (s.app, s.origin, s.summary), (s.app, s.origin, title, s.count, s.times.discovery["last"].astimezone().strftime("%H:%M:%S")), (
                     "issue" if s.sensitive else "change" if s.changed else ""), lambda s=s: evidence_text(s)
+        elif self.view == "Inbox":
+            for alert in data["alerts"]:
+                if self.app not in (ALL, alert.app) and alert.app != "Monitor":
+                    continue
+                cells = (alert.app, alert.reason, alert.count, stamp(alert.last))
+                yield alert.number, cells, "issue" if alert.important else "", lambda a=alert: alert_text(a)
         else:
             for i, (when, kind, message) in enumerate(data["notices"]):
                 yield ("notice", when, i), (when, kind, message), "issue", (
@@ -320,6 +356,11 @@ class Dashboard:
         for app, btn in self.filters.items():
             btn.configure(text=f"{app}   {count[app]}", style="Selected.TButton" if self.app == app else "TButton")
             btn.configure(state="disabled" if self.view == "Coverage" else "normal")
+        badges = data["badges"]
+        self.tabs["Inbox"].configure(text=f"Inbox  {badges}" if badges else "Inbox")
+        self.mute_button.configure(state="disabled" if self.app == ALL else "normal",
+                                   text="Unmute info" if self.app in data["muted"] else "Mute info")
+        self.read_button.configure(state="normal" if badges else "disabled")
         n = len(data["signals"])
         # Sensitive evidence stays visible even when the peer list is filtered.
         sensitive = any(s.sensitive for s in data["signals"])
@@ -336,12 +377,14 @@ class Dashboard:
                 self.table.delete(item)
                 del self.details[item]
         existing = {pair[0]: item for item, pair in self.details.items()}
-        for key, (cells, tag, detail) in rows.items():
+        for pos, (key, (cells, tag, detail)) in enumerate(rows.items()):
             item = existing.get(key)
             if item:
                 self.table.item(item, values=cells, tags=(tag,))
             else:
                 item = self.table.insert("", "end", values=cells, tags=(tag,))
+            if self.view in ("Inbox", "Evidence"):
+                self.table.move(item, "", pos)
             self.details[item] = key, detail
         first = self.table.get_children()[:1]
         if first and not self.table.selection():
@@ -350,17 +393,20 @@ class Dashboard:
         if first:
             self.empty.place_forget()
         else:
-            msg = "No matching rows" if query or (self.view != "Coverage" and self.changes.get()) else {
+            msg = "No matching rows" if query or (self.view in TABS[:2] and self.changes.get()) else {
                 "Connections": "No matching peers observed in this session",
                 "Evidence": "No local signals recorded",
+                "Inbox": "No matching alerts this watch",
                 "Coverage": "Waiting for the collector"}[self.view]
             self.empty.configure(text=msg, bg=PAPER)
             self.empty.place(relx=.5, rely=.55, anchor="center")
-        title = {"Connections": "Destinations", "Evidence": "Local evidence", "Coverage": "Monitor health"}
+        title = {"Connections": "Destinations", "Evidence": "Local evidence", "Coverage": "Monitor health",
+                 "Inbox": "Alerts"}
         self.title.configure(text=f"{title[self.view]}   ·   {len(rows)}")
         self.note.configure(text={
             "Connections": "TCP growth or socket I/O only. First readings appear below.  — means unknown.",
             "Evidence": "Local records only. A log or cache entry does not identify which connection carried it.",
+            "Inbox": f"30s groups. Select a harness to mute informational badges. {data['evicted']} older groups omitted.",
             "Coverage": "Session-wide notices and latest reported capabilities. Unavailable features provide no assurance."
         }[self.view])
         self.inspect()

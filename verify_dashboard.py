@@ -21,6 +21,10 @@ def exercise(client, failure=False):
     args = ["harnesswatch", "--dashboard", "--network-only", "--backend", "events", "--include-local"]
     if failure:
         args.extend(["--baseline", str(client.parent / "missing.jsonl")])
+    else:
+        baseline = client.parent / "reference.jsonl"
+        baseline.write_text('{"app":"OpenCode","ip":"127.0.0.1","port":1}\n')
+        args.extend(["--baseline", str(baseline)])
 
     def setup(ui, root, *params):
         original(ui, root, *params)
@@ -67,6 +71,14 @@ def exercise(client, failure=False):
                         assert not ui.details
                         ui.protocol.set("TCP")
                         assert ui.details
+                        ui.tabs["Inbox"].invoke()
+                        ui.search.set(f"127.0.0.1:{key[2]}")
+                        assert len(ui.details) == 1
+                        assert "100 records" in ui.text.get("1.0", "end")
+                        ui.mute_button.invoke()
+                        assert "OpenCode" in ui.snapshot["muted"]
+                        ui.read_button.invoke()
+                        assert ui.snapshot["badges"] == 0
                         ui.tabs["Evidence"].invoke()
                         assert not ui.details
                         ui.tabs["Coverage"].invoke()
@@ -77,7 +89,7 @@ def exercise(client, failure=False):
                         break
             elif stages[-1:] == ["pause"] and state == "Paused" and ui.pause.cget("text") == "New watch":
                 ui.pause.invoke()
-                assert not ui.details
+                assert not ui.details and not ui.session.snapshot()["muted"]
                 stages.append("restart")
             elif stages[-1:] == ["restart"] and ui.session.ready and state in ("Live", "Degraded"):
                 stages.append("done")

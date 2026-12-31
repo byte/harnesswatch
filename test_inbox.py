@@ -1,0 +1,70 @@
+from unittest import TestCase
+from unittest.mock import patch
+
+import dashboard
+from dashboard_model import Session
+
+
+class InboxTests(TestCase):
+    def setUp(self):
+        self.session = Session()
+        self.first = dict(source="events", time="2026-12-31T23:00:00Z", event="FIRST", app="Amp",
+                          protocol="tcp4", ip="192.0.2.1", port=443, flow=5, first_sent=4,
+                          subject=dict(component="cli", confidence="inferred"), detail="private canary")
+
+    def test_group_boundary_and_details(self):
+        with patch("inbox.time.monotonic", side_effect=[10, 39.99, 40]):
+            for flow in range(3):
+                self.session.record(dict(self.first, flow=flow), True)
+        latest, original = self.session.snapshot()["alerts"]
+        self.assertEqual((latest.count, original.count), (1, 2))
+        details = " ".join(dashboard.alert_text(original))
+        for label in ("#0", "#1", "192.0.2.1:443", "inferred", "delivery unknown", "Observe only"):
+            self.assertIn(label, details)
+        self.assertNotIn("canary", details)
+
+    def test_info_rate_limit_and_mute_do_not_drop_groups(self):
+        with patch("inbox.time.monotonic", side_effect=[0, 1, 2, 3, 60, 61, 62]):
+            for port in range(1, 6):
+                self.session.record(dict(self.first, port=port), True)
+            self.assertEqual(self.session.snapshot()["badges"], 4)
+            self.session.mute("Amp")
+            self.session.record(dict(self.first, port=6), True)
+            self.assertEqual(self.session.snapshot()["badges"], 4)
+            self.session.record(dict(self.first, event="DECISION", outcome="blocked"))
+        snap = self.session.snapshot()
+        self.assertEqual(len(snap["alerts"]), 7)
+        self.assertEqual(snap["badges"], 5)
+        self.session.acknowledge(5)
+        self.assertEqual(self.session.snapshot()["badges"], 1)
+        self.assertEqual(len(snap["peers"]), 7)
+        self.assertFalse(self.session.stop.is_set())
+        with self.assertRaises(ValueError):
+            self.session.mute("Monitor")
+
+    def test_history_silent_and_sensitive_title_redacted(self):
+        row = dict(source="events", time=self.first["time"], app="Claude", event="HISTORY",
+                   signal="sift-cache", detail="canary", local_title="canary", entries=4,
+                   field_summary=dict(categories=[], names=[], title_state="sensitive", empty=0, unmapped=0))
+        self.session.record(row)
+        self.assertFalse(self.session.snapshot()["alerts"])
+        self.session.mute("Claude")
+        self.session.record(dict(row, event="CACHE"))
+        alert, = self.session.snapshot()["alerts"]
+        self.assertTrue(alert.badge)
+        self.assertEqual(alert.count, 4)
+        self.assertNotIn("canary", repr(alert))
+
+    def test_group_caps_and_coverage_priority(self):
+        with patch("inbox.MAX_GROUPS", 2):
+            for port in range(1, 4):
+                self.session.record(dict(self.first, port=port), True)
+            for _ in range(30):
+                self.session.record(dict(self.first, event="GAP", detail="Missing data"))
+        snap = self.session.snapshot()
+        self.assertEqual(len(self.session.inbox.latest), 2)
+        self.assertEqual(snap["evicted"], 2)
+        alert = snap["alerts"][0]
+        self.assertTrue(alert.important)
+        self.assertEqual(alert.count, 30)
+        self.assertEqual(len(alert.recent), 20)
