@@ -1119,7 +1119,8 @@ def main():
             if not ref:
                 raise ValueError("empty baseline")
         if args.save:
-            out = reports.Journal(args.save)
+            writer = reports.Journal if args.replay or args.scan else reports.LiveJournal
+            out = writer(args.save)
         monitor = Monitor(emit, ref)
         select_mode(source)
         if args.replay:

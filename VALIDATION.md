@@ -377,6 +377,12 @@ A controlled 10,000-row JSONL reference used one app, distinct numeric destinati
 
 With a disposable 10,000-row reference and `--include-local --network-only --verbose --save`, a real loopback receiver confirmed 1,000 TCP connections at 100/s. All 1,000 FIRST, ATTEMPT, CONNECTED and END events matched with no extras. All 1,000 private FIRST records indicated a new address and port. At peak one-minute load 28.70, attempt to stdout p50/p95/p99 was 25.446/591.187/650.515 ms. Callback to pipe was 0.442/1.978/9.731 ms and pipe to CLI was 16.347/564.654/578.248 ms. One output delay recovered. The run failed p95. This combined workload cannot isolate file write time.
 
+## Live report write isolation
+
+A focused check stalled the first write on the report thread until the live CLI produced a non-inventory Amp IPv4 FIRST on loopback. The CLI used a temporary 10,000-row reference and a real controlled client. The receiver and CLI matched 100/100 connections, attempts, connected states and removals. All 100 address and port changes survived report close, with no extra sightings or notices. At 99.99/s and peak one-minute host load 6.67 the display p50/p95/p99 was 1.238/7.546/8.602 ms. The stall was injected, the sockets were real. The sample was shorter and host load lower than in the preceding comparison. It verifies progress while blocked and cannot establish sustained latency.
+
+All 31 report tests passed, including ordering, frozen row contents, a full writer queue, a blocked close, oversize retirement and incomplete preview. `python3 -Bu verify_recovery.py` confirmed the real file limit and helper termination failures. Two and 83 complete rows respectively remained preview-only. Both CLI sessions retained the warning and totals.
+
 ## Watchdog and queued events
 
 A sustained retry started on f6ab529 with app diagnostics enabled, overlapping a separate optional cache scan during part of the run. The CLI exited 1 with a heartbeat timeout after 40,034 confirmed loopback connections. It showed 37,986 FIRST and END events, 37,952 attempts and 37,946 connected states. There were 2,048 unmatched connections, no extras, two system delivery warnings and three heartbeat delays. The driver achieved 92.82/s with peak one-minute load 272.88. This run failed both coverage and timing.

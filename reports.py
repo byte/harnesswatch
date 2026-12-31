@@ -1,5 +1,5 @@
 """Local report inspection, explicit pinning and allowlist-only sharing."""
-from collections import Counter
+from collections import Counter, deque
 from contextlib import contextmanager
 import datetime as dt
 import ipaddress
@@ -9,6 +9,7 @@ from pathlib import Path
 import re
 import stat
 import sys
+import threading
 
 import diagnostics
 import sift_fields
@@ -110,11 +111,14 @@ class Journal:
         self.file = private_file(path, binary=True)
         self.offset = self.last = 0
         self.failed = False
+        self.failure_lock = threading.Lock()
 
     def write(self, record):
         if self.failed:
             return
-        data = (json.dumps(record) + "\n").encode("utf-8")
+        self.append((json.dumps(record) + "\n").encode("utf-8"), record["event_id"])
+
+    def append(self, data, event_id):
         try:
             if self.file.write(data) != len(data):
                 raise OSError("short report write")
@@ -128,12 +132,16 @@ class Journal:
             self.fail()
         else:
             self.offset += len(data)
-            self.last = record["event_id"]
+            self.last = event_id
 
-    def fail(self):
-        self.failed = True
-        print(f"GAP       Monitor       Report incomplete. Last successful write was event "
-              f"{self.last}. Check free space and start a new report.", flush=True)
+    def fail(self, reason=None):
+        with self.failure_lock:
+            if self.failed:
+                return
+            self.failed = True
+        if reason is None:
+            reason = f"Last successful write was event {self.last}. Check free space."
+        print(f"GAP       Monitor       Report incomplete. {reason} Start a new report.", flush=True)
 
     def close(self):
         try:
@@ -141,6 +149,63 @@ class Journal:
         except OSError:
             if not self.failed:
                 self.fail()
+
+
+class LiveJournal(Journal):
+    """Keep blocking file writes off the foreground collector and alert path."""
+    def __init__(self, path, capacity=512):
+        super().__init__(path)
+        self.capacity = capacity
+        self.pending = deque()
+        self.changed = threading.Condition()
+        self.closing = False
+        self.worker = threading.Thread(target=self.run, name="report-writer", daemon=True)
+        try:
+            self.worker.start()
+        except RuntimeError:
+            super().close()
+            raise OSError("report writer unavailable") from None
+
+    def write(self, record):
+        # Queue immutable, already redacted bytes. Bound both row size and
+        # queue depth. A missing row must never be followed by a clean end.
+        if self.failed:
+            return
+        data = (json.dumps(record) + "\n").encode("utf-8")
+        with self.changed:
+            if self.failed or self.closing:
+                return
+            if len(data) > 65536:
+                self.fail("Record exceeds the 64 KiB read limit.")
+            elif len(self.pending) >= self.capacity:
+                self.fail("Storage backlog limit reached.")
+            else:
+                self.pending.append((data, record["event_id"]))
+            self.changed.notify()
+
+    def run(self):
+        try:
+            while True:
+                with self.changed:
+                    self.changed.wait_for(lambda: self.pending or self.closing or self.failed)
+                    if self.failed or not self.pending:
+                        return
+                    data, event_id = self.pending.popleft()
+                self.append(data, event_id)
+        except Exception:
+            self.fail("Report writer stopped.")
+        finally:
+            with self.changed:
+                self.pending.clear()
+            super().close()
+
+    def close(self, timeout=4):
+        with self.changed:
+            self.closing = True
+            self.changed.notify()
+        self.worker.join(timeout)
+        if self.worker.is_alive():
+            self.fail("Timed out waiting for storage. Final write status unknown.")
 
 
 def read(path, preview=False):

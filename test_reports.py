@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import tempfile
+import threading
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
@@ -149,6 +150,67 @@ class ReportTests(unittest.TestCase):
             self.file.write_text("".join(json.dumps(row) + "\n" for row in rows))
             with self.assertRaisesRegex(ValueError, "invalid report"):
                 list(reports.read(self.file))
+
+    def test_live_writer_keeps_order_and_freezes_records_while_storage_blocks(self):
+        release = threading.Event()
+        entered = threading.Event()
+        ledger = reports.LiveJournal(self.file.parent / "live")
+        original = ledger.append
+
+        def stall(data, number):
+            entered.set()
+            if not release.wait(3):
+                raise RuntimeError("timeout")
+            original(data, number)
+
+        ledger.append = stall
+        try:
+            ledger.write(dict(self.row, event_id=1, journal="row"))
+            self.assertTrue(entered.wait(2))
+            second = dict(self.row, event="STATUS", event_id=2, journal="end")
+            ledger.write(second)
+            second["journal"] = "changed"
+            self.assertFalse(ledger.failed)
+        finally:
+            release.set()
+            ledger.close()
+        self.assertFalse(ledger.worker.is_alive())
+        self.assertEqual([r["event_id"] for r in reports.read(self.file.parent / "live")], [1, 2])
+
+    def test_slow_storage_retires_report_without_marking_prefix_complete(self):
+        for fault in ("full", "timeout", "oversize"):
+            with self.subTest(fault=fault), contextlib.redirect_stdout(io.StringIO()) as out:
+                release, entered = threading.Event(), threading.Event()
+                path = self.dir / fault
+                ledger = reports.LiveJournal(path, capacity=1)
+                original = ledger.append
+
+                def stall(data, number):
+                    entered.set()
+                    if not release.wait(3):
+                        raise RuntimeError("timeout")
+                    original(data, number)
+
+                ledger.append = stall
+                try:
+                    ledger.write(dict(self.row, journal="row", event_id=1))
+                    self.assertTrue(entered.wait(2))
+                    ledger.write(dict(self.row, event_id=2, journal="row",
+                                      detail="CANARY" * (12000 if fault == "oversize" else 1)))
+                    if fault == "timeout":
+                        ledger.close(timeout=0)
+                    ledger.write(dict(self.row, event="STATUS", event_id=3, journal="end"))
+                    self.assertTrue(ledger.failed)
+                finally:
+                    release.set()
+                    ledger.close()
+                self.assertFalse(ledger.worker.is_alive())
+                self.assertEqual(out.getvalue().count("Report incomplete"), 1)
+                self.assertNotIn("CANARY", out.getvalue())
+                self.assertEqual([r["event_id"] for r in reports.read(path, preview=True)], [1])
+                with self.assertRaisesRegex(ValueError, "incomplete session"):
+                    reports.review(path, pin=self.pin)
+                self.assertFalse(self.pin.exists())
 
     def test_write_or_close_failure_is_reported_once_without_raw_errors(self):
         for fault in ("short", "write", "close"):
