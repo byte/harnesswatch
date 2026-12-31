@@ -161,7 +161,7 @@ class Monitor:
         if late != self.log_late:
             self.log_late = late
             self.send("GAP" if late else "RECOVER", "Monitor",
-                      "OpenCode log scan overdue" if late else "OpenCode log scan resumed")
+                      "OpenCode log scan overdue" if late else "OpenCode log scan resumed", gap_scope="evidence")
 
     def loss(self, reason, count=1):
         self.losses[reason] += count
@@ -758,7 +758,7 @@ class Evidence:
             self.denied.discard(source)
         if source not in self.gaps:
             self.gaps[source] = item
-            self.send("GAP", "Monitor", item, **fields)
+            self.send("GAP", "Monitor", item, gap_scope="evidence", **fields)
 
     def recover(self, source):
         historical = source not in self.ready or source in self.gaps
@@ -865,7 +865,7 @@ class Evidence:
                         warning = "later old-file writes may be missed"
                     except (OSError, ValueError):
                         warning = "old log could not be drained safely"
-                self.send("GAP", "Monitor", f"OpenCode log rotated, {warning}")
+                self.send("GAP", "Monitor", f"OpenCode log rotated, {warning}", gap_scope="evidence")
                 self.offsets.pop(source, None)
             historical = self.log_identity != identity or source in self.gaps
             self.log_identity = identity
@@ -904,7 +904,8 @@ class Evidence:
                         active.close()
                         del self.handles[path]
                         self.offsets.pop(path, None)
-                        self.send("GAP", "Monitor", f"{app} log rotated, later old-file writes may be missed")
+                        self.send("GAP", "Monitor", f"{app} log rotated, later old-file writes may be missed",
+                                  gap_scope="evidence")
                         active = None
                 if not active:
                     active = localfiles.reader(self.home, path, st)
@@ -923,11 +924,12 @@ class Evidence:
         self.offsets[path] = cursor
         if reset:
             self.send("GAP", "Monitor", f"{app} log {reset}, earlier records may be missing",
-                      log_change=reset)
+                      log_change=reset, gap_scope="evidence")
             historical = True
         if omitted:
             self.send("GAP", "Monitor", f"{app} log scan limited to last 8 MiB, "
-                      f"{omitted:,} bytes skipped", skipped_bytes=omitted)
+                      f"{omitted:,} bytes skipped", skipped_bytes=omitted,
+                      gap_scope="evidence", log_app=app)
         if skipped:
             self.gap(f"{app} log skipped {skipped:,} malformed or oversized candidates",
                      f"{app} log records", skipped_candidates=skipped)

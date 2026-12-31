@@ -180,7 +180,8 @@ class Session:
         self.preview = policy.WatchIndex()
         self.history = None
         self.notices = deque(maxlen=100)
-        self.gaps = self.unresolved = self.omitted = 0
+        self.gaps = self.evidence_gaps = self.unresolved = self.omitted = 0
+        self.partial_logs = set()
         self.unassigned = Counter()
         self.checks = {}
         self.coverage = {}
@@ -287,7 +288,13 @@ class Session:
             return
         if kind in ("GAP", "RECOVER", "UNVERIFIED", "UNKNOWN"):
             if kind == "GAP":
-                if self.history is not None:
+                # A bounded or denied evidence read cannot invalidate TCP
+                # counters in the same second. Keep the overall warning.
+                if row.get("gap_scope") == "evidence":
+                    self.evidence_gaps += 1
+                    if row.get("skipped_bytes") and row.get("log_app") in reports.APPS:
+                        self.partial_logs.add(row["log_app"])
+                elif self.history is not None:
                     self.history.record(row)
                 message = row["detail"][:400]
                 self.inbox.add(row, "Coverage gap", message, (message,), important=True, target=("Coverage", ()))
@@ -410,7 +417,8 @@ class Session:
                 state = "Starting"
             return dict(state=state, age=age, source=self.source, cadence=self.cadence, stale=stale,
                         pulse_at=self.pulse_at, healthy_at=self.healthy_at,
-                        revision=self.revision, gaps=self.gaps, unresolved=self.unresolved,
+                        revision=self.revision, gaps=self.gaps, evidence_gaps=self.evidence_gaps,
+                        unresolved=self.unresolved,
                         omitted=self.omitted, error=self.error, ended=self.ended)
 
     def snapshot(self, by_process=False):
@@ -419,4 +427,5 @@ class Session:
             return dict(groups=groups, group_omissions=self.group_omissions,
                         **self.inbox.snapshot(), peers=[replace(p) for p in self.peers.values()],
                         signals=list(self.signals.values()), notices=list(self.notices),
-                        coverage=self.coverage, checks=self.checks, unassigned=dict(self.unassigned))
+                        coverage=self.coverage, checks=self.checks, partial_logs=frozenset(self.partial_logs),
+                        unassigned=dict(self.unassigned))

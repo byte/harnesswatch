@@ -166,7 +166,8 @@ class Readers:
                 self.completed[reader.__name__] = time.monotonic()
             except Exception as exc:
                 if not failed:
-                    self.send("GAP", "Monitor", f"{reader.__name__} failed ({type(exc).__name__})")
+                    self.send("GAP", "Monitor", f"{reader.__name__} failed ({type(exc).__name__})",
+                              gap_scope="evidence")
                 failed = True
             else:
                 if failed:
@@ -196,7 +197,7 @@ class Readers:
             thread.join(timeout=max(0, deadline - time.monotonic()))
             if thread.is_alive() or thread.name in self.backlog:
                 self.unfinished.add(thread.name)
-                self.send("GAP", "Monitor", f"{thread.name} scan incomplete at stop")
+                self.send("GAP", "Monitor", f"{thread.name} scan incomplete at stop", gap_scope="evidence")
 
 
 @contextmanager
@@ -250,7 +251,8 @@ def watch(monitor, evidence, args, sampled, select_mode):
                     late = {k for k, age in ages.items()
                             if (age if age is not None else current - readers.started) > 15}
                     for name in late - slow:
-                        monitor.send("GAP", "Monitor", f"{name} scan overdue, evidence may be stale")
+                        monitor.send("GAP", "Monitor", f"{name} scan overdue, evidence may be stale",
+                                     gap_scope="evidence")
                     for name in slow - late:
                         monitor.send("RECOVER", "Monitor", f"{name} scan completed")
                     slow = late

@@ -113,7 +113,8 @@ def harness_note(app, data, args):
     records = [s for s in data["signals"] if s.app == app]
     new = sum(s.count for s in records if s.origin == "New record")
     past = sum(s.count for s in records if s.origin == "History")
-    return f"{status}  ·  Local records {new:,} new, {past:,} historical  ·  TCP growth or I/O only"
+    label = "Partial log" if app in data.get("partial_logs", ()) else "Local records"
+    return f"{status}  ·  {label} {new:,} new, {past:,} historical  ·  TCP growth or I/O only"
 
 
 def evidence_text(s):
@@ -819,8 +820,11 @@ class Dashboard:
         reference = "Comparing baseline" if self.args.baseline else "No baseline"
         self.rail_note.configure(text=f"{reference}\n{scope}\nClosing stops capture")
         unassigned = sum(self.snapshot["unassigned"].values())
-        health = (f"{status['gaps']} gaps    ·    {status['unresolved']} unresolved    ·    "
-                  f"{unassigned} UDP updates without a confirmed destination    ·    {status['omitted']} omitted")
+        gaps = f"{status['gaps']} gaps"
+        if status["evidence_gaps"]:
+            gaps += f" ({status['evidence_gaps']} in local checks)"
+        health = (f"{gaps}  ·  {status['unresolved']} unresolved  ·  "
+                  f"{unassigned} UDP updates with unconfirmed peer  ·  {status['omitted']} omitted")
         if source == "sampled":
             health += "    ·    Short connections may be missed"
         if self.launcher.unavailable:

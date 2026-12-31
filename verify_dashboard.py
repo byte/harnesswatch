@@ -27,7 +27,7 @@ def exercise(client, failure=False, tools=None, share_log=False):
         log.parent.mkdir(parents=True)
         line = (b'timestamp=2026-12-31T00:00:00.123Z level=INFO run=abcdef12 '
                 b'message="full sync" sessionID=ses_000000123456CANARY12345678\n')
-        log.write_bytes(line)
+        log.write_bytes(b"omitted prefix\n" + line)
         log.chmod(0o600)
     if tools:
         args.extend(["--tool-map", str(tools)])
@@ -80,7 +80,7 @@ def exercise(client, failure=False, tools=None, share_log=False):
                     if "Local source checked" not in ui.note.cget("text"):
                         root.after(100, check)
                         return
-                    assert "0 new, 1 historical" in ui.note.cget("text")
+                    assert "Partial log 0 new, 1 historical" in ui.note.cget("text")
                     assert not any(a.app == "OpenCode" for a in ui.snapshot["alerts"])
                     # The new share record exists only on the old file.
                     old = log.rename(log.with_suffix(".old"))
@@ -271,6 +271,8 @@ def exercise(client, failure=False, tools=None, share_log=False):
                     ui.switch("Connections")
                     root.update_idletasks()
                     assert "1 new, 1 historical" in ui.note.cget("text")
+                    assert "2 in local checks" in ui.footer.cget("text")
+                    assert ui.footer.winfo_width() >= ui.footer.winfo_reqwidth()
                     assert ui.note.winfo_width() >= ui.note.winfo_reqwidth()
                     print("Fixture only: rotated share log alert, muted badge, exact jump and history separation")
                     stages.append("done")
@@ -296,6 +298,7 @@ def exercise(client, failure=False, tools=None, share_log=False):
         with contextlib.ExitStack() as stack:
             if share_log:
                 stack.enter_context(patch.object(Path, "home", return_value=client.parent.resolve()))
+                stack.enter_context(patch("logsignals.READ_LIMIT", len(line)))
             clients = []
             for i in range(2):
                 command = [client]

@@ -1,5 +1,11 @@
 # Platform validation
 
+## Distinguishing evidence gaps from network gaps
+
+On Intel macOS 14.7.8, `uv run --offline --python 3.13 python -Bu verify_dashboard.py --share-log` limited the reader to one fixture line, then rotated the temporary log. The selected harness showed **Partial log**. Both local warnings remained visible in the compact 900 × 585 dashboard footer and coverage stayed degraded. Both controlled clients still matched their 50 one-byte TCP sends. The alert linked to the one new sync record from the old file. The harness, session and share signals were controlled test inputs.
+
+`python3 -B -W error::ResourceWarning -m unittest -q` ran 351 tests with one Windows-only skip. A same-second activity regression retained 42 bytes across an evidence gap, then excluded that interval on an unscoped capture gap. The inbox, session gap total and per-harness partial history label were checked independently. Older unscoped gaps remain conservative.
+
 ## OpenCode log rotation
 
 On Intel macOS 14.7.8, `uv run --offline --python 3.13 python -Bu verify_dashboard.py --share-log` exercised a real event watch and Aqua dashboard. Two controlled clients each sent 50 one-byte TCP messages to a local test receiver. The UI displayed 100 flows and 100 bytes. The only new share sync record was in a **temporary fixture** written after renaming the log. The muted application's important alert still appeared, Return opened the correct evidence, the private test value stayed hidden and the counts were one new and one historical. This tests detection across rotation, not a real OpenCode share or its delivery.

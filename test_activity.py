@@ -52,6 +52,23 @@ class HistoryTests(TestCase):
             self.assertNotIn("versions", bins[-1])
             self.assertEqual([r.version for r in bins[-1]["rows"]], ["2.0", "1.0"])
 
+    def test_evidence_gap_keeps_same_second_network_data_and_visible_warning(self):
+        self.watch.begin_history()
+        with patch("activity.time.monotonic", return_value=500):
+            self.watch.record(self.row)
+            self.watch.record(dict(self.row, event="TRANSFER", sent_delta=42))
+            self.watch.record(dict(self.row, app="Monitor", event="GAP", gap_scope="evidence",
+                                   skipped_bytes=100, log_app="Claude"))
+            self.assertEqual(self.bins("Claude")[-1]["sent"], 42)
+            state = self.watch.status()
+            self.assertEqual((state["state"], state["gaps"], state["evidence_gaps"]), ("Degraded", 1, 1))
+            self.assertEqual(self.watch.snapshot()["partial_logs"], {"Claude"})
+            self.assertEqual(self.watch.snapshot()["alerts"][0].reason, "Coverage gap")
+            self.watch.record(dict(self.row, event="GAP"))
+            self.assertEqual(self.watch.status()["gaps"], 2)
+            self.assertEqual(self.watch.status()["evidence_gaps"], 1)
+            self.assertFalse(self.bins("Claude")[-1].get("sent"))
+
     def test_healthy_seconds_count_once_even_when_a_bar_also_contains_a_gap(self):
         self.watch.begin_history()
         with patch("activity.time.monotonic", return_value=500) as clock:

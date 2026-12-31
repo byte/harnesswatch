@@ -197,6 +197,10 @@ class DesktopTests(unittest.TestCase):
         note = dashboard.harness_note("OpenCode", data, args)
         self.assertIn("unavailable", note)
         self.assertIn("3 new, 5 historical", note)
+        self.send("GAP", "Monitor", gap_scope="evidence", skipped_bytes=800, log_app="OpenCode")
+        partial = self.session.snapshot()
+        self.assertIn("Partial log", dashboard.harness_note("OpenCode", partial, args))
+        self.assertNotIn("Partial log", dashboard.harness_note("Claude", partial, args))
         self.assertIn("1/2 readable", dashboard.harness_note("Claude", data, args))
         self.assertIn("No local check reported", dashboard.harness_note("Amp", data, args))
         args.opencode_log = True
