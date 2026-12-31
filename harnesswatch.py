@@ -455,12 +455,14 @@ def signature(st):
     return st.st_mtime_ns, st.st_size, st.st_ino
 
 
-def cache_index(directory):
+def cache_index(directory, chunks=None):
     if sys.platform == "darwin":
         import macos
         try:
-            return macos.cache_index(directory)
+            return macos.cache_index(directory, chunks)
         except (AttributeError, OSError, ValueError):
+            if chunks is not None:
+                chunks.clear()
             # A partial enumeration must not be interpreted as deletions.
             os.lseek(directory, 0, os.SEEK_SET)
     result = {}
@@ -483,6 +485,7 @@ class Evidence:
         self.send = send
         self.claude = home / "Library/Application Support/Claude"
         self.cache = {}
+        self.cache_chunks = {}
         self.tables = {}
         self.offsets = {}
         self.handles = {}
@@ -532,7 +535,7 @@ class Evidence:
             self.gap("Claude desktop cache unavailable", "Claude desktop cache")
             return
         try:
-            new = cache_index(directory)
+            new = cache_index(directory, self.cache_chunks)
             def open_entry(name, flags):
                 return os.open(name, flags | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
 

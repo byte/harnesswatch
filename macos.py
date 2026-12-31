@@ -2,6 +2,7 @@
 import collections
 import ctypes
 import errno
+import hashlib
 import os
 import pty
 import select
@@ -46,20 +47,35 @@ def _entries(buf, count):
         pos = end
 
 
-def cache_index(fd):
+def cache_index(fd, chunks=None):
     # FSOPT_PACK_INVAL_ATTRS fixes offsets even for non-regular entries.
     bulk = ctypes.CDLL(None, use_errno=True).getattrlistbulk
     bulk.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_void_p, ctypes.c_size_t, ctypes.c_uint64]
     bulk.restype = ctypes.c_int
     buf = ctypes.create_string_buffer(65536)
+    # Hash each complete metadata buffer, including the entry count in the
+    # key. Unused padding can cause a harmless reparse. Never skip enumeration
+    # based on directory mtime, which misses in-place writes.
+    decoded = {}
     result = {}
     while True:
         count = bulk(fd, _CACHE_REQUEST, buf, len(buf), 8)
         if count < 0:
             raise OSError(ctypes.get_errno(), "directory attributes unavailable")
         if not count:
+            if chunks is not None:
+                chunks.clear()
+                chunks.update(decoded)
             return result
-        result.update(_entries(buf, count))
+        if chunks is None or len(decoded) >= 64:
+            result.update(_entries(buf, count))
+            continue
+        key = count, hashlib.sha256(buf).digest()
+        entries = chunks.get(key)
+        if entries is None:
+            entries = dict(_entries(buf, count))
+        decoded[key] = entries
+        result.update(entries)
 
 
 class Owner(NamedTuple):

@@ -135,6 +135,32 @@ class Tests(unittest.TestCase):
         self.evidence.pixels()
         self.assertEqual([a[0] for a, kw in self.events], ["HISTORY", "GAP"])
 
+    @unittest.skipUnless(sys.platform == "darwin", "Darwin bulk attributes")
+    def test_unchanged_metadata_reuse_does_not_hide_in_place_writes(self):
+        import macos
+        from unittest.mock import patch
+        folder = self.evidence.claude / "Cache/Cache_Data"
+        folder.mkdir(parents=True)
+        entry = folder / "entry_0"
+        entry.write_bytes(pixel())
+        stamp = folder.stat()
+        self.evidence.pixels()
+        self.assertTrue(self.evidence.cache_chunks)
+        with patch.object(macos, "_entries", wraps=macos._entries) as parse:
+            self.evidence.pixels()
+            self.assertEqual(parse.call_count, 0)
+            entry.write_bytes(pixel(status=b"201"))
+            os.utime(entry, ns=(stamp.st_atime_ns, entry.stat().st_mtime_ns + 1000000))
+            os.utime(folder, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+            self.evidence.pixels()
+            self.assertGreater(parse.call_count, 0)
+        self.assertEqual([a[0] for a, kw in self.events], ["HISTORY", "CACHE"])
+        self.assertIn("HTTP 200", self.events[0][0][2])
+        self.assertIn("pixel key only", self.events[-1][0][2])
+        entry.unlink()
+        self.evidence.pixels()
+        self.assertFalse(self.evidence.cache)
+
     def test_replaced_cache_entry_cannot_redirect_reads(self):
         from unittest.mock import patch
         folder = self.evidence.claude / "Cache/Cache_Data"
