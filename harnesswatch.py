@@ -526,7 +526,7 @@ class Evidence:
                       f"Sift | s-cdn.anthropic.com | {status} | {count} "
                       f"{'entry' if count == 1 else 'entries'} | {n} fields | {groups}"
                       f" | newest file {when.isoformat(timespec='seconds')}",
-                      evidence="sift", entries=count, fields=n, status=status,
+                      evidence="sift", signal="sift-cache", entries=count, fields=n, status=status,
                       local_title=display)
 
     def logs(self):
@@ -580,7 +580,10 @@ class Evidence:
             re.finditer(pattern, raw[:end], re.MULTILINE))
         for code, n in matches.items():
             self.send("HISTORY" if historical else "LOG", app,
-                      f"{label} {code} | {n} log records")
+                      f"{label} {code} | {n} log records",
+                      signal={"Amp": "telemetry-failure", "Claude": "finch-worker",
+                              "Antigravity": "clearcut-response"}[app],
+                      response_status=int(code) if code else None, entries=n)
 
     def statsig(self):
         import statsig
@@ -600,7 +603,8 @@ class Evidence:
         historical = self.recover(source) or prior is None or top < prior
         for label, count, latest in rows:
             self.send("HISTORY" if historical else "LOG", "Codex",
-                      f"{label} | {count} records | latest {latest}")
+                      f"{label} | {count} records | latest {latest}",
+                      signal=reports.STATSIG[label], entries=count)
         self.db_id, self.db_identity = top, identity
 
 
@@ -637,7 +641,8 @@ class Evidence:
                 for marker, count in counts.items():
                     if count > previous.get(marker, 0):
                         self.send("HISTORY" if historical else "MARKER", "Claude",
-                                  f"Glistening Summit .{marker} trace | delivery unverified")
+                                  f"Glistening Summit .{marker} trace | delivery unverified",
+                                  signal="summit-" + marker)
                 self.markers[path] = counts
                 self.tables[path] = sig
             except (OSError, ValueError, IndexError):
@@ -664,7 +669,7 @@ class Evidence:
             if self.markers.get(path) != sig:
                 self.markers[path] = sig
                 self.send("HISTORY" if historical else "MARKER", "Claude",
-                          f"Found {name} | delivery unverified")
+                          f"Found {name} | delivery unverified", signal="finch-record")
 
     def readers(self):
         return self.logs, self.statsig, self.worker_markers, self.summit, self.pixels

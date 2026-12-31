@@ -88,6 +88,10 @@ One unconnected IPv6 UDP socket sent three datagrams of 5, 7 and 11 bytes at 1.3
 
 A 32-second vendor session on the revised helper observed 46 Codex, 24 Amp, 9 Antigravity and 2 Claude flows. All 15 distinct TCP peers in the five independent snapshots matched. The watcher flagged delayed first observation or socket reuse. Report, pin and share permissions were 0600, 0400 and 0600.
 
+### Signal comparison
+
+A 32-second app session with local evidence and private reporting recorded 78 FIRST events across all four families. The five independent TCP snapshots included 12 distinct peers, all observed. The six Claude and two Codex historical evidence rows yielded three distinct app/signal pairs in the private reference. No signal was attached to a socket. A network-only comparison with another workload flagged the coverage change. The counts-only export contained no evidence labels. New-signal alert behavior was exercised separately with fixtures.
+
 ## Additional runtime checks
 
 - In a separate load run the event engine handled 60,000 connected IPv4 UDP flows to a local receiver over 63.74 seconds, about 941/s. All first sightings and removals matched, with no sequence gaps or active entries left behind. The longest observed heartbeat interval was 1.23 seconds. This fell short of sustaining 1,000/s.
@@ -96,7 +100,7 @@ A 32-second vendor session on the revised helper observed 46 Codex, 24 Amp, 9 An
 - A separate network-only run tracked 354 flows over 604.8 seconds while other loopback tests were active. The command used 84.38 user and 26.20 system CPU seconds and peaked at about 68 MiB RSS as reported by macOS time. This includes startup and compilation. It overlapped the deliberately short process test, and the older helper flagged 49 identity gaps. It was a busy workload, so the proposed idle CPU budget remains unverified.
 - A sampled fallback run recorded 847 socket rows over 16 headers. Across 12 first peers, p50/p95/p99 time from header receipt to notification dispatch was 168/173/173 ms. Header cadence was 996/1179/1179 ms. This omits connections entirely between samples. No sampled completeness claim follows.
 - Pausing a dedicated helper for 6.25 seconds produced a delayed-heartbeat notice and a recovery. The reader continues draining during the grace period and fails if an active source has no heartbeat for 30 seconds.
-- The local regression suite includes 57 tests for the CLI, source failure, process identity, flow state, counters, report permissions, baseline comparisons, cache and WAL evidence, privacy and replay.
+- The local regression suite includes 59 tests for the CLI, source failure, process identity, flow state, counters, report permissions, baseline comparisons, cache and WAL evidence, privacy and replay.
 
 ## Boundaries
 

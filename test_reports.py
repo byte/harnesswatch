@@ -43,6 +43,40 @@ class ReportTests(unittest.TestCase):
                          ["host unavailable", "operator unavailable"])
         self.assertFalse(comparison.annotate("events", "FIRST", "Claude", fields))
 
+    def test_signal_changes_do_not_inherit_endpoints_or_raw_values(self):
+        rows = [self.row, dict(self.row, event="STATUS", evidence_enabled=True),
+                dict(self.row, event="HISTORY", signal="sift-cache", local_title="PRIVATE")]
+        self.file.write_text("".join(json.dumps(r) + "\n" for r in rows))
+        with contextlib.redirect_stdout(io.StringIO()):
+            reports.review(self.file, pin=self.pin)
+        reference = list(reports.read(self.pin))
+        self.assertEqual(reference[0]["signals"], [["Claude", "sift-cache"]])
+        self.assertNotIn("ip", reference[0])
+        self.assertNotIn("signals", reference[1])
+        self.assertNotRegex(self.pin.read_text(), "PRIVATE|CANARY")
+        args = SimpleNamespace(profile="work", workload="test", include_local=False,
+                               context=None, baseline=self.pin)
+        compare = reports.Comparison(args).annotate
+        self.assertFalse(compare("events", "CACHE", "Claude", dict(signal="sift-cache")))
+        data = dict(signal="finch-worker")
+        self.assertIn("historical", compare("events", "HISTORY", "Claude", data)[0])
+        self.assertIn("peer unknown", compare("events", "LOG", "Claude", data)[0])
+        self.assertFalse(compare("events", "LOG", "Claude", data))
+        self.assertNotIn("destination", data)
+        args.network_only = True
+        compare = reports.Comparison(args).annotate
+        self.assertEqual(compare("events", "STATUS", "Monitor", {}), ["evidence coverage changed"])
+        self.assertFalse(compare("events", "STATUS", "Monitor", {}))
+
+    def test_untrusted_signal_is_never_printed_or_pinned(self):
+        for value in ("CANARY", "telemetry-failure"):
+            self.file.write_text(json.dumps(dict(self.row, event="LOG", signal=value)))
+            output = io.StringIO()
+            with self.assertRaises(ValueError), contextlib.redirect_stdout(output):
+                reports.review(self.file, pin=self.pin)
+            self.assertNotIn(value, output.getvalue())
+            self.assertFalse(self.pin.exists())
+
     def test_context_diffs(self):
         prior = dict(self.row, host="old.example", operator="old", purpose="telemetry",
                      component="bundle", version="4")

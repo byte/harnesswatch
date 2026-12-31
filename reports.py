@@ -16,6 +16,27 @@ KINDS = ("FIRST", "ATTEMPT", "CONNECTED", "CLOSED", "END", "UNKNOWN",
 CONTEXT = ("host", "operator", "service", "purpose", "recipient")
 
 
+# Persist only known detector outcomes, never log lines or observed field values.
+STATSIG = {
+    "Statsig POST ab.chatgpt.com/v1/rgstr": "statsig-post",
+    "Statsig event response HTTP 202 (accepted)": "statsig-accepted",
+    "Statsig event response (other status)": "statsig-other",
+    "Statsig network request failed": "statsig-failure",
+}
+SIGNALS = {
+    "Claude": ("sift-cache", "finch-worker", "finch-record", "summit-next", "summit-last"),
+    "Amp": ("telemetry-failure",),
+    "Codex": tuple(STATSIG.values()),
+    "Antigravity": ("clearcut-response",),
+}
+
+
+def valid_signal(app, name):
+    if app not in APPS or name not in SIGNALS[app]:
+        raise ValueError("invalid report signal")
+    return app, name
+
+
 def private_file(path, frozen=False):
     # Traverse using directory handles. Refuse user-controlled symlink parents,
     # leaf links and existing files, including hard links.
@@ -123,14 +144,42 @@ class Comparison:
         self.entries = read_context(args.context)
         self.pinned = []
         self.notified = set()
+        self.signals = set()
+        self.evidence_enabled = not getattr(args, "network_only", False)
+        self.reference_evidence = None
         if args.baseline and args.baseline.suffix.lower() != ".csv":
             for item in read(args.baseline):
                 if item.get("event") == "PIN":
                     key(item)
                     self.pinned.append(item)
+                elif item.get("event") == "SIGNALS":
+                    if self.reference_evidence is not None or type(item.get("enabled")) is not bool:
+                        raise ValueError("invalid report signal reference")
+                    self.reference_evidence = item["enabled"]
+                    for entry in item["signals"]:
+                        if not isinstance(entry, list) or len(entry) != 2:
+                            raise ValueError("invalid report signal")
+                        self.signals.add(valid_signal(*entry))
 
     def annotate(self, source, kind, app, fields):
         fields.update(profile=self.profile, workload=self.workload, scope=self.scope)
+        if kind == "STATUS":
+            fields["evidence_enabled"] = self.evidence_enabled
+            if (self.reference_evidence is not None and self.evidence_enabled != self.reference_evidence
+                    and "coverage" not in self.notified):
+                self.notified.add("coverage")
+                return ["evidence coverage changed"]
+        if kind in ("HISTORY", "LOG", "CACHE", "MARKER") and fields.get("signal"):
+            key_signal = valid_signal(app, fields["signal"])
+            # History never claims new activity. A later live observation
+            # still gets its own alert, even if history included this result.
+            if self.reference_evidence and key_signal not in self.signals:
+                token = (kind == "HISTORY", key_signal)
+                if token not in self.notified:
+                    self.notified.add(token)
+                    return ["historical signal absent from reference" if kind == "HISTORY" else
+                            "new local signal vs reference, peer unknown"]
+            return []
         if kind not in ("FIRST", "PEER", "NEW", "KNOWN"):
             return []
         peer = key(dict(fields, app=app))
@@ -159,6 +208,8 @@ def review(path, pin=None, share=None):
     active = {}
     sessions = set()
     sources = set()
+    signals = set()
+    enabled = set()
     for row in read(path):
         kind = row["event"]
         if kind not in KINDS:
@@ -172,6 +223,12 @@ def review(path, pin=None, share=None):
         if not isinstance(row.get("time"), str) or not isinstance(row.get("session", ""), str):
             raise ValueError("invalid report timestamp or session")
         sessions.add(row.get("session"))
+        if kind == "STATUS" and "evidence_enabled" in row:
+            if type(row["evidence_enabled"]) is not bool:
+                raise ValueError("invalid report evidence setting")
+            enabled.add(row["evidence_enabled"])
+        if kind in ("HISTORY", "LOG", "CACHE", "MARKER") and "signal" in row:
+            signals.add(valid_signal(row["app"], row["signal"]))
         ref = row.get("session"), row.get("flow")
         if ref in active and kind in ("ATTEMPT", "CONNECTED", "CLOSED", "TRANSFER", "END"):
             active[ref]["last"] = dt.datetime.fromisoformat(row["time"].replace("Z", "+00:00")).isoformat()
@@ -223,6 +280,8 @@ def review(path, pin=None, share=None):
         with private_file(share) as f:
             print(safe, file=f)
         return
+    for app, signal in sorted(signals):
+        print("Local signal", app, signal, "| no peer attribution")
     for item in peers.values():
         print(item["app"], item["protocol"], item["ip"], item["port"],
               "| first sightings", item["count"], "|", item["first"], "through", item["last"])
@@ -235,7 +294,12 @@ def review(path, pin=None, share=None):
     if pin:
         if len(sessions) != 1 or None in sessions or len(sources) != 1 or not sources <= {"events", "sampled"}:
             raise ValueError("pin requires one live report with peers")
+        if len(enabled) > 1 or (signals and enabled == {False}):
+            raise ValueError("invalid report evidence setting")
         with private_file(pin, frozen=True) as f:
+            if enabled:
+                print(json.dumps(dict(schema=1, event="SIGNALS", enabled=True in enabled,
+                                      signals=sorted(signals))), file=f)
             for item in peers.values():
                 print(json.dumps(dict(item, schema=1, event="PIN", gaps=counts["GAP"])), file=f)
         print("Pinned read-only comparison. This grants no permissions.")
