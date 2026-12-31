@@ -232,6 +232,37 @@ class EventTests(unittest.TestCase):
             self.assertEqual(hw.main(), 1)
             sampled.assert_not_called()
 
+    def test_probe_only_verifies_observed_features(self):
+        seen = engine.observed_features(row())
+        caps = engine.capabilities("events", seen, ready=True)
+        self.assertIn("tcp4", engine.observed_features(dict(row(), ip="::ffff:127.0.0.1")))
+        for key in ("collector", "owner", "direction", "tcp4", "bytes"):
+            self.assertEqual(caps[key]["status"], "verified")
+        for key in ("udp6", "tcp6", "close"):
+            self.assertEqual(caps[key]["status"], "untested")
+        for key in ("deny", "hold", "terminate", "retry", "inspection", "hostname"):
+            self.assertEqual(caps[key]["status"], "unavailable")
+        self.assertNotIn("udp6", engine.observed_features(
+            dict(row(port=0, proto="UDP", state=""), ip="::", attempts=0)))
+
+    def test_include_local_cannot_fall_back_during_probe(self):
+        with patch("engine.helper", side_effect=engine.Unavailable("offline")), \
+                patch("engine.probe_sampled") as sample, redirect_stdout(io.StringIO()):
+            self.assertEqual(engine.probe("auto", require_local=True), 1)
+            sample.assert_not_called()
+
+    def test_sampled_probe_rejects_empty_and_denied_sources(self):
+        with patch("macos.processes", return_value={1: True}), \
+                patch("macos.feed", return_value=["time,,bytes_in,bytes_out"]):
+            with self.assertRaises(engine.Unavailable):
+                engine.probe_sampled()
+        output = io.StringIO()
+        with patch("engine.probe_sampled", side_effect=PermissionError("PRIVATE")), \
+                redirect_stdout(output):
+            self.assertEqual(engine.probe("sampled"), 1)
+        self.assertIn("permission denied", output.getvalue())
+        self.assertNotIn("PRIVATE", output.getvalue())
+
     def test_replay_never_launches_an_event_probe(self):
         from contextlib import redirect_stderr
         with patch("engine.helper") as helper, redirect_stderr(io.StringIO()), \

@@ -735,7 +735,10 @@ def live(monitor, evidence, seconds):
         worker.join(timeout=1)
         readers.close()
         monitor.send("STATUS", "Monitor", f"{monitor.observations:,} socket observations in "
-                     f"{time.monotonic()-start:.1f}s")
+                     f"{time.monotonic()-start:.1f}s",
+                     coverage=engine.capabilities("sampled",
+                         ready=bool(headers and monitor.process_rows and index.frames and not index.failed),
+                         diagnostics=bool(evidence)))
     if not headers or not monitor.process_rows or not index.frames or index.failed:
         raise ValueError("incomplete live coverage, check process and nettop access")
 
@@ -800,7 +803,7 @@ def main():
         print("Private event helper prepared for the current source and architecture.")
         return 0
     if args.capabilities:
-        return engine.probe(args.backend)
+        return engine.probe(args.backend, args.include_local, not args.network_only)
     if (args.fields or args.reveal_titles) and (args.network_only or args.replay):
         p.error("field inspection requires local evidence")
     if args.reveal_titles and not sys.stdout.isatty():
@@ -849,9 +852,7 @@ def main():
     def select_mode(mode):
         nonlocal source
         source = mode
-        coverage = engine.capabilities(source)
-        if args.network_only or args.replay:
-            coverage["diagnostics"] = "disabled"
+        coverage = engine.capabilities(source, diagnostics=not args.network_only)
         emit("STATUS", "Monitor", f"Source {source}", coverage=coverage)
 
     try:

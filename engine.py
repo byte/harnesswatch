@@ -1,4 +1,5 @@
 """Explicit collector selection and runtime coverage reporting."""
+import ipaddress
 import threading
 import time
 
@@ -6,22 +7,89 @@ from eventsource import helper, stream, Unavailable
 from flows import Flows
 
 
-def capabilities(mode):
+def capabilities(mode, observed=(), ready=False, diagnostics=True):
+    """An attachment is evidence for that feed only, never every protocol."""
     native = mode == "events"
-    live = native or mode == "sampled"
-    info = {
-        "owner": "kernel path, inferred family" if live else "name-only or unknown",
-        "direction": "TCP only when reported" if native else "unknown",
-        "lifecycle": "source events, TCP states when reported" if native else "sampled" if live else "unavailable",
-        "protocol": "TCP and UDP, IPv4 and IPv6" if live else "offline",
-        "udp": "unconnected peer may be unknown, 60s idle expiry" if native else "sampled" if live else "offline",
-        "bytes": "socket counters when available",
-        "hostname": "unknown, historical hints only",
-        "diagnostics": "separate local evidence, freshness varies",
-        "hold/deny/retry/terminate": "unavailable, observation only",
-        "inspection": "local traces only, no TLS decryption",
+    sampled = mode == "sampled"
+    live = native or sampled
+    observed = set(observed)
+
+    def cell(status, reason):
+        return dict(status=status, reason=reason)
+
+    def feature(name, reason):
+        if not live:
+            return cell("unavailable", "offline input")
+        if sampled:
+            return cell("sampled", "nettop snapshots may miss short sockets")
+        if name in observed:
+            return cell("verified", reason)
+        return cell("untested", reason + ", no example in this probe")
+
+    result = {
+        "collector": cell(("sampled" if sampled else "verified") if ready else
+                          ("untested" if live else "unavailable"),
+                          ("nettop header and process data" if sampled else "native heartbeat")
+                          if ready else ("awaiting readiness" if live else "offline input")),
+        "owner": feature("owner", "same-user kernel path and lifetime, family inferred"),
+        "direction": feature("direction", "TCP attempts when reported") if native else
+                     cell("unavailable", "no initiator evidence"),
+        "open": feature("open", "first socket description, may be inventory"),
+        "close": feature("close", "source removal, may differ from TCP close") if native else
+                 cell("unavailable", "no explicit removal"),
+        "bytes": feature("bytes", "socket counters, separate initial values"),
+        "hostname": cell("unavailable", "numeric peers, offline annotations only"),
+        "diagnostics": cell("untested", "local records, live scan warns after 15s") if
+                       diagnostics and mode in ("events", "history") else
+                       cell("unavailable", "no freshness guarantee in this mode"),
+        "udp-sendto": cell("unavailable", "no reliable per-datagram destination"),
+        "guest ownership": cell("unavailable", "host view may end at a proxy or VM"),
+        "inspection": cell("unavailable", "no plaintext interception"),
     }
-    return info
+    for name in ("tcp4", "tcp6", "udp4", "udp6"):
+        result[name] = feature(name, "socket with remote address")
+    for name in ("hold", "deny", "retry", "terminate"):
+        result[name] = cell("unavailable", "observation only")
+    return result
+
+
+def observed_features(item):
+    if item["kind"] == "end":
+        return {"close"}
+    if item["kind"] != "flow":
+        return set()
+    features = {"owner", "open"}
+    if item.get("port") and item.get("ip"):
+        addr = ipaddress.ip_address(item["ip"])
+        addr = getattr(addr, "ipv4_mapped", None) or addr
+        features.add(item["proto"].lower() + str(addr.version))
+    if item.get("rx") is not None and item.get("tx") is not None:
+        features.add("bytes")
+    if item["proto"] == "TCP" and (item.get("attempts") or item.get("state") == "SynSent"):
+        features.add("direction")
+    return features
+
+
+def probe_sampled():
+    from macos import feed, processes
+    import os
+    deadline = time.monotonic() + 10
+
+    def heartbeat():
+        if time.monotonic() > deadline:
+            raise Unavailable("nettop probe timed out")
+
+    if not processes(lambda path: "self", only=os.getpid()):
+        raise Unavailable("process identity unavailable")
+    header = process = False
+    for line in feed(1, heartbeat):
+        columns = line.split(",")
+        if "bytes_in" in columns and "bytes_out" in columns:
+            header = True
+        elif header and len(columns) > 1 and columns[1].rpartition(".")[-1].isdigit():
+            process = True
+    if not process:
+        raise Unavailable("no usable nettop process sample")
 
 
 class Readers:
@@ -84,11 +152,13 @@ def watch(monitor, evidence, args, sampled, select_mode):
     ready = False
     start = last_health = time.monotonic()
     last_pulse = None
+    observed = set()
     last_offset = time.time() - start
     slow = set()
     try:
         with helper() as process:
             for row in stream(process, args.seconds):
+                observed.update(observed_features(row))
                 if row["kind"] == "pulse":
                     current = time.monotonic()
                     offset = time.time() - current
@@ -113,6 +183,7 @@ def watch(monitor, evidence, args, sampled, select_mode):
                     ready = True
                     monitor.send("STATUS", "Monitor", "LIVE events | TCP + UDP IPv4/IPv6 | "
                                  "short flows enabled | TLS fields hidden | Ctrl+C stops",
+                                 coverage=capabilities("events", observed, True, bool(evidence)),
                                  receive_buffer_bytes=row.get("buffer") or None,
                                  system_delivery_counters=row.get("hostFailures") is not None,
                                  ready_ms=round((time.monotonic() - start) * 1000))
@@ -135,6 +206,7 @@ def watch(monitor, evidence, args, sampled, select_mode):
                          f"{flows.counts['first']:,} observed flows with peers | "
                          f"{flows.counts['unknown']:,} unknown destinations | {len(flows.active):,} "
                          f"still tracked | {time.monotonic() - start:.1f}s elapsed",
+                         coverage=capabilities("events", observed, True, bool(evidence)),
                          counts=dict(flows.counts), active=len(flows.active),
                          last_heartbeat=last_pulse, interval=flows.interval,
                          late_first_sightings=flows.late_flows,
@@ -143,23 +215,35 @@ def watch(monitor, evidence, args, sampled, select_mode):
                          losses=dict(monitor.losses), evidence_scan_age_s=readers.health())
 
 
-def probe(requested):
+def probe(requested, require_local=False, diagnostics=True):
+    observed = set()
     mode = "sampled" if requested == "sampled" else "events"
     if mode == "events":
         try:
             with helper() as process:
                 for item in stream(process):
+                    observed.update(observed_features(item))
                     if item["kind"] == "pulse":
                         print("Helper receive buffer", item.get("buffer") or "unknown", "bytes")
                         counters = "available" if item.get("hostFailures") is not None else "unavailable"
                         print("System delivery counters", counters, "(all listeners)")
                         break
-        except Unavailable as exc:
-            print(f"Events unavailable ({exc})")
-            if requested == "events":
+        except (Unavailable, OSError) as exc:
+            status = "permission denied" if isinstance(exc, PermissionError) else "unavailable"
+            message = str(exc) if isinstance(exc, Unavailable) else type(exc).__name__
+            print(f"Events {status} ({message})")
+            if requested == "events" or require_local:
                 return 1
             mode = "sampled"
-    print("Selected", mode, "(sampling requires nettop access)" if mode == "sampled" else "(heartbeat received)")
-    for key, value in capabilities(mode).items():
-        print(f"{key:<28} {value}")
+    if mode == "sampled":
+        try:
+            probe_sampled()
+        except (ImportError, OSError, ValueError, Unavailable) as exc:
+            status = "permission denied" if isinstance(exc, PermissionError) else "unavailable"
+            message = str(exc) if isinstance(exc, Unavailable) else type(exc).__name__
+            print(f"Sampled {status} ({message})")
+            return 1
+    print("Selected", mode, "| observations during this probe only")
+    for key, value in capabilities(mode, observed, True, diagnostics).items():
+        print(f"{key:<19} {value['status']:<14} {value['reason']}")
     return 0

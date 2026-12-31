@@ -59,6 +59,21 @@ A separate loaded 10,000-connection IPv4 TCP run began at a one-minute load aver
 
 During a simultaneous 32-second real app session, the collector reported 40 Codex, 24 Amp, 6 Antigravity and 3 Claude flows including inventory. All 13 distinct established public TCP peers in five lsof snapshots matched. It warned of delayed events, a late heartbeat, overdue and unfinished cache reads and an unavailable Statsig read. Review, pin, counts-only export and workload comparison succeeded. Neither timing nor evidence freshness is qualified at this load.
 
+### Sustained retest after receive buffering
+
+The six-case verifier on the buffered helper (224e6f1) ran for 643.38 seconds. The one-minute load average peaked at 121.36 and ended at 3.15. A focused TCP run overlapped the first case and the UDP stress test overlapped later cases. Every case matched 10,000 socket observations and 10,000 removals with zero extras. No system delivery failures were reported. Two late heartbeats (longest gap 8.726 seconds) caused exit 1. The original 540 missing sends did not recur, but the first case fell below the target rate and missed both live latency targets.
+
+| Transport | Achieved sends/s | Missing peer | p50 ms | p95 ms | p99 ms | p99 lifetime ms |
+|---|---:|---:|---:|---:|---:|---:|
+| IPv4 TCP | 72.82 | 0 | 4.991 | 4858.186 | 8715.720 | 19.134 |
+| IPv4 connected UDP | 99.39 | 0 | 1.563 | 52.221 | 118.642 | 11.346 |
+| IPv4 UDP sendto | 99.88 | 0 | 1.457 | 31.454 | 81.030 | 9.416 |
+| IPv6 TCP | 97.73 | 0 | 1.007 | 4.050 | 28.259 | 2.080 |
+| IPv6 connected UDP | 100.00 | 0 | 0.524 | 1.021 | 2.492 | 0.470 |
+| IPv6 UDP sendto | 100.00 | 10,000 | 0.584 | 1.112 | 2.770 | 0.374 |
+
+These timings end at the verifier reader. A separate instrumented 2,000-connection run on a less loaded Mac matched all attempts, with 32.795 ms p95 to the reader. Across both ends of the connections, p95 socket age at native handling was 32.332 ms and p95 from helper timestamp to reader was 0.504 ms. The original run cannot be decomposed retroactively.
+
 ### Post-exit attribution
 
 A temporary C client with the basename `amp` sent a four-byte IPv4 UDP datagram on loopback. After the monitor observed its first socket, it sent a second on a new socket and exited immediately. The receiver checked the bytes on both. The first implementation paired 49 of 50 clients and left one send unresolved. After rechecking for exit between identity reads, 100/100 pairs matched the same kernel process lifetime. All 100 second sockets used the recent identity cache. The real Amp application was not the sender in these tests.
@@ -81,7 +96,7 @@ A 32-second vendor session on the revised helper observed 46 Codex, 24 Amp, 9 An
 - A separate network-only run tracked 354 flows over 604.8 seconds while other loopback tests were active. The command used 84.38 user and 26.20 system CPU seconds and peaked at about 68 MiB RSS as reported by macOS time. This includes startup and compilation. It overlapped the deliberately short process test, and the older helper flagged 49 identity gaps. It was a busy workload, so the proposed idle CPU budget remains unverified.
 - A sampled fallback run recorded 847 socket rows over 16 headers. Across 12 first peers, p50/p95/p99 time from header receipt to notification dispatch was 168/173/173 ms. Header cadence was 996/1179/1179 ms. This omits connections entirely between samples. No sampled completeness claim follows.
 - Pausing a dedicated helper for 6.25 seconds produced a delayed-heartbeat notice and a recovery. The reader continues draining during the grace period and fails if an active source has no heartbeat for 30 seconds.
-- The local regression suite includes 54 tests for the CLI, source failure, process identity, flow state, counters, report permissions, baseline comparisons, cache and WAL evidence, privacy and replay.
+- The local regression suite includes 57 tests for the CLI, source failure, process identity, flow state, counters, report permissions, baseline comparisons, cache and WAL evidence, privacy and replay.
 
 ## Boundaries
 
