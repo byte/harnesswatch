@@ -294,8 +294,10 @@ class Trial:
         duplicates = sum(n - 1 for n in self.observed.values())
         if self.tcp_counts is not None:
             readings, total = self.tcp_counts
-            print("Linux TCP_INFO rows", readings, "of", total, "| missing", total - readings)
-            print("UDP rows recovered on reread", self.recovered_udp)
+            source = "Windows EStats" if sys.platform == "win32" else "Linux TCP_INFO"
+            print(source, "rows", readings, "of", total, "| missing", total - readings)
+            if sys.platform != "win32":
+                print("UDP rows recovered on reread", self.recovered_udp)
         elif self.sweeps:
             print("Sampled byte counters unavailable")
         else:

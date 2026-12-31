@@ -1,7 +1,9 @@
 """Windows owner-PID TCP and UDP tables. Bind native functions only on Windows."""
+from collections import Counter
 import ctypes as c
 import ipaddress
 import struct
+import time
 
 from flows import scoped_peer
 from portable import NAMES, Snapshot
@@ -55,7 +57,7 @@ class Api:
 class Tables(Api):
     def __init__(self):
         super().__init__()
-        ip = c.WinDLL("iphlpapi", use_last_error=True)
+        self.ip = ip = c.WinDLL("iphlpapi", use_last_error=True)
         self.tcp = function(ip, "GetExtendedTcpTable", DWORD, PTR, PTR, c.c_int, DWORD, DWORD, DWORD)
         self.udp = function(ip, "GetExtendedUdpTable", DWORD, PTR, PTR, c.c_int, DWORD, DWORD, DWORD)
         self.open = function(self.kernel, "OpenProcess", PTR, DWORD, c.c_int, DWORD)
@@ -69,19 +71,43 @@ class Tables(Api):
         self.clock(c.byref(value))
         return value.value
 
-    def read(self, v6, udp=False):
+    def read(self, v6, udp=False, *, module=False):
         size = DWORD()
         data = None
         for _ in range(4):
-            # UDP_TABLE_OWNER_PID or TCP_TABLE_OWNER_PID_CONNECTIONS.
-            query, kind = (self.udp, 1) if udp else (self.tcp, 4)
+            # UDP_TABLE_OWNER_PID or TCP_TABLE_OWNER_{PID,MODULE}_CONNECTIONS.
+            query, kind = (self.udp, 1) if udp else (self.tcp, 7 if module else 4)
             error = query(data, c.byref(size), False, 23 if v6 else 2, kind, 0)
             if error == 0 and data is not None:
-                return data.raw
+                if not 4 <= size.value <= len(data):
+                    raise ValueError
+                return data[:size.value]
             if error != 122 or not 4 <= size.value <= 16 * 1024 * 1024:
                 raise c.WinError(error)
             data = c.create_string_buffer(size.value)
         raise OSError("unstable socket table")
+
+    def connections(self, v6):
+        return self.read(v6, module=True)
+
+    def statistics(self, v6, key):
+        # TCP_ESTATS_DATA_RW_v0 and TCP_ESTATS_DATA_ROD_v0. The latter
+        # is undefined even on success unless EnableCollection is TRUE.
+        name = "GetPerTcp6ConnectionEStats" if v6 else "GetPerTcpConnectionEStats"
+        try:
+            query = function(self.ip, name, DWORD, PTR, DWORD, PTR, DWORD, DWORD,
+                             PTR, DWORD, DWORD, PTR, DWORD, DWORD)
+        except AttributeError as exc:
+            raise OSError("EStats unavailable") from exc
+        enabled = c.c_ubyte()
+        data = (c.c_uint64 * 12)()
+        error = query(c.create_string_buffer(key), 1, c.byref(enabled), 0, 1,
+                      None, 0, 0, c.byref(data), 0, c.sizeof(data))
+        if error == 5:
+            raise PermissionError
+        if error or enabled.value != 1:
+            return None
+        return data[2], data[0]  # DataBytesIn, DataBytesOut
 
     def owner(self, pid, before, *, expected_image=None):
         # PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE
@@ -119,31 +145,111 @@ def identify(path):
 
 
 def rows(data, v6, include_local=False):
-    # MIB_TCP[6]ROW_OWNER_PID uses DWORD alignment. Port values occupy
-    # the first two bytes of a DWORD in network order.
-    stride = 56 if v6 else 24
+    for pid, local, peer, _, _ in tcp_rows(data, v6, include_local):
+        yield pid, local, peer
+
+
+def tcp_rows(data, v6, include_local, module=False):
+    # OWNER_MODULE appends an aligned bind FILETIME and 16 opaque
+    # ULONGLONGs to the OWNER_PID prefix. Skip the opaque array.
+    prefix = 56 if v6 else 24
+    offset = 8 if module else 4
+    stride = prefix + (136 if module else 0)
     if len(data) < 4:
         raise ValueError
     count, = struct.unpack_from("<I", data)
-    if count > (len(data) - 4) // stride:
+    if count and count * stride + offset > len(data):
         raise ValueError
-    for start in range(4, 4 + count * stride, stride):
-        row = data[start:start + stride]
+    starts = range(offset, offset + count * stride, stride)
+    return parse_tcp(data, v6, include_local, module, prefix, starts)
+
+
+def parse_tcp(data, v6, include_local, module, prefix, starts):
+    for start in starts:
+        row = data[start:start + prefix]
         if v6:
             local, remote = row[:16], row[24:40]
             port, target = 20, 44
             state, pid = struct.unpack_from("<II", row, 48)
+            # MIB_TCP6ROW puts State first. Retain both scope IDs.
+            key = row[48:52] + row[:48]
         else:
             local, remote = row[4:8], row[12:16]
             port, target = 8, 16
             state, = struct.unpack_from("<I", row)
             pid, = struct.unpack_from("<I", row, 20)
-        if not pid or state in (1, 2, 11, 12):  # closed, listen, time-wait, delete
+            key = row[:20]
+        number = int.from_bytes(row[port:port+2], "big")
+        if not pid or not number or not 3 <= state <= 10:
             continue
         peer = scoped_peer(remote, int.from_bytes(row[target:target+2], "big"), include_local)
         if peer:
-            yield pid, (str(ipaddress.ip_address(local)), int.from_bytes(row[port:port+2], "big")), peer
+            born = struct.unpack_from("<Q", data, start + prefix)[0] if module else 0
+            yield pid, (str(ipaddress.ip_address(local)), number), peer, born, key
 
+
+def connections(api, v6, include_local):
+    if hasattr(api, "connections"):
+        try:
+            return tcp_rows(api.connections(v6), v6, include_local, module=True)
+        except (ValueError, OSError):
+            pass  # Retain peer visibility via the smaller OWNER_PID table.
+    return tcp_rows(api.read(v6), v6, include_local)
+
+
+def measure(api, v6, before, owners, candidates, result):
+    # Limit secondary lookups per family. A table row by itself has no
+    # byte counts. Only read an established tuple with a unique bind.
+    pending = {}
+    keys = Counter()
+    for row, info in candidates.items():
+        if info:
+            result.socket_ids[row] = info[0]
+            keys[info[1]] += 1
+    deadline = time.monotonic() + .1
+    attempts = 0
+    for row, info in candidates.items():
+        if not info:
+            continue
+        born, key = info
+        if attempts >= 64 or time.monotonic() >= deadline:
+            break
+        if keys[key] != 1 or key[0] != 5:
+            continue
+        attempts += 1
+        try:
+            reading = api.statistics(v6, key)
+        except PermissionError:
+            result.counter_status = "permission denied"
+            break
+        except OSError:
+            break
+        if reading is not None:
+            pending[key] = row, born, reading
+    if not pending:
+        return
+
+    # EStats looks up the tuple alone. Require the same tuple, bind time,
+    # PID and live owner on the far side of the measurement.
+    try:
+        confirmed = {}
+        for pid, _, _, born, key in tcp_rows(api.connections(v6), v6, True, module=True):
+            if key in pending:
+                confirmed[key] = (pid, born) if key not in confirmed else None
+    except (ValueError, OSError):
+        return
+    verified = {}
+    for key, (row, born, reading) in pending.items():
+        pid = row[1][0]
+        if confirmed.get(key) != (pid, born):
+            continue
+        if pid not in verified:
+            try:
+                verified[pid] = api.owner(pid, before) == owners[pid]
+            except OSError:
+                verified[pid] = False
+        if verified[pid]:
+            result.counters[row] = (born, *reading)
 
 def udp_rows(data, v6):
     # MIB_UDP[6]ROW_OWNER_PID exposes a binding only. Discard the local
@@ -169,10 +275,14 @@ def snapshot(api=None, *, include_local=False):
         v6, udp = proto.endswith("6"), proto.startswith("udp")
         try:
             before = api.timestamp()
-            entries = (udp_rows(api.read(v6, udp=True), v6) if udp
-                       else rows(api.read(v6), v6, include_local))
-            owners = {}
-            for pid, local, peer in entries:
+            if udp:
+                entries = ((pid, local, peer, 0, None) for pid, local, peer
+                           in udp_rows(api.read(v6, udp=True), v6))
+            else:
+                entries = connections(api, v6, include_local)
+            after = api.timestamp()
+            owners, candidates = {}, {}
+            for pid, local, peer, born, key in entries:
                 if pid not in owners:
                     try:
                         owners[pid] = api.owner(pid, before)
@@ -189,7 +299,14 @@ def snapshot(api=None, *, include_local=False):
                         result.bindings["shared ChatGPT host" if shared else app, pid, proto] += 1
                         continue
                     component = "shared ChatGPT host" if shared else "Windows executable candidate"
-                    result.rows.add((app, (pid, created), proto, local, peer, component))
+                    if born and not created < born <= after:
+                        result.unresolved += 1
+                        continue
+                    row = (app, (pid, created), proto, local, peer, component)
+                    result.rows.add(row)
+                    candidates[row] = (born, key) if born and row not in candidates else None
+            if candidates:
+                measure(api, v6, before, owners, candidates, result)
             status = "sampled"
         except PermissionError:
             status = "permission denied"
@@ -199,4 +316,8 @@ def snapshot(api=None, *, include_local=False):
             result.binding_status[proto] = status
         else:
             result.protocols[proto] = status
+    if result.counters:
+        result.counter_status = "sampled"
+    elif not result.rows and "sampled" in result.protocols.values():
+        result.counter_status = "untested"
     return result

@@ -62,9 +62,9 @@ def check(family, kind, attempts, snapshot):
         connections = {}
 
         def observe():
-            readings = {}
+            readings, identities = {}, {}
             if snapshot is None:
-                return readings
+                return readings, identities
             result = snapshot()
             if result.protocols.get(proto) != "sampled":
                 raise RuntimeError("table unavailable")
@@ -74,9 +74,11 @@ def check(family, kind, attempts, snapshot):
                         and protocol == proto and peer == target):
                     port = local[0][1] if sys.platform == "linux" else local[1]
                     seen.add(port)
+                    if row in result.socket_ids:
+                        identities[port] = result.socket_ids[row]
                     if row in result.counters:
                         readings[port] = result.counters[row]
-            return readings
+            return readings, identities
 
         def send(lifetime):
             client = lifetime.enter_context(socket.socket(family, kind))
@@ -106,7 +108,7 @@ def check(family, kind, attempts, snapshot):
                 data += chunk
             return data
 
-        before = observe()
+        before, initial_ids = observe()
         for client, remote in connections.values():
             client.sendall(b"hw")
             if receive_exact(remote, 2) != b"hw":
@@ -122,18 +124,25 @@ def check(family, kind, attempts, snapshot):
         elapsed = time.monotonic() - started
         if len(held | short) != 2 * attempts:
             raise RuntimeError("port reuse, inconclusive")
-        after = observe()
+        after, final_ids = observe()
         print(f"{proto} received {2*attempts} | short batch {elapsed*1000:.1f} ms")
         if snapshot is not None:
             print(f"  held matched {len(held & seen)}/{attempts} | between samples missed "
                   f"{len(short - seen)}/{attempts} | unexpected {len(seen - held - short)}")
             if not held <= seen or seen - held - short:
                 return 1
-            if tcp and sys.platform == "linux":
+            if tcp:
+                if sys.platform == "win32":
+                    both = held & initial_ids.keys() & final_ids.keys()
+                    stable = sum(initial_ids[p] == final_ids[p] for p in both)
+                    print(f"  Windows stable bind times {stable}/{attempts}")
+                    if stable != len(both):
+                        return 1
                 comparable = held & before.keys() & after.keys()
                 valid = sum(before[p][1:] == (0, 1) and after[p] == (before[p][0], 3, 3)
                             for p in comparable)
-                print(f"  TCP_INFO initial and growth verified {valid}/{attempts}")
+                source = "Windows EStats" if sys.platform == "win32" else "TCP_INFO"
+                print(f"  {source} initial and growth verified {valid}/{attempts}")
                 if valid != len(comparable):
                     return 1
                 if valid != attempts:

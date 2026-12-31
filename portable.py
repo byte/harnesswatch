@@ -21,6 +21,7 @@ class Snapshot:
     denied: int = 0
     malformed: int = 0
     counters: dict = field(default_factory=dict)
+    socket_ids: dict = field(default_factory=dict)
     counter_status: str = "unavailable"
     bindings: Counter = field(default_factory=Counter)
     binding_status: dict = field(default_factory=dict)
@@ -62,13 +63,14 @@ class Snapshot:
             result["owner"] = dict(status="permission denied", reason="process metadata checks denied")
         if result["collector"]["status"] != "sampled":
             result["close"] = result["collector"].copy()
-        if platform == "linux":
-            matched, total = self.counter_coverage()
-            result["bytes"] = dict(status=self.counter_status,
-                                   reason=f"TCP_INFO on {matched}/{total} TCP rows, UDP unavailable")
-        else:
-            result["bytes"] = dict(status="unavailable", reason="no transfer counters in these tables")
+        matched, total = self.counter_coverage()
+        result["bytes"] = dict(status=self.counter_status,
+                               reason=f"{counter_name(platform)} on {matched}/{total} TCP rows, UDP unavailable")
         return result
+
+
+def counter_name(platform):
+    return "Windows EStats" if platform == "win32" else "TCP_INFO"
 
 
 def description(platform):
@@ -89,7 +91,7 @@ def boundary(platform, include_local=False):
     scope = " | public and local peers" if include_local else " | public peers"
     udp = " | UDP destinations unavailable" if platform == "win32" else " | no per-datagram peers"
     counters = ("TCP data bytes where available, sends include retries" if platform == "linux"
-                else "byte counts unavailable")
+                else "TCP bytes only with existing EStats, includes retries")
     return (description(platform) + scope + udp + " | experimental 1s sampling, short flows may be missed"
             f" | {counters} | current user only | no direction, payloads or app diagnostics"
             " | proxies, VPNs, resolvers and guest boundaries can hide ownership"
@@ -212,14 +214,13 @@ def watch(monitor, platform, seconds, now):
         if unavailable:
             coverage["collector"] = dict(status="unavailable", reason="sampling interrupted")
         fields = dict(coverage=coverage, **health())
+        fields.update(tcp_readings=measured_tcp, tcp_observations=total_tcp)
         if platform == "linux":
-            fields.update(tcp_readings=measured_tcp, tcp_observations=total_tcp,
-                          recovered_udp_rows=recovered_udp)
-            if final:
-                label += f" | TCP_INFO readings {measured_tcp}/{total_tcp}"
-                if recovered_udp:
-                    label += f" | UDP rows recovered on reread {recovered_udp}"
+            fields["recovered_udp_rows"] = recovered_udp
         if final:
+            label += f" | {counter_name(platform)} readings {measured_tcp}/{total_tcp}"
+            if recovered_udp:
+                label += f" | UDP rows recovered on reread {recovered_udp}"
             fields["active"] = len(flows.active)
         monitor.send("STATUS", "Monitor", label, **fields)
 
@@ -306,8 +307,7 @@ def watch(monitor, platform, seconds, now):
             if changed or completed - last_status >= 30:
                 available = ", ".join(p for p, s in sample.protocols.items() if s == "sampled")
                 timing = f" | interval {cadence} ms" if cadence is not None else ""
-                if platform == "linux":
-                    timing += f" | TCP_INFO {sample.counter_status} {measured}/{total}"
+                timing += f" | {counter_name(platform)} {sample.counter_status} {measured}/{total}"
                 status(f"LIVE sampled | {available} | {boundary(platform, monitor.include_local)}"
                        f"{timing} | age {round(lag * 1000)} ms")
                 last_status = completed
@@ -329,8 +329,10 @@ def watch(monitor, platform, seconds, now):
                 app, identity, proto, local, peer, component = row
                 cookie, rx, tx = sample.counters.get(row, (None, None, None))
                 endpoint = local[0] if platform == "linux" else local
+                layer = "windows-estats" if platform == "win32" else "linux-tcp-info"
                 flows.observe(stamp, app, identity, proto, local, peer, rx, tx, component,
-                              socket_id=cookie, counter_layer="linux-tcp-info" if cookie is not None else None,
+                              socket_id=sample.socket_ids.get(row, cookie),
+                              counter_layer=layer if cookie is not None else None,
                               local_port=endpoint[1] if monitor.include_local else None)
             flows.complete()
     if not flows.sample:

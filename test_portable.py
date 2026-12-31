@@ -169,7 +169,8 @@ class SampleMeasurementTests(unittest.TestCase):
             self.assertEqual(trial.report(), 0)
             trial.sweeps = [(1., 1.05)]
             self.assertEqual(trial.report(), 1)
-        self.assertIn("Linux TCP_INFO rows 3 of 7 | missing 4", out.getvalue())
+        source = "Windows EStats" if os.name == "nt" else "Linux TCP_INFO"
+        self.assertIn(f"{source} rows 3 of 7 | missing 4", out.getvalue())
         self.assertIn("missed across a complete sweep 1 of 2", out.getvalue())
 
     def test_lifetime_buckets_and_failure_statuses(self):

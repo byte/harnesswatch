@@ -821,14 +821,16 @@ class PeerBytes:
     def __init__(self):
         self.values = {}
         self.continued = self.incomplete = 0
-        self.tcp_info = False
+        self.layer = None
 
     def record(self, row):
         if "counter_layer" in row:
-            if (row["counter_layer"] != "linux-tcp-info" or row.get("source") != "sampled"
+            layer = row["counter_layer"]
+            if (layer not in ("linux-tcp-info", "windows-estats") or row.get("source") != "sampled"
+                    or self.layer not in (None, layer)
                     or row.get("protocol") not in ("tcp4", "tcp6")):
                 raise ValueError("invalid report byte source")
-            self.tcp_info = True
+            self.layer = layer
         initial = row["event"] != "TRANSFER"
         if initial and row.get("counter_continuation"):
             self.continued += 1
@@ -853,8 +855,8 @@ class PeerBytes:
                   f" | incomplete readings {self.incomplete}")
         if growth_only:
             return growth
-        layer = ("  Linux TCP_INFO | data bytes sent include retransmissions\n"
-                 if self.tcp_info else "")
+        layer = {"linux-tcp-info": "  Linux TCP_INFO | data bytes sent include retransmissions\n",
+                 "windows-estats": "  Windows EStats | TCP data bytes include retransmissions\n"}.get(self.layer, "")
         return (layer + f"  Socket counters at first sight | sent {size('first_sent')} | "
                 f"received {size('first_received')}\n"
                 f"{growth} | continued sockets skipped {self.continued}")

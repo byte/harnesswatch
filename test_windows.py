@@ -1,10 +1,17 @@
 """Offline Windows ABI and policy cases plus a native-only filesystem check."""
+import contextlib
+import ctypes as c
+import json
 from pathlib import Path
 import os
 import struct
 import tempfile
 import unittest
+from unittest.mock import Mock, patch
 
+import harnesswatch as hw
+import portable
+import reports
 import windowsfiles
 import windowswatch as win
 
@@ -14,6 +21,129 @@ class WindowsTests(unittest.TestCase):
                      b"\x01"*4, b"\x01\xbb\0\0", 33)
     v6 = struct.pack("<I16sI4s16sI4sII", 1, bytes(15)+b"\1", 0, b"\x40\0\0\0",
                      bytes.fromhex("26064700470000000000000000001111"), 0, b"\x01\xbb\0\0", 5, 33)
+
+    def test_get_estats_only_uses_enabled_readings(self):
+        tables = win.Tables.__new__(win.Tables)
+        tables.ip = Mock()
+        for v6, size in ((False, 20), (True, 52)):
+            call = (tables.ip.GetPerTcp6ConnectionEStats if v6
+                    else tables.ip.GetPerTcpConnectionEStats)
+            key = bytes(range(size))
+            def get(row, category, enabled, rv, rs, static, sv, ss, data, dv, ds):
+                self.assertEqual(c.string_at(row, size), key)
+                self.assertEqual((category, rv, rs, static, sv, ss, dv, ds),
+                                 (1, 0, 1, None, 0, 0, 0, 96))
+                c.memmove(enabled, bytes([flag]), 1)
+                c.memmove(data, struct.pack("<QQQ", 2**45, 123, 2**42), 24)
+                return error
+            call.side_effect = get
+            for flag, error in ((0, 0), (2, 0), (1, 87), (1, 0)):
+                expected = (2**42, 2**45) if flag == 1 and not error else None
+                self.assertEqual(tables.statistics(v6, key), expected)
+            error = 5
+            with self.assertRaises(PermissionError):
+                tables.statistics(v6, key)
+        self.assertEqual(len(tables.ip.mock_calls), 10)
+
+    def module(self, v6, born=987654321, copies=1):
+        prefix = self.v6 if v6 else self.v4
+        return struct.pack("<I4x", copies) + copies * (
+            prefix[4:] + struct.pack("<Q", born) + b"Z"*128)
+
+    def tables(self):
+        tables = Mock()
+        tables.timestamp.return_value = 1000000000
+        tables.owner.return_value = ("OpenCode", 22, False)
+        tables.connections.side_effect = self.module
+        tables.statistics.return_value = (20, 30)
+        tables.read.side_effect = lambda v6: self.v6 if v6 else self.v4
+        return tables
+
+    def test_bind_and_estats_layouts(self):
+        api = self.tables()
+        sample = win.snapshot(api)
+        self.assertEqual(sample.counter_coverage(), (2, 2))
+        self.assertEqual(sample.coverage("win32")["bytes"]["status"], "sampled")
+        self.assertEqual(set(sample.counters.values()), {(987654321, 20, 30)})
+        self.assertEqual([call.args for call in api.statistics.call_args_list],
+                         [(False, self.v4[4:24]), (True, self.v6[52:56]+self.v6[4:52])])
+        for v6 in (True, False):
+            data = self.module(v6, copies=2)
+            for length in range(len(data)):
+                with self.assertRaises(ValueError):
+                    list(win.tcp_rows(data[:length], v6, False, module=True))
+            self.assertEqual(len(list(win.tcp_rows(data, v6, False, module=True))), 2)
+
+    def test_withhold_on_ambiguous_or_failed_read(self):
+        for cause in ("missing", "unknown", "duplicate", "disabled", "denied", "rebound",
+                      "replaced", "after error", "before process", "future", "foreign"):
+            with self.subTest(cause=cause):
+                api = self.tables()
+                if cause == "missing":
+                    api.connections.side_effect = PermissionError
+                elif cause == "duplicate":
+                    api.connections.side_effect = lambda v6: self.module(v6, copies=2)
+                elif cause in ("unknown", "before process", "future"):
+                    born = {"unknown": 0, "before process": 21, "future": 1000000001}[cause]
+                    api.connections.side_effect = lambda v6: self.module(v6, born)
+                elif cause == "foreign":
+                    api.owner.return_value = None
+                elif cause == "disabled":
+                    api.statistics.return_value = None
+                elif cause == "denied":
+                    api.statistics.side_effect = PermissionError
+                elif cause == "replaced":
+                    api.owner.side_effect = [api.owner.return_value, ("OpenCode", 23, False)] * 2
+                else:
+                    api.connections.side_effect = [
+                        item for v6 in (False, True) for item in
+                        (self.module(v6), self.module(v6, 55) if cause == "rebound" else OSError())]
+                sample = win.snapshot(api)
+                self.assertFalse(sample.counters)
+                self.assertEqual(len(sample.rows), 0 if cause in (
+                    "before process", "future", "foreign") else 2)
+                if cause in ("missing", "unknown", "duplicate", "before process", "future", "foreign"):
+                    api.statistics.assert_not_called()
+                if cause == "denied":
+                    self.assertEqual(sample.counter_status, "permission denied")
+
+    def test_denied_read_keeps_all_unique_bind_identities(self):
+        raw = self.module(False, copies=2)
+        other = bytearray(raw)
+        struct.pack_into(">H", other, 8+160+8, 10000)
+        api = self.tables()
+        api.connections.side_effect = [bytes(other), bytes(4)]
+        api.statistics.side_effect = PermissionError
+        sample = win.snapshot(api)
+        self.assertEqual(len(sample.socket_ids), 2)
+        self.assertEqual(sample.counter_coverage(), (0, 2))
+        api.statistics.assert_called_once()
+
+    def test_windows_sampler_splits_reuse_even_without_readings(self):
+        api = self.tables()
+        frames, events = [], []
+        for i, reading in enumerate(((20, 30), (23, 35), None, (200, 300)), 1):
+            api.statistics.return_value = reading
+            api.connections.side_effect = lambda v6: self.module(v6, 987654321 + (i >= 3))
+            frames.append((i, 1., 1., "stamp", 1., None, False, True, win.snapshot(api)))
+        def send(kind, app, detail, **fields):
+            events.append(dict(event=kind, source="sampled", **fields))
+        monitor = hw.Monitor(send)
+        stream = iter(frames + [None])
+        with patch.object(portable, "snapshots", return_value=contextlib.nullcontext(
+                (lambda: next(stream), None))), patch.object(portable.time, "monotonic", return_value=1.):
+            portable.watch(monitor, "win32", 0, hw.now)
+        self.assertEqual((monitor.traffic["OpenCode"], monitor.received["OpenCode"]), (10, 6))
+        self.assertEqual([e["sample"] for e in events if e["event"] == "FIRST"], [1, 1, 3, 3])
+        self.assertNotIn("98765432", json.dumps(events))
+        self.assertEqual((events[-1]["tcp_readings"], events[-1]["tcp_observations"]), (6, 8))
+        values = reports.PeerBytes()
+        first = next(e for e in events if e["event"] == "FIRST")
+        values.record(first)
+        self.assertIn("Windows EStats", values.describe())
+        for invalid in (dict(protocol="udp4"), dict(source="events"), dict(counter_layer="linux-tcp-info")):
+            with self.assertRaises(ValueError):
+                values.record({**first, **invalid})
 
     def test_network_byte_order_and_lengths(self):
         self.assertEqual(list(win.rows(self.v4, False)),
