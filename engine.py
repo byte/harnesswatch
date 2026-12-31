@@ -113,6 +113,8 @@ def watch(monitor, evidence, args, sampled, select_mode):
                     ready = True
                     monitor.send("STATUS", "Monitor", "LIVE events | TCP + UDP IPv4/IPv6 | "
                                  "short flows enabled | TLS fields hidden | Ctrl+C stops",
+                                 receive_buffer_bytes=row.get("buffer") or None,
+                                 system_delivery_counters=row.get("hostFailures") is not None,
                                  ready_ms=round((time.monotonic() - start) * 1000))
                     readers.start()
                 flows.accept(row)
@@ -135,6 +137,8 @@ def watch(monitor, evidence, args, sampled, select_mode):
                          counts=dict(flows.counts), active=len(flows.active),
                          last_heartbeat=last_pulse, interval=flows.interval,
                          late_first_sightings=flows.late_flows,
+                         system_delivery_failures=dict(flows.host_failures),
+                         sources_without_metadata=flows.undescribed,
                          losses=dict(monitor.losses), evidence_scan_age_s=readers.health())
 
 
@@ -145,6 +149,9 @@ def probe(requested):
             with helper() as process:
                 for item in stream(process):
                     if item["kind"] == "pulse":
+                        print("Helper receive buffer", item.get("buffer") or "unknown", "bytes")
+                        counters = "available" if item.get("hostFailures") is not None else "unavailable"
+                        print("System delivery counters", counters, "(all listeners)")
                         break
         except Unavailable as exc:
             print(f"Events unavailable ({exc})")

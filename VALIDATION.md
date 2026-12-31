@@ -20,7 +20,7 @@ python3 -B verify_native.py --per-case 1000 --rate 100
 
 For the ten-minute workload, increase the per-case count to 10000. The receiver confirms a byte for every socket. The verifier matches attempted connections to the first native callback using the listener endpoint and caller's local port, then checks source removal. For IPv6 sends with an unknown destination it can match only the local port in this isolated workload. The monitor never fills an unknown address from the test fixture.
 
-Exit 0 indicates matching activity, closures and destinations. Exit 1 indicates missing/extra events, absent closures or collector failure. Exit 2 means activity and closures matched but destination information was incomplete. The check reports that limitation deliberately.
+Exit 0 indicates matching activity, closures and destinations. Exit 1 indicates missing/extra events, absent closures or collector failure. Exit 2 means activity and closures matched but destination information was incomplete or system-wide delivery failures were detected. The check reports that limitation deliberately.
 
 ### Sustained run on the shared Mac
 
@@ -47,6 +47,18 @@ With lower system load, `python3 -B verify_native.py --only tcp4 --per-case 1000
 
 The final six-case check on the revised helper matched 6,000/6,000 socket observations and removals, with no duplicates. The p95 callback delay ranged from 0.543 to 1.068 ms across cases. All 1,000 unconnected IPv6 sends lacked peer metadata, so the verifier returned 2. Full destination coverage and the sustained-load qualification remain open.
 
+### Investigating the 540 missing TCP sends
+
+Two dedicated helper processes subscribed to the same real loopback sender. At 100 IPv4 TCP connections per second, both originally matched 100/100 without a pause. Pausing only the second helper for the 200-connection burst left both observers with 87/200. For the 400-connection burst both matched 89/400. Neither reported a pipe drop. The receiver checked one byte on every connection.
+
+The matching Apple XNU source shows [a failed source-add enqueue discarding the source](https://github.com/apple-oss-distributions/xnu/blob/xnu-10063.141.1/bsd/net/ntstat.c#L5841-L5855) and [the TCP notification loop stopping at the first failed observer](https://github.com/apple-oss-distributions/xnu/blob/xnu-10063.141.1/bsd/net/ntstat.c#L1394-L1408). A backlog can therefore omit connections before the helper assigns any sequence number, even for another observer. This reproduces the failure pattern. The original run lacked the counters to identify the cause of each historical miss.
+
+After increasing only the helpers' receive buffers to 4 MiB, both matched every arrival and removal for 100 uninterrupted connections and bursts of 100, 200 and 400 with one helper suspended during each burst. Heartbeats could still be late. The new [host counters](https://github.com/apple-oss-distributions/xnu/blob/xnu-10063.141.1/bsd/net/ntstat.h#L1036-L1053) showed no delivery failures. These counters cover all observers. They cannot identify this process or establish that every socket was delivered.
+
+A separate loaded 10,000-connection IPv4 TCP run began at a one-minute load average of 141.23 and ended at 121.36. All 10,000 appeared and closed with no extras, pipe drops, undescribed removals or reported system delivery failures. The 135.24-second check did **not** sustain the target rate or meet latency targets. Client lifetime p99 was 18.409 ms. Callback p50/p95/p99 was 6.060/4909.781/8685.539 ms with two late heartbeat warnings and a maximum interval of 8.85 seconds. The verifier returned 1.
+
+During a simultaneous 32-second real app session, the collector reported 40 Codex, 24 Amp, 6 Antigravity and 3 Claude flows including inventory. All 13 distinct established public TCP peers in five lsof snapshots matched. It warned of delayed events, a late heartbeat, overdue and unfinished cache reads and an unavailable Statsig read. Review, pin, counts-only export and workload comparison succeeded. Neither timing nor evidence freshness is qualified at this load.
+
 ## Additional runtime checks
 
 - In a separate load run the event engine handled 60,000 connected IPv4 UDP flows to a local receiver over 63.74 seconds, about 941/s. All first sightings and removals matched, with no sequence gaps or active entries left behind. The longest observed heartbeat interval was 1.23 seconds. This fell short of sustaining 1,000/s.
@@ -55,7 +67,7 @@ The final six-case check on the revised helper matched 6,000/6,000 socket observ
 - A separate network-only run tracked 354 flows over 604.8 seconds while other loopback tests were active. The command used 84.38 user and 26.20 system CPU seconds and peaked at about 68 MiB RSS as reported by macOS time. This includes startup and compilation. It overlapped the deliberately short process test, and the older helper flagged 49 identity gaps. It was a busy workload, so the proposed idle CPU budget remains unverified.
 - A sampled fallback run recorded 847 socket rows over 16 headers. Across 12 first peers, p50/p95/p99 time from header receipt to notification dispatch was 168/173/173 ms. Header cadence was 996/1179/1179 ms. This omits connections entirely between samples. No sampled completeness claim follows.
 - Pausing a dedicated helper for 6.25 seconds produced a delayed-heartbeat notice and a recovery. The reader continues draining during the grace period and fails if an active source has no heartbeat for 30 seconds.
-- The local regression suite includes 49 tests for the CLI, source failure, process identity, flow state, counters, report permissions, baseline comparisons, cache and WAL evidence, privacy and replay.
+- The local regression suite includes 51 tests for the CLI, source failure, process identity, flow state, counters, report permissions, baseline comparisons, cache and WAL evidence, privacy and replay.
 
 ## Boundaries
 

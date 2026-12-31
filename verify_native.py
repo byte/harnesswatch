@@ -2,6 +2,7 @@
 import argparse
 import collections
 import math
+import os
 import socket
 import threading
 import time
@@ -15,6 +16,12 @@ def run(n, rate, only=None):
     observed = collections.defaultdict(list)
     closed = set()
     gaps = collections.Counter()
+    system_failures = collections.Counter()
+    beats = collections.deque(maxlen=2)
+    drained = threading.Event()
+    final_send = None
+    longest_interval = 0
+    peak_load = 0
     ports = {}
     stopping = threading.Event()
     first_seen = set()
@@ -25,9 +32,22 @@ def run(n, rate, only=None):
 
     with helper(test=True) as proc:
         def read():
+            nonlocal longest_interval, peak_load
             try:
                 for e in stream(proc):
                     if e["kind"] == "pulse":
+                        if not ready.is_set():
+                            print("receive buffer bytes", e.get("buffer") or "unknown", flush=True)
+                        if e.get("hostFailures") is None:
+                            gaps["system counters unavailable"] += 1
+                        else:
+                            system_failures.update(e["hostFailures"])
+                        beats.append(time.monotonic())
+                        if len(beats) == 2:
+                            longest_interval = max(longest_interval, beats[-1] - beats[0])
+                        peak_load = max(peak_load, os.getloadavg()[0])
+                        if final_send and beats[0] >= final_send:
+                            drained.set()
                         ready.set()
                     elif e["kind"] == "gap":
                         gaps[e["reason"]] += e.get("count", 1)
@@ -51,7 +71,7 @@ def run(n, rate, only=None):
 
         thread = threading.Thread(target=read, daemon=True)
         thread.start()
-        if not ready.wait(8):
+        if not ready.wait(16):
             raise RuntimeError("no heartbeat")
         print("TEST loopback only, readiness ms", round(1000 * (time.monotonic() - start)), flush=True)
         for family, host in [(socket.AF_INET, "127.0.0.1"), (socket.AF_INET6, "::1")]:
@@ -69,7 +89,7 @@ def run(n, rate, only=None):
                     transport = "TCP" if mode == "tcp" else "UDP"
                     ports[transport, host, addr[1]] = label
                     active = label
-                    deadline = time.monotonic()
+                    begin = deadline = time.monotonic()
                     for i in range(n):
                         if not thread.is_alive():
                             raise RuntimeError(f"collector stopped during {label} at {i}: {errors}")
@@ -93,8 +113,11 @@ def run(n, rate, only=None):
                         received[label].append((remote[1], before, time.monotonic() - before))
                         deadline = max(deadline + 1 / rate, time.monotonic() - 0.05)
                         time.sleep(max(0, deadline - time.monotonic()))
-                    print(label, "delivered", n, flush=True)
-        time.sleep(2)
+                    print(label, "delivered", n, "per second",
+                          round(n / (time.monotonic() - begin), 2), flush=True)
+        final_send = time.monotonic()
+        if not drained.wait(12):
+            errors.append("no two post-workload heartbeats within 12s")
         if proc.poll() is not None:
             errors.append("unexpected helper exit")
         stopping.set()
@@ -125,10 +148,14 @@ def run(n, rate, only=None):
               [pct(latency, x) for x in (.50, .95, .99)], "socket lifetime p99 ms", pct(life, .99))
         failed |= len(latency) != n or bool(extra or missing_close)
     print("gaps", dict(gaps), "errors", errors)
+    print("peak 1-minute load", round(peak_load, 2), "max pulse interval s",
+          round(longest_interval, 3), "system delivery failures", dict(system_failures))
+    # These belong to the whole host. Flag degraded coverage separately
+    # even when this receiver's own attempts all match.
     if failed:
         return 1
     # Separate signal loss from missing destination metadata.
-    return 2 if unknown else 0
+    return 2 if unknown or system_failures else 0
 
 
 if __name__ == "__main__":

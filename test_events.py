@@ -124,6 +124,25 @@ class EventTests(unittest.TestCase):
         self.f.accept(dict(kind="pulse", at=12, dropped=0, undescribed=1))
         self.assertEqual(self.kinds().count("GAP"), 2)
 
+    def test_kernel_failures_are_not_app_counts_or_pipe_gaps(self):
+        pulse = dict(kind="pulse", at=11, dropped=0)
+        self.f.accept(row(tx=10))
+        self.f.accept(dict(pulse, hostFailures={"add": 3, "update": 2}))
+        self.f.accept(dict(pulse, hostFailures={}))
+        self.f.accept(row(tx=11))
+        self.assertEqual(self.f.host_failures, {"add": 3, "update": 2})
+        self.assertEqual(self.kinds().count("GAP"), 1)
+        self.assertFalse(self.m.losses)
+        self.assertEqual(self.f.interval, 1)
+        self.assertEqual(self.m.traffic["Amp"], 1)
+
+    def test_unavailable_host_counters_warn_once_until_recovery(self):
+        pulse = dict(kind="pulse", at=11, dropped=0, hostFailures=None)
+        self.f.accept(pulse)
+        self.f.accept(pulse)
+        self.f.accept(dict(pulse, hostFailures={}))
+        self.assertEqual(self.kinds(), ["GAP", "RECOVER"])
+
     def test_late_heartbeat_keeps_draining_and_recovers(self):
         from types import SimpleNamespace
         from eventsource import stream

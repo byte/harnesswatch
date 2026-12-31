@@ -3,6 +3,10 @@
 #include <mach/mach_time.h>
 #include <fcntl.h>
 #include <errno.h>
+#include <sys/ioctl.h>
+#include <sys/sysctl.h>
+#include <sys/kern_control.h>
+#include <sys/sys_domain.h>
 #import <Foundation/Foundation.h>
 #include <dlfcn.h>
 #include <unistd.h>
@@ -41,6 +45,64 @@ static uint64_t nextFlow, sequence, dropped;
 static BOOL initial = YES;
 static uint64_t noDescription;
 static mach_timebase_info_data_t timebase;
+
+// The framework creates its own kernel control socket. Only tune that socket
+// in this short-lived helper, never the system default or another listener.
+// The launcher closes inherited descriptors. Fail open on an unfamiliar ABI.
+static int receiveBuffer(void) {
+    for (int fd = 3; fd < 64; fd++) {
+        struct sockaddr_ctl addr = {0};
+        socklen_t len = sizeof(addr);
+        if (getsockname(fd, (struct sockaddr *)&addr, &len)) {
+            len = sizeof(addr);
+            if (getpeername(fd, (struct sockaddr *)&addr, &len)) continue;
+        }
+        if (
+            len != sizeof(addr) || addr.sc_family != AF_SYSTEM ||
+            addr.ss_sysaddr != AF_SYS_CONTROL || !addr.sc_unit) continue;
+        struct ctl_info info = {.ctl_name="com.apple.network.statistics"};
+        if (ioctl(fd, CTLIOCGINFO, &info) || info.ctl_id != addr.sc_id) continue;
+        int size = 0;
+        len = sizeof(size);
+        if (getsockopt(fd, SOL_SOCKET, SO_RCVBUF, &size, &len)) continue;
+        for (int target = 4 * 1024 * 1024; target > size; target /= 2) {
+            if (setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &target, sizeof(target))) continue;
+            if (getsockopt(fd, SOL_SOCKET, SO_RCVBUF, &size, &len)) return 0;
+            break;
+        }
+        return size;
+    }
+    return 0;
+}
+
+// Host-wide, not attributable to a particular listener, user or application.
+// Validate the private XNU 10063 nstat_stats layout and send deltas only.
+static id deliveryFailures(void) {
+    static uint32_t previous[16];
+    static BOOL valid;
+    uint32_t current[16];
+    size_t size = sizeof(current);
+    if (sysctlbyname("net.stats.stats", current, &size, NULL, 0) ||
+        size != sizeof(current)) {
+        valid = NO;
+        return [NSNull null];
+    }
+    NSMutableDictionary *changes = [NSMutableDictionary dictionary];
+    if (valid) {
+        // Count distinct enqueue stages separately. Several counters can
+        // reflect a single failure. Never sum these as missed connections.
+        NSDictionary *stages = @{@6:@"add", @3:@"update", @4:@"description",
+                                 @5:@"remove", @12:@"flush", @0:@"completion"};
+        for (NSNumber *index in stages) {
+            int i = index.intValue;
+            uint32_t count = current[i] - previous[i];
+            if (count) changes[stages[index]] = @(count);
+        }
+    }
+    memcpy(previous, current, size);
+    valid = YES;
+    return changes;
+}
 
 static void emit(NSDictionary *row) {
     NSMutableDictionary *msg = [row mutableCopy];
@@ -201,9 +263,12 @@ int main(int argc, char **argv) {
         dispatch_queue_t queue = dispatch_queue_create("harnesswatch.events",
             dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL,
                                                     QOS_CLASS_USER_INITIATED, 0));
+        deliveryFailures();
         Ref mgr = create(NULL, queue, ^(Ref src) { watch(src); });
         if (!mgr) return 3;
+        __block int buffer = 0;
         dispatch_async(queue, ^{
+            buffer = receiveBuffer();
             tcp(mgr);
             udp(mgr);
         });
@@ -214,7 +279,9 @@ int main(int argc, char **argv) {
         dispatch_source_set_event_handler(timer, ^{
             update(mgr, ^{
                 initial = NO;
+                if (!buffer) buffer = receiveBuffer();
                 emit(@{@"kind":@"pulse", @"sources":@(nextFlow), @"dropped":@(dropped),
+                       @"buffer":@(buffer), @"hostFailures":deliveryFailures(),
                        @"undescribed":@(noDescription)});
             });
         });

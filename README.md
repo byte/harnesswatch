@@ -23,6 +23,8 @@ cd harnesswatch
 
 The native adapter uses the private macOS NetworkStatistics framework, loaded dynamically in a separate process. Apple can change this interface. A successful heartbeat demonstrates that the event source is responding. It cannot establish complete traffic coverage. See [validation and limitations](VALIDATION.md).
 
+The helper requests up to 4 MiB on its own NetworkStatistics receive socket. Check the actual size with `--backend events --capabilities`. It does not modify system defaults. A system delivery GAP means macOS failed to deliver one or more statistics messages to a listener on this Mac. It cannot identify the listener, affected apps or number of missing connections. Reports keep these per-stage counters separate from helper pipe loss. Missing diagnostics or a low buffer limit cannot establish full coverage.
+
 ## Review and compare locally
 
 ```sh

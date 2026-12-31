@@ -17,6 +17,8 @@ class Flows:
         self.next_process = 0
         self.dropped = 0
         self.undescribed = 0
+        self.host_failures = Counter()
+        self.diagnostics = None
         self.late_flows = 0
         self.interval = 1
 
@@ -100,6 +102,20 @@ class Flows:
             return
         at = datetime.fromtimestamp(e["at"]).astimezone().isoformat(timespec="milliseconds")
         if kind == "pulse":
+            if "hostFailures" in e:
+                available = e["hostFailures"] is not None
+                if available != self.diagnostics:
+                    if not available:
+                        self.monitor.send("GAP", "Monitor", "System delivery counters unavailable")
+                    elif self.diagnostics is False:
+                        self.monitor.send("RECOVER", "Monitor", "System delivery counters resumed")
+                    self.diagnostics = available
+                if e["hostFailures"]:
+                    self.host_failures.update(e["hostFailures"])
+                    self.monitor.send("GAP", "Monitor",
+                                      "macOS socket event delivery failed for one or more listeners. "
+                                      "Affected apps and missing flow count unknown.",
+                                      system_delivery_failures=e["hostFailures"], interval=self.interval)
             if e.get("undescribed", 0) > self.undescribed:
                 self.undescribed = e["undescribed"]
                 self.monitor.send("GAP", "Monitor",
