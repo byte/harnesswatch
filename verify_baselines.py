@@ -1,4 +1,5 @@
 """Real macOS CLI baseline checks using a disposable client and receiver."""
+import argparse
 from contextlib import ExitStack
 from datetime import datetime, timedelta, timezone
 import json
@@ -32,7 +33,7 @@ def listener(stack):
     return sock
 
 
-def run(folder):
+def run(folder, selective=False):
     contents = folder / "Probe.app/Contents"
     executable = contents / "MacOS/amp"
     build(executable, "H")
@@ -99,8 +100,30 @@ def run(folder):
         subprocess.run(CLI + ["--review", original, "--pin", baseline],
                        check=True, capture_output=True, timeout=10)
         prior = baseline.read_bytes()
-        sample("repeat", [])
-        sample("version", ["version changed"], version="2")
+        if not selective:
+            sample("repeat", [])
+        changed = sample("version", ["version changed"], version="2")
+        revised = folder / "revised"
+        compare = CLI + ["--review", changed, "--baseline"]
+        preview = subprocess.run([*compare, baseline], check=True, capture_output=True, timeout=10, text=True)
+        address = f"Amp tcp4 127.0.0.1 port {first.getsockname()[1]} | version changed"
+        token, = [line.split()[1] for line in preview.stdout.splitlines()
+                  if line.startswith("Change ") and address in line and "replace one variant" in line]
+        subprocess.run([*compare, baseline, "--accept-change", token, "--pin", revised],
+                       check=True, capture_output=True, timeout=10)
+        preview = subprocess.run([*compare, revised], check=True, capture_output=True, timeout=10, text=True)
+        if any(line.startswith("Change ") and address in line for line in preview.stdout.splitlines()):
+            raise RuntimeError("selected version still differs")
+        old = [r for r in reports.read(baseline) if r["event"] == "PIN"]
+        new = [r for r in reports.read(revised) if r["event"] == "PIN"]
+        differences = [(a, b) for a, b in zip(old, new) if a != b]
+        if (len(old) != len(new) or len(differences) != 1 or differences[0][0]["version"] != "1"
+                or differences[0][1]["version"] != "2" or differences[0][1]["app"] != "Amp"
+                or baseline.read_bytes() != prior or revised.stat().st_mode & 0o777 != 0o400):
+            raise RuntimeError("unexpected pin changes")
+        print("Selected version accepted, all other variants and original pin unchanged")
+        if selective:
+            return
         sample("version-port", ["new port"], version="2", receiver=second)
         sample("host", ["host changed"], host="two.example")
         sample("operator", ["operator changed"], operator="Other")
@@ -114,5 +137,8 @@ def run(folder):
 
 
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--selective", action="store_true", help="only run the two watches needed for selective pinning")
+    args = parser.parse_args()
     with tempfile.TemporaryDirectory() as temporary:
-        run(Path(temporary))
+        run(Path(temporary), args.selective)

@@ -230,6 +230,7 @@ class LiveJournal(Journal):
 
 def read(path, preview=False):
     tracking = finished = linked = False
+    pin_count = None
     snapshot = source = None
     session = None
     number = 0
@@ -245,6 +246,10 @@ def read(path, preview=False):
                 raise ValueError("invalid report schema")
             number += 1
             if number == 1:
+                if item.get("event") == "SIGNALS" and "pin_count" in item:
+                    pin_count = item["pin_count"]
+                    if type(pin_count) is not int or pin_count < 1:
+                        raise ValueError("invalid report pin count")
                 linked = item.get("collector") == COLLECTOR
                 tracking = "journal" in item
                 session = item.get("session")
@@ -270,7 +275,11 @@ def read(path, preview=False):
                 finished = item["journal"] == "end"
                 if finished and item.get("event") != "STATUS":
                     raise ValueError("invalid report ending")
+            if pin_count is not None and number > 1 and item.get("event") != "PIN":
+                raise ValueError("invalid report revision")
             yield item
+    if pin_count is not None and number != pin_count + 1:
+        raise ValueError("invalid report incomplete pin")
     if tracking and not finished:
         if not preview:
             raise ValueError("invalid report ending, incomplete session")
@@ -907,7 +916,9 @@ class PeerBytes:
                 f"{growth} | continued sockets skipped {self.continued}")
 
 
-def review(path, pin=None, share=None, simulation=None, uploads=None):
+def review(path, pin=None, share=None, simulation=None, uploads=None, *, baseline=None, choices=()):
+    if (choices and not baseline) or (baseline and (share or simulation or uploads)):
+        raise ValueError("invalid report revision options")
     counts = Counter()
     capture = CaptureHealth()
     transitions = versions.Summary()
@@ -932,8 +943,8 @@ def review(path, pin=None, share=None, simulation=None, uploads=None):
     enabled = set()
     checks = ()
     check_states = check_changes = None
-    for row in read(path, preview=not (pin or share or simulation or uploads)):
-        if simulation or uploads:
+    for row in read(path, preview=not (pin or share or simulation or uploads or baseline)):
+        if simulation or uploads or baseline:
             if row.get("collector") != COLLECTOR or row.get("source") not in ("sampled", "events"):
                 raise ValueError("invalid report for analysis, need a complete live journal")
             if simulation:
@@ -1206,23 +1217,33 @@ def review(path, pin=None, share=None, simulation=None, uploads=None):
         print("  Evidence", item["method"], "| expires", item["expires"] or "unknown")
         for field in CONTEXT:
             print(" ", field, item[field] or "unknown")
-    if pin:
+    if pin or baseline:
         if len(sessions) != 1 or None in sessions or len(sources) != 1 or not sources <= {"events", "sampled"}:
             raise ValueError("pin requires one live report with peers")
         if len(enabled) > 1 or (signals and enabled == {False}):
             raise ValueError("invalid report evidence setting")
-        with private_file(pin, frozen=True) as f:
-            if enabled:
-                reference = dict(schema=1, event="SIGNALS", enabled=True in enabled,
-                                 signals=sorted(signals))
-                if capture.snapshot:
-                    reference["collector_snapshot"] = capture.snapshot
-                if check_states and reference["enabled"]:
-                    reference["diagnostic_states"] = check_states
-                for signal, field in SIFT_KEYS.items():
-                    if sift[signal] and signal not in incomplete_sift:
-                        reference[field] = sorted(sift[signal])
-                print(json.dumps(reference), file=f)
+        reference = None
+        if enabled:
+            reference = dict(schema=1, event="SIGNALS", enabled=True in enabled,
+                             signals=sorted(signals))
+            if capture.snapshot:
+                reference["collector_snapshot"] = capture.snapshot
+            if check_states and reference["enabled"]:
+                reference["diagnostic_states"] = check_states
+            for signal, field in SIFT_KEYS.items():
+                if sift[signal] and signal not in incomplete_sift:
+                    reference[field] = sorted(sift[signal])
+
+        def pinned():
             for item in peers.values():
-                print(json.dumps(dict(item, schema=1, event="PIN", gaps=counts["GAP"])), file=f)
+                yield dict(item, schema=1, event="PIN", gaps=counts["GAP"])
+
+        if baseline:
+            from pin_review import revise
+            return revise(baseline, reference, list(pinned()), choices, pin)
+        with private_file(pin, frozen=True) as f:
+            if reference:
+                print(json.dumps(reference), file=f)
+            for item in pinned():
+                print(json.dumps(item), file=f)
         print("Pinned read-only comparison. This grants no permissions.")

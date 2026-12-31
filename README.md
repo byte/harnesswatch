@@ -184,6 +184,21 @@ HarnessWatch reads a JSONL reference once at startup. It indexes pinned destinat
 
 The comparison calls out transport, port, address, application and available context changes. It also flags previously unseen combinations of known attributes, such as a known executable image paired with a different known version. Distinct new images at one peer get separate notices. A private reference also records whether local evidence was enabled and a separate set of allowlisted detector outcomes by app. A new outcome can appear even when every peer is known. It is compared once for history and once for fresh local observations. Neither establishes which connection carried the request. Older references and network-only runs cannot supply a detector comparison. An expired name is unavailable. A missing attribute cannot prove a service has changed. Offline replay cannot be pinned. The original `--baseline` still accepts saved JSONL and CSV with columns `app,remote_ip,port` and app labels `Claude`, `Codex`, `Amp`, `Antigravity`, `OpenCode`.
 
+### Accept individual changes
+
+Preview a completed live journal against a structured pin from the same platform, collector source, profile, workload and public/local scope. The preview lists each candidate as `Change ID`. To keep specific changes, copy their IDs into a second command. Replace `ID` with the value shown and repeat `--accept-change ID` for additional choices.
+
+```sh
+./harnesswatch.py --review run.jsonl --baseline build-v1.jsonl
+./harnesswatch.py --review run.jsonl --baseline build-v1.jsonl --accept-change ID --pin build-v2.jsonl
+```
+
+A destination choice covers the whole observed combination of executable and destination attributes. With exactly one old and one observed variant at the same endpoint, component and owner method, the preview offers a replacement. Otherwise it offers an addition and retains prior variants. A pin covering multiple builds may leave the version comparison ambiguous. Each selection ID is tied to the normalized comparison inputs. Re-run the preview if either set of observations changes.
+
+Local signals can be selected independently when diagnostic scopes and check states agree. A new Sift source includes its displayed indicator set. Newly observed indicators for an existing structured set have separate choices. No title value enters the pin. A possible chat title still raises an Inbox warning after acceptance. Collector coverage and diagnostic state references remain unchanged. Selecting changes never grants network access.
+
+Use the new file with `--baseline` on the next watch, or choose the original to roll back. The new pin includes an expected row count to catch incomplete writes. Old CSVs, event journals as references and pins lacking platform or scope metadata remain usable in their original modes. To update these selectively, first create a structured pin from a current complete watch.
+
 Version comparisons use one explicitly selected pin. When both watches have verified event collectors on the same platform, HarnessWatch compares numeric version metadata for the same app, component, profile, workload and public/local scope. A transition can appear even when the address or port changed. CLI and private review group the differences by app and version pair. The desktop shows the transition in the inspector and Inbox. Changes in destination, service labels, ownership labels and executable identity remain separate. A different version may be a rollback or a second installation. Timing cannot show that a version caused the change.
 
 Missing or ambiguous versions, shared hosts, unsupported identity methods and incompatible pins cannot establish a transition. Separate coverage warnings still apply. Signals from logs and caches remain independent because they may come from another installation. No automatic version selection, approval or volume anomaly inference occurs.

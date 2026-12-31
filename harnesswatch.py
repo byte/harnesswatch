@@ -1190,6 +1190,8 @@ def main():
     export = p.add_mutually_exclusive_group()
     export.add_argument("--pin", type=Path, help="pin a reviewed live report as a read-only baseline")
     export.add_argument("--share", type=Path, help="write event counts only, never upload")
+    p.add_argument("--accept-change", action="append", default=[], metavar="ID",
+                   help="with --review and --baseline, include a previewed change in a new --pin")
     p.add_argument("--workload", default="unspecified", help="short workload label without paths")
     p.add_argument("--profile", default="unspecified", help="short network profile name")
     mode.add_argument("--preview-catalog", type=Path, help="validate and preview an offline service catalog")
@@ -1236,9 +1238,14 @@ def main():
         p.error("--chrome-default requires a live diagnostic watch or --scan")
     if (args.pin or args.share) and not args.review:
         p.error("--pin and --share require --review")
-    if args.review and (args.save or args.baseline or args.context or args.reveal_titles
+    if args.accept_change and not (args.review and args.baseline and args.pin):
+        p.error("--accept-change requires --review FILE --baseline OLD --pin NEW")
+    if args.review and args.baseline and (args.share or args.preview_rules or args.upload_alert
+                                        or (args.pin and not args.accept_change)):
+        p.error("preview with --review FILE --baseline OLD, then add --accept-change ID --pin NEW")
+    if args.review and (args.save or args.context or args.reveal_titles
                         or args.network_only or args.include_local or args.capabilities or args.fields):
-        p.error("review is offline and accepts only --pin or --share")
+        p.error("review is offline and cannot collect live traffic or inspect local diagnostics")
     if args.include_local and (args.scan or args.replay or args.prepare):
         p.error("--include-local requires live observation")
     adapter = None
@@ -1401,7 +1408,8 @@ def execute(args, adapter, audit, desktop=None):
                 print("Preview rules unavailable or invalid. No policy applied.", file=sys.stderr)
                 return 1
         if args.review:
-            reports.review(args.review, args.pin, args.share, simulation, uploads)
+            reports.review(args.review, args.pin, args.share, simulation, uploads,
+                           baseline=args.baseline, choices=args.accept_change)
             return 0
         catalog = services.load(args.catalog) if args.catalog else {}
         comparison = reports.Comparison(args)
@@ -1475,7 +1483,8 @@ def execute(args, adapter, audit, desktop=None):
                 "process collector", "incomplete live", "oversized nettop")):
             reason = str(exc)
         elif isinstance(exc, FileExistsError):
-            reason = "report already exists, choose a new --save filename"
+            reason = ("output already exists, choose a new filename" if args.review else
+                      "report already exists, choose a new --save filename")
         print(f"Monitor stopped ({reason}). Check access and input format.", file=sys.stderr)
         return 1
     finally:
