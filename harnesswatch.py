@@ -165,6 +165,9 @@ class Monitor:
         if hint:
             msg += f" | historical match only: {hint}"
         extra = {}
+        if proto.startswith("udp"):
+            extra.update(peer_may_be_cached=True, counter_scope="socket")
+            msg += " | UDP address may be cached, bytes cover the socket"
         if sampled_flow is not None:
             extra["sampled_flow"] = sampled_flow
         if recorded:

@@ -371,6 +371,22 @@ Regressions cover reversed cache batches, unrelated files, older reports with on
 
 `python3 -Bu verify_privacy.py` passed six denied outbound controls, 68 real first sightings in the IP-restricted CLI, private pinning, counts export, overwrite refusal and malformed replay. Its separate audited diagnostic scan found eight historical groups with no notices. Regression cases cover simultaneous flows, reversed order and time zones, unknown and zero readings, UDP re-use, interrupted intervals, invalid counters and contradictory peer identity.
 
+## UDP destination accuracy
+
+`python3 -Bu verify_sendto.py` uses six real loopback sockets with independent receivers. Each receiver checked the data and sender port. The first five bytes went to A, the next seven and eleven to B. The helper reported cumulative sent counters of 5, 12 and 23 in every case.
+
+| Socket type | IPv4 address reported | IPv6 address reported |
+|---|---|---|
+| Unbound sendto | A, A, A | unknown, unknown, unknown |
+| Pre-bound sendto | unknown, unknown, unknown | unknown, unknown, unknown |
+| Connected, then reconnected | A, B, B | A, B, B |
+
+A separate numeric nettop snapshot of the test process found all six socket rows. Only the two connected sockets showed B. No system settings, packet capture or interception were used. The unconnected IPv6 destination is unavailable in these observations. Even a populated IPv4 address can be stale.
+
+This is consistent with Apple's [IPv6 output path](https://github.com/apple-oss-distributions/xnu/blob/xnu-10063.141.1/bsd/netinet6/udp6_output.c#L265-L293) using the datagram's address directly, while [IPv4 with an unallocated port](https://github.com/apple-oss-distributions/xnu/blob/xnu-10063.141.1/bsd/netinet/udp_usrreq.c#L1753-L1780) temporarily connects and [disconnects](https://github.com/apple-oss-distributions/xnu/blob/xnu-10063.141.1/bsd/netinet/udp_usrreq.c#L2088-L2095). [Disconnect can cache a peer](https://github.com/apple-oss-distributions/xnu/blob/xnu-10063.141.1/bsd/netinet/in_pcb.c#L1934-L1944) for the [network statistics descriptor](https://github.com/apple-oss-distributions/xnu/blob/xnu-10063.141.1/bsd/net/ntstat.c#L2093-L2140). This source interpretation is specific to the tested Darwin generation.
+
+All 12 transfer changes had socket scope without a datagram recipient. Private review keeps unknown UDP counters visible and groups socket readings separately from endpoint sightings. The 95 affected tests passed. `verify_stop.py` independently confirmed the two held-socket bytes, 1,000/1,000 burst bytes and removals, and two deadline bytes. All three CLI reviews matched the socket aggregates.
+
 ## Sampled lifecycles
 
 A six-header `--backend sampled --network-only --seconds 6 --save` watch of the running installations recorded 60 FIRST observations (25 Codex, 27 Amp, 3 Claude, 5 Antigravity), ten unique PEER notices, 22 TRANSFER changes and three estimated END events. The last header interval was 1,009 ms. Each app's sent and received growth reconciled with its changes. Review and pin counted 60 sightings, without adding the ten peer notices again. There were no GAP events. The check establishes internal consistency for observed samples only. It provides no evidence about sockets between samples.

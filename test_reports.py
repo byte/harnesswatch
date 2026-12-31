@@ -71,10 +71,26 @@ class ReportTests(unittest.TestCase):
             reports.review(self.file)
         output = out.getvalue()
         self.assertIn("without a single confirmed peer\n  Observed growth | sent 107 B", output)
-        self.assertIn("growth | sent unknown | received unknown", output)
+        self.assertIn("udp4 | socket readings | address observed | datagram recipients unknown", output)
+        self.assertNotIn("growth | sent", output.partition("1.1.1.1 443")[2])
         self.assertIn("growth | sent 0 B | received 1 B", output)
         self.assertIn("continued sockets skipped 1", output)
         self.assertNotIn("sent 12 B", output)
+
+    def test_review_keeps_missing_udp_peer_readings_out_of_pins(self):
+        unknown = dict(schema=1, source="events", session="s", time=self.row["time"],
+                       app="Amp", event="UNKNOWN", protocol="udp6", flow=1,
+                       first_sent=5, first_received=0, destination_known=False)
+        other = dict(unknown, event="TRANSFER", sent_delta=18, received_delta=0)
+        rows = [self.row, unknown, other, dict(other, event="END")]
+        self.file.write_text("".join(json.dumps(r) + "\n" for r in rows))
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            reports.review(self.file, pin=self.pin)
+        self.assertIn("Amp udp6 | socket readings | peer unavailable", out.getvalue())
+        self.assertIn("first sight | sent 5 B", out.getvalue())
+        self.assertIn("growth | sent 18 B", out.getvalue())
+        self.assertNotIn("Amp", self.pin.read_text())
+        self.assertIn("growth | sent unknown | received unknown", out.getvalue())
 
     def test_review_rejects_wrong_peer_and_invalid_counters(self):
         first = dict(self.row, flow=1)

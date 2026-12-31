@@ -50,7 +50,9 @@ def capabilities(mode, observed=(), ready=False, diagnostics=True):
         "inspection": cell("unavailable", "no plaintext interception"),
     }
     for name in ("tcp4", "tcp6", "udp4", "udp6"):
-        result[name] = feature(name, "socket with remote address")
+        reason = ("reported socket address may be cached, datagram peer unknown"
+                  if name.startswith("udp") else "socket with remote address")
+        result[name] = feature(name, reason)
     for name in ("hold", "deny", "retry", "terminate"):
         result[name] = cell("unavailable", "observation only")
     return result

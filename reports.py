@@ -594,6 +594,8 @@ def review(path, pin=None, share=None):
     peers = {}
     counters = {}
     unassigned = {}
+    udp = {}
+    unknown = {}
     active = {}
     sessions = set()
     sources = set()
@@ -654,8 +656,26 @@ def review(path, pin=None, share=None):
         ref = session, flow
         if kind == "GAP" and "interrupted" in row:
             active = {k: v for k, v in active.items() if k[0] != session}
-        if kind == "TRANSFER" and (row.get("counter_scope") == "socket"
-                                   or row.get("destination_known") is False or ref not in active):
+            unknown = {k: v for k, v in unknown.items() if k[0] != session}
+        if kind == "UNKNOWN" or (kind == "TRANSFER" and ref in unknown):
+            app, proto = row["app"], row["protocol"]
+            if app not in APPS or proto not in ("udp", "udp4", "udp6"):
+                raise ValueError("invalid report UDP identity")
+            if kind == "UNKNOWN":
+                if ref in active or ref in unknown:
+                    raise ValueError("invalid report overlapping flow")
+                if flow is not None:
+                    unknown[ref] = app, proto
+            elif unknown[ref] != (app, proto):
+                raise ValueError("invalid report UDP identity")
+            udp.setdefault((app, proto, "peer unavailable"), PeerBytes()).record(row)
+            continue
+        if kind == "END":
+            unknown.pop(ref, None)
+        socket_only = row.get("counter_scope") == "socket" or row.get("destination_known") is False
+        if kind == "TRANSFER" and (ref not in active or "next_flow" in row or
+                                   (socket_only and ("ip" in row or
+                                    not peers[active[ref]]["protocol"].startswith("udp")))):
             app = row["app"]
             if app not in APPS:
                 raise ValueError("invalid report app")
@@ -703,7 +723,10 @@ def review(path, pin=None, share=None):
         if not isinstance(chain, list) or any(p not in APPS for p in chain):
             raise ValueError("invalid report parent")
         if token not in peers:
-            counters[token] = PeerBytes()
+            if proto.startswith("udp"):
+                counters[token] = udp.setdefault((app, proto, "address observed"), PeerBytes())
+            else:
+                counters[token] = PeerBytes()
             peers[token] = dict(values, first=stamp, last=stamp, count=0, parents=chain,
                                 confidence=label(identity.get("confidence") or "unknown"),
                                 method=label(dest.get("method") or "unknown"),
@@ -715,7 +738,7 @@ def review(path, pin=None, share=None):
         entry["count"] += 1
         counters[token].record(row)
         if kind == "FIRST" and flow is not None:
-            if ref in active:
+            if ref in active or ref in unknown:
                 raise ValueError("invalid report overlapping flow")
             active[ref] = token
     if not counts:
@@ -740,9 +763,12 @@ def review(path, pin=None, share=None):
         times[kind, app, summary].show()
     if omitted:
         print("GAP | evidence summary limit reached | omitted rows", omitted)
-    if peers or unassigned:
+    if peers or unassigned or udp:
         print("Socket bytes | first readings can predate capture or repeat after gaps. "
               "Growth covers measured changes only. Neither establishes payload or receipt.")
+    for (app, proto, visibility), values in sorted(udp.items()):
+        print(app, proto, "| socket readings |", visibility, "| datagram recipients unknown")
+        print(values.describe())
     for app, values in sorted(unassigned.items()):
         print(app, "| growth without a single confirmed peer")
         print(values.describe(growth_only=True))
@@ -751,7 +777,10 @@ def review(path, pin=None, share=None):
         item["last"] = item["last"].isoformat()
         print(item["app"], item["protocol"], item["ip"], item["port"],
               "| first sightings", item["count"], "|", item["first"], "through", item["last"])
-        print(counters[token].describe())
+        if item["protocol"].startswith("udp"):
+            print("  UDP address may be cached. Socket bytes are shown separately.")
+        else:
+            print(counters[token].describe())
         print("  Owner", item["component"] or "unknown", item["confidence"],
               "| version", item["version"] or "unknown", "| known parents", item["parents"],
               "| image ID", "observed" if item["image"] else "unavailable",

@@ -54,6 +54,22 @@ class EventTests(unittest.TestCase):
         self.assertNotIn("ATTEMPT", self.kinds())
         self.assertEqual(self.kinds().count("FIRST"), 1)
 
+    def test_udp_unchanged_address_cannot_identify_a_datagram(self):
+        self.f.accept(row(proto="UDP", tx=5))
+        self.f.accept(row(proto="UDP", tx=23))
+        first, = [d for k, d in self.events if k == "FIRST"]
+        transfer, = [d for k, d in self.events if k == "TRANSFER"]
+        self.assertTrue(first["peer_may_be_cached"])
+        self.assertEqual(transfer["flow"], first["flow"])
+        self.assertEqual(transfer["sent_delta"], 18)
+        self.assertEqual(transfer["counter_scope"], "socket")
+        self.assertFalse(transfer["destination_known"])
+        self.assertNotIn("ip", transfer)
+        self.assertNotIn("port", transfer)
+        self.f.accept(row(proto="UDP", port=0, tx=30))
+        unknown, = [d for k, d in self.events if k == "UNKNOWN"]
+        self.assertTrue(unknown["counter_continuation"])
+
     def test_udp_counts_one_socket_across_peer_and_idle_changes(self):
         for port, tx in [(443, 5), (444, 12), (443, 23)]:
             self.f.accept(row(proto="UDP", port=port, tx=tx))

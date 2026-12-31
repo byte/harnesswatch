@@ -47,6 +47,13 @@ class Continuity:
                     missing_flows=None)
 
 
+def udp_measurement(fields):
+    """The kernel can keep an earlier sendto peer even as counters advance."""
+    fields.pop("ip", None)
+    fields.pop("port", None)
+    fields.update(counter_scope="socket", destination_known=False)
+
+
 class SampledFlows:
     """Compare adjacent samples only. A tuple is not a kernel socket ID."""
     def __init__(self, monitor):
@@ -113,6 +120,9 @@ class SampledFlows:
                       sample=self.sample, interval=self.interval, direction=None,
                       time_basis="sampled process timestamp", counter_scope="sampled tuple")
         label = f"sampled flow {flow} | {proto} {peer[0]} port {peer[1]}"
+        if proto.startswith("udp"):
+            fields.update(counter_scope="socket", peer_may_be_cached=True)
+            label += " | socket address may be cached"
         if not previous:
             owner = dict(component=component, confidence="inferred", method="sampled kernel path",
                          process=self.processes[process], lifetime="process start time",
@@ -122,6 +132,9 @@ class SampledFlows:
                               subject=owner, discontinuity=reset)
         elif old != (rx, tx):
             ds, dr = tx - old[1], rx - old[0]
+            if proto.startswith("udp"):
+                udp_measurement(fields)
+                label = f"sampled flow {flow} | {proto} socket only | datagram peer unknown"
             self.monitor.send("TRANSFER", app, f"{label} | sent {ds} B received {dr} B growth",
                               **fields, sent_delta=ds, received_delta=dr, discontinuity=False)
 
@@ -356,6 +369,7 @@ class Flows:
         owner = e["owner"]
         app = owner["app"]
         if not e["port"] or not e["ip"]:
+            continued = source in self.udp_previous
             self.udp_previous[source] = (None, None, None)
             if source in self.active and self.active[source]["peer"] is not None:
                 self.close(source, at, "peer no longer visible")
@@ -365,7 +379,7 @@ class Flows:
             counters = e["rx"], e["tx"]
             fields = dict(at=at, protocol=proto, source_sequence=e["seq"],
                           initial_inventory=bool(e["initial"]), interval=self.interval,
-                          time_basis="native callback", destination_known=False)
+                          time_basis="native callback", destination_known=False, counter_scope="socket")
             if source not in self.active:
                 self.serial += 1
                 self.counts["unknown"] += 1
@@ -374,7 +388,7 @@ class Flows:
                 self.monitor.loss("unknown UDP destination")
                 self.monitor.send("UNKNOWN", app, f"flow {self.serial} | {proto} sent, peer unavailable"
                                   f" | first sent counter {byte_count(e['tx'])}", flow=self.serial,
-                                  subject=self.subject(owner), first_sent=e["tx"],
+                                  subject=self.subject(owner), first_sent=e["tx"], counter_continuation=continued,
                                   first_received=e["rx"], **fields)
             item = self.active[source]
             item["last"] = e["at"]
@@ -425,6 +439,9 @@ class Flows:
                       source_sequence=e["seq"], interval=self.interval, initial_inventory=bool(e["initial"]),
                       direction="outbound" if e["state"] == "SynSent" or e["attempts"] else None)
         label = f"flow {token} | {proto} {peer[0]} port {peer[1]}"
+        if current["udp"]:
+            fields.update(counter_scope="socket", peer_may_be_cached=True)
+            label += " | socket address may be cached"
         if old is None:
             subject = self.subject(owner)
             if owner.get("exit_snapshot"):
@@ -481,6 +498,9 @@ class Flows:
                 self.monitor.send(event, app, label, **fields)
         if old and old != (rx, tx):
             dr, ds = delta(rx, old[0]), delta(tx, old[1])
+            if current["udp"]:
+                udp_measurement(fields)
+                label = f"flow {token} | {proto} socket only | datagram peer unknown"
             self.monitor.send("TRANSFER", app, label + f" | sent {byte_count(ds)} received {byte_count(dr)} growth",
                               **fields, sent_delta=ds, received_delta=dr,
                               discontinuity=dr is None or ds is None)
