@@ -10,7 +10,6 @@ import os
 from pathlib import Path
 import re
 import sqlite3
-import stat
 import subprocess
 import sys
 import threading
@@ -19,6 +18,7 @@ import uuid
 from urllib.parse import parse_qs, urlsplit
 
 import engine
+import localfiles
 import reports
 
 APPS = ("Claude", "Codex", "Amp", "Antigravity")
@@ -522,7 +522,12 @@ class Evidence:
         latest = {}
         incomplete = False
         try:
-            directory = os.open(folder, os.O_DIRECTORY | os.O_RDONLY | os.O_NOFOLLOW)
+            # Claude on macOS can use a relative Cache -> Cache.noindex link.
+            # Open the fixed sibling directly with the usual no-follow checks.
+            cache = folder.parent
+            if cache.is_symlink() and os.readlink(cache) == "Cache.noindex":
+                folder = self.claude / "Cache.noindex/Cache_Data"
+            directory = localfiles.directory(self.home, folder)
         except OSError:
             self.gap("Claude desktop cache unavailable", "Claude desktop cache")
             return
@@ -537,8 +542,8 @@ class Evidence:
                     continue
                 try:
                     with open(name, "rb", buffering=0, opener=open_entry) as f:
-                        current = os.fstat(f.fileno())
-                        if not stat.S_ISREG(current.st_mode) or signature(current) != sig:
+                        current = localfiles.regular(os.fstat(f.fileno()))
+                        if signature(current) != sig:
                             raise ValueError("cache entry replaced")
                         result = sift(f, self.reveal, self.detailed)
                         if signature(os.fstat(f.fileno())) != sig:
@@ -587,7 +592,7 @@ class Evidence:
             source = f"{app} log"
             try:
                 active = self.handles.get(path)
-                st = path.stat()
+                st = localfiles.metadata(self.home, path)
                 if active:
                     old = os.fstat(active.fileno())
                     if (old.st_dev, old.st_ino) != (st.st_dev, st.st_ino):
@@ -598,7 +603,7 @@ class Evidence:
                         self.send("GAP", "Monitor", f"{app} log rotated, later old-file writes may be missed")
                         active = None
                 if not active:
-                    active = path.open("rb", buffering=0)
+                    active = localfiles.reader(self.home, path, st)
                     self.handles[path] = active
                 self.read_log(active, path, app, pattern, label,
                               source not in self.ready or source in self.gaps)
@@ -634,13 +639,13 @@ class Evidence:
         path = self.home / ".codex/logs_2.sqlite"
         source = "Codex Statsig database"
         try:
-            st = path.stat()
+            st = localfiles.metadata(self.home, path)
             identity = (st.st_dev, st.st_ino)
             prior = self.db_id if self.db_identity == identity else None
             if self.db_worker is None:
                 self.db_worker = statsig.Worker()
             top, rows = statsig.read(path, prior, self.db_worker)
-            check = path.stat()
+            check = localfiles.metadata(self.home, path)
             if (check.st_dev, check.st_ino) != identity:
                 raise ValueError("database replaced during read")
         except (sqlite3.Error, subprocess.SubprocessError, OSError, ValueError):
@@ -658,26 +663,31 @@ class Evidence:
         folder = self.claude / "Local Storage/leveldb"
         source = "Claude local storage"
         try:
-            files = list(folder.iterdir())
+            directory = localfiles.directory(self.home, folder)
+            try:
+                files = [folder / name for name in os.listdir(directory)]
+            finally:
+                os.close(directory)
         except OSError:
             self.gap("Claude local storage unavailable", source)
             return
         historical = self.recover(source)
         incomplete = False
         for path in files:
-            if path.suffix not in (".log", ".ldb") or path.is_symlink():
+            if path.suffix not in (".log", ".ldb"):
                 continue
             try:
-                stat = path.stat()
-                sig = stat.st_ino, stat.st_mtime_ns, stat.st_size
+                info = localfiles.metadata(self.home, path)
+                sig = info.st_ino, info.st_mtime_ns, info.st_size
                 if self.tables.get(path) == sig:
                     continue
-                if stat.st_size > 16_777_216:
+                if info.st_size > 16_777_216:
                     incomplete = True
                     continue
-                with path.open("rb") as f:
+                with localfiles.reader(self.home, path, info) as f:
                     data = f.read(16_777_217)
-                if len(data) != stat.st_size:
+                    after = os.fstat(f.fileno())
+                if len(data) != info.st_size or signature(after) != signature(info):
                     raise ValueError("changed during scan")
                 keys = table_keys(data) if path.suffix == ".ldb" else (data,)
                 counts = collections.Counter(
@@ -702,7 +712,7 @@ class Evidence:
         for name in ("umber-finch.json", "umber-finch-2.json", "umber-finch-3.json"):
             path = self.claude / name
             try:
-                st = path.stat()
+                st = localfiles.metadata(self.home, path)
             except FileNotFoundError:
                 self.markers.pop(path, None)
                 self.ready.add(name)

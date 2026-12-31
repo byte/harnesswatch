@@ -29,6 +29,7 @@ class Tests(unittest.TestCase):
         self.events = []
         self.emit = lambda *a, **kw: self.events.append((a, kw))
         self.evidence = hw.Evidence(self.home, self.emit)
+        self.addCleanup(self.evidence.close)
 
     def test_name_and_bundle_matching(self):
         examples = {
@@ -118,6 +119,21 @@ class Tests(unittest.TestCase):
         self.assertEqual([a[0] for a, kw in self.events if kw.get("signal")], ["HISTORY", "CACHE"])
         with self.assertRaises(ValueError):
             list(macos._entries(bytes(72), 1))
+
+    def test_claude_cache_sibling_alias_does_not_allow_further_redirects(self):
+        folder = self.evidence.claude / "Cache.noindex/Cache_Data"
+        folder.mkdir(parents=True)
+        (folder / "entry_0").write_bytes(pixel())
+        alias = self.evidence.claude / "Cache"
+        alias.symlink_to("Cache.noindex")
+        self.evidence.pixels()
+        folder.parent.rename(self.evidence.claude / "other")
+        folder.parent.symlink_to("other")
+        self.evidence.pixels()
+        alias.unlink()
+        alias.symlink_to("other")
+        self.evidence.pixels()
+        self.assertEqual([a[0] for a, kw in self.events], ["HISTORY", "GAP"])
 
     def test_replaced_cache_entry_cannot_redirect_reads(self):
         from unittest.mock import patch

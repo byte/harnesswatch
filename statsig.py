@@ -13,10 +13,16 @@ import time
 def aggregate(path, previous):
     db = sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=0.25)
     try:
+        deadline = time.monotonic() + 8
+        db.set_progress_handler(lambda: int(time.monotonic() > deadline), 10000)
         db.execute("PRAGMA query_only=ON")
         db.execute("PRAGMA trusted_schema=OFF")
         db.execute("BEGIN")
+        if db.execute("SELECT type FROM sqlite_master WHERE name='logs'").fetchone() != ("table",):
+            raise ValueError("invalid diagnostic table")
         top = db.execute("SELECT coalesce(max(id),0) FROM logs").fetchone()[0]
+        if type(top) is not int or top < 0:
+            raise ValueError("invalid diagnostic cursor")
         start = previous if previous is not None and previous <= top else 0
         # Match logger targets directly. Never inspect transcript excerpts
         # or print query parameters from the diagnostic database.
@@ -109,19 +115,28 @@ class Worker:
             raise
 
 
-def read(path, previous, worker=None):
-    # Read-only SQLite can still create or update auxiliary files in WAL mode.
-    # An OS write denial covers check/open races and shared-memory writes.
-    with path.open("rb") as src:
+def checked_aggregate(path, previous):
+    # Opening and closing a separate descriptor can release POSIX locks
+    # held in the same process. Check the header inside the worker too.
+    import localfiles
+    home = path.parent.parent
+    with localfiles.reader(home, path, localfiles.metadata(home, path)) as src:
         header = src.read(20)
-    if header[18:20] == b"\x01\x01":
-        return aggregate(path, previous)
-    if header[18:20] != b"\x02\x02":
+    if header[18:20] == b"\x02\x02":
+        if sys.platform != "darwin":
+            raise ValueError("WAL sandbox unavailable")
+        for suffix in ("-wal", "-shm"):
+            localfiles.metadata(home, Path(str(path) + suffix))
+    elif header[18:20] != b"\x01\x01":
         raise ValueError("unknown SQLite format")
-    for suffix in ("-wal", "-shm"):
-        sidecar = Path(str(path) + suffix)
-        if not sidecar.is_file() or sidecar.is_symlink():
-            raise ValueError("missing WAL sidecar")
+    return aggregate(path, previous)
+
+
+def read(path, previous, worker=None):
+    if sys.platform != "darwin":
+        return checked_aggregate(path, previous)
+    # On macOS keep rollback journals under the same worker restrictions.
+    # SQLite reopens by path and the format can change after the header read.
     if worker is not None:
         return worker.query(path, previous)
     one_shot = Worker()
@@ -132,6 +147,9 @@ def read(path, previous, worker=None):
 
 
 if __name__ == "__main__":
+    # -I excludes the application directory. Only add the resolved script
+    # directory after the standard library, never the working directory.
+    sys.path.append(str(Path(__file__).resolve().parent))
     path = Path(sys.argv[1])
     if sys.argv[2] == "--worker":
         # Only a numeric cursor crosses stdin. EOF closes the worker on
@@ -139,6 +157,6 @@ if __name__ == "__main__":
         while line := sys.stdin.buffer.readline(32):
             if not line.endswith(b"\n") or not line.strip().isdigit():
                 raise SystemExit(2)
-            print(json.dumps(aggregate(path, int(line))), flush=True)
+            print(json.dumps(checked_aggregate(path, int(line))), flush=True)
     else:
-        print(json.dumps(aggregate(path, int(sys.argv[2]))))
+        print(json.dumps(checked_aggregate(path, int(sys.argv[2]))))

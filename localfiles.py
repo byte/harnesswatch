@@ -1,0 +1,52 @@
+"""Read-only Darwin evidence access below the current user's home directory."""
+import os
+import stat
+
+
+def directory(home, folder):
+    parts = folder.relative_to(home).parts
+    if ".." in parts:
+        raise OSError("invalid evidence directory")
+    flags = os.O_DIRECTORY | os.O_RDONLY | os.O_NOFOLLOW
+    fd = os.open(home, flags)
+    try:
+        for part in parts:
+            child = os.open(part, flags, dir_fd=fd)
+            os.close(fd)
+            fd = child
+        return fd
+    except BaseException:
+        os.close(fd)
+        raise
+
+
+def regular(info):
+    if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid():
+        raise OSError("unsupported evidence file")
+    return info
+
+
+def metadata(home, path):
+    parent = directory(home, path.parent)
+    try:
+        return regular(os.stat(path.name, dir_fd=parent, follow_symlinks=False))
+    finally:
+        os.close(parent)
+
+
+def reader(home, path, expected):
+    # Nonblocking protects the interval between stat and open if a FIFO
+    # replaces the observed file. Never consume bytes from a different inode.
+    parent = directory(home, path.parent)
+    try:
+        flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_NOCTTY
+        fd = os.open(path.name, flags, dir_fd=parent)
+    finally:
+        os.close(parent)
+    try:
+        if not os.path.samestat(regular(os.fstat(fd)), expected):
+            raise OSError("evidence file replaced")
+        return os.fdopen(fd, "rb", buffering=0)
+    except BaseException:
+        os.close(fd)
+        raise

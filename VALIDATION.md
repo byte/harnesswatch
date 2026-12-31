@@ -205,6 +205,14 @@ Run `python3 -B verify_udp.py` to alternate a single connected UDP sender betwee
 
 A separate stress run matched 60,000/60,000 one-byte connected IPv4 UDP sockets and all removals in 60.004 seconds (999.93/s). First counters totaled 46,512 bytes and subsequent growth was 13,488 bytes. There were no reported drops or remaining socket counters. The active set drained in 0.995 seconds. The longest heartbeat interval was 1.049 seconds. Peak RSS was 19.34 MiB for the verifier and 3 MiB for the helper.
 
+### Evidence file boundaries
+
+Tests exercised a FIFO in place of a log, linked files and parent directories, inode replacement, a database view substituted for a table, database contention, rotation, recovery and unchanged WAL sidecars. Moving the header read into the sandboxed worker kept the test writer's exclusive lock intact. An initial strict cache directory check lost Claude evidence on this installation because Cache linked to its sibling Cache.noindex. The reader reported the gap. Opening the fixed sibling directly restored coverage. Tests reject further redirects.
+
+After that correction a 32-second watch observed 59 flows across all four apps, matched all 11 independently sampled public TCP peers, and produced six Claude and four Codex signal records with no coverage notices. Eight records were historical and two came from new log evidence. This does not identify the peer that carried the associated request.
+
+Before these reader changes a 65.46-second profile saw 86 flows and no gaps. The Claude cache reader used 1.562 CPU seconds on startup and 71.15–78.91 ms per incremental scan (six samples). Even the incremental scans alone account for about 0.75% of a core at ten-second cadence. This is a short diagnostic profile, not an idle qualification.
+
 ### Interrupted reporting and provider loss
 
 Run `python3 -B verify_recovery.py` after preparing the helper. On the test Mac a 4 KiB file size limit in the disposable child caused a real short write, without exhausting the host filesystem. Two complete rows survived. The console issued one warning and continued through totals. A separate watch terminated its own helper after a real heartbeat. It announced the provider exit, retained 80 complete rows, printed totals and did not downgrade to sampling. Both exited with status 1, allowed offline preview and rejected pinning and counts export. This exercises failed writes and process interruption. Physical disk failure, OS sleep and permission revocation remain untested.
@@ -219,7 +227,7 @@ A healthy 32-second session recorded 83 flows across all four apps and matched a
 - A separate network-only run tracked 354 flows over 604.8 seconds while other loopback tests were active. The command used 84.38 user and 26.20 system CPU seconds and peaked at about 68 MiB RSS as reported by macOS time. This includes startup and compilation. It overlapped the deliberately short process test, and the older helper flagged 49 identity gaps. It was a busy workload, so the proposed idle CPU budget remains unverified.
 - A sampled fallback run recorded 847 socket rows over 16 headers. Across 12 first peers, p50/p95/p99 time from header receipt to notification dispatch was 168/173/173 ms. Header cadence was 996/1179/1179 ms. This omits connections entirely between samples. No sampled completeness claim follows.
 - Pausing a dedicated helper for 6.25 seconds produced a delayed-heartbeat notice and a recovery. The reader continues draining during the grace period and fails if an active source has no heartbeat for 30 seconds.
-- The local regression suite includes 75 tests for the CLI, source failure, process identity, flow state, counters, report permissions, baseline comparisons, cache and WAL evidence, privacy and replay.
+- The local regression suite includes 79 tests for the CLI, source failure, process identity, flow state, counters, report permissions, baseline comparisons, cache and WAL evidence, privacy and replay.
 
 ## Boundaries
 

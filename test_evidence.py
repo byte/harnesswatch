@@ -1,3 +1,4 @@
+import os
 import sqlite3
 import sys
 import tempfile
@@ -26,6 +27,41 @@ class EvidenceTests(unittest.TestCase):
         self.events = []
         self.reader = hw.Evidence(self.home, lambda *a, **kw: self.events.append(a))
         self.addCleanup(self.reader.close)
+
+    def test_linked_evidence_and_fifo_are_skipped_then_recover(self):
+        log = self.home / ".cache/amp/logs/cli.log"
+        log.parent.mkdir(parents=True)
+        target = self.home / "CANARY"
+        target.write_text('{"message":"Failed to send telemetry"}\n')
+        log.symlink_to(target)
+        self.reader.logs()
+        log.unlink()
+        os.mkfifo(log)
+        self.reader.logs()
+        log.unlink()
+        log.write_bytes(target.read_bytes())
+        self.reader.logs()
+        self.assertEqual([a[0] for a in self.events if a[1] == "Amp"], ["HISTORY"])
+        self.assertNotIn("CANARY", str(self.events))
+        self.assertEqual([a[0] for a in self.events if a[2].startswith("Amp log")],
+                         ["GAP", "RECOVER"])
+
+    def test_parent_redirect_and_file_swap_are_refused(self):
+        import localfiles
+        folder = self.home / "other"
+        folder.mkdir()
+        log = folder / "language_server.log"
+        log.write_text("client.go:93] Clearcut responded with HTTP code: 202 CANARY\n")
+        redirected = self.home / "Library/Logs/Antigravity"
+        redirected.parent.mkdir(parents=True)
+        redirected.symlink_to(folder)
+        self.reader.logs()
+        self.assertFalse(any(a[1] == "Antigravity" for a in self.events))
+        before = localfiles.metadata(self.home, log)
+        log.rename(log.with_suffix(".old"))
+        log.touch()
+        with self.assertRaises(OSError):
+            localfiles.reader(self.home, log, before)
 
     def test_late_history_rotation_recovery_and_second_outage(self):
         log = self.home / ".cache/amp/logs/cli.log"
@@ -85,6 +121,23 @@ class EvidenceTests(unittest.TestCase):
         db.execute("INSERT INTO logs(ts,target,level,feedback_log_body) VALUES(1,?,'DEBUG',?)",
                    ("statsig_client::adapters::event_logging::http_event_logging_adapter",
                     "received Statsig event logging response status=202 SECRET"))
+
+    def test_database_schema_and_path_drift_are_not_evidence(self):
+        path, db = self.database()
+        self.insert(db)
+        db.commit()
+        db.execute("ALTER TABLE logs RENAME TO CANARY")
+        db.execute("CREATE VIEW logs AS SELECT * FROM CANARY")
+        db.commit()
+        self.reader.statsig()
+        self.assertEqual([a[0] for a in self.events], ["GAP"])
+        db.close()
+        moved = path.with_suffix(".old")
+        path.rename(moved)
+        path.symlink_to(moved)
+        self.reader.statsig()
+        self.assertEqual([a[0] for a in self.events], ["GAP"])
+        self.assertNotIn("CANARY", str(self.events))
 
     def test_replaced_locked_and_truncated_database(self):
         path, db = self.database()
