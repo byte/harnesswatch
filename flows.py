@@ -450,13 +450,17 @@ class Flows:
         owner = e["owner"]
         app = owner["app"]
         if not e["port"] or not e["ip"]:
-            continued = source in self.udp_previous
-            self.udp_previous[source] = (None, None, None)
-            if source in self.active and self.active[source]["peer"] is not None:
-                self.close(source, at, "peer no longer visible")
+            prior = self.udp_previous.get(source)
+            continued = prior is not None
+            self.udp_previous[source] = (None, e["rx"], e["tx"])
             proto = "udp"
             if e["ip"]:
                 proto += str(ipaddress.ip_address(e["ip"]).version)
+            previous = self.active.get(source)
+            if previous and previous["peer"] is not None:
+                self.close(source, at, "peer no longer visible")
+            elif previous and previous["protocol"] != proto:
+                self.close(source, at, "UDP address family changed or unavailable")
             counters = e["rx"], e["tx"]
             fields = dict(at=at, protocol=proto, source_sequence=e["seq"],
                           initial_inventory=bool(e["initial"]), interval=self.interval,
@@ -464,24 +468,27 @@ class Flows:
             if source not in self.active:
                 self.serial += 1
                 self.counts["unknown"] += 1
+                # An estimated idle end or a family change can split one
+                # addressless socket. Only bridge readings from that same scope.
+                before = prior[1:] if prior and prior[0] is None and prior[1:] != (None, None) else counters
                 self.active[source] = dict(token=self.serial, app=app, peer=None, counter=None,
-                                           udp=True, last=e["at"], counters=counters)
+                                           udp=True, last=e["at"], counters=before, protocol=proto)
                 self.monitor.loss("unknown UDP destination")
-                self.monitor.send("UNKNOWN", app, f"flow {self.serial} | {proto} sent, peer unavailable"
-                                  f" | first sent counter {byte_count(e['tx'])}", flow=self.serial,
-                                  subject=self.subject(owner), first_sent=e["tx"], counter_continuation=continued,
-                                  first_received=e["rx"], **fields)
+                self.monitor.send_missing_udp(
+                    "UNKNOWN", app, f"flow {self.serial} | {proto} sent, peer unavailable"
+                    f" | {'continued' if continued else 'first'} sent counter {byte_count(e['tx'])}", flow=self.serial,
+                    subject=self.subject(owner), first_sent=e["tx"], counter_continuation=continued,
+                    first_received=e["rx"], **fields)
             item = self.active[source]
             item["last"] = e["at"]
             if item["counters"] != counters:
                 rx, tx = item["counters"]
                 dr, ds = delta(e["rx"], rx), delta(e["tx"], tx)
                 item["counters"] = counters
-                self.monitor.send("TRANSFER", app,
-                                  f"flow {item['token']} | {proto} peer unavailable | "
-                                  f"sent {byte_count(ds)} received {byte_count(dr)} growth", flow=item["token"],
-                                  sent_delta=ds, received_delta=dr, **fields,
-                                  discontinuity=dr is None or ds is None)
+                self.monitor.send_missing_udp(
+                    "TRANSFER", app, f"flow {item['token']} | {proto} peer unavailable | "
+                    f"sent {byte_count(ds)} received {byte_count(dr)} growth", flow=item["token"],
+                    sent_delta=ds, received_delta=dr, **fields, discontinuity=dr is None or ds is None)
             return
         addr = ipaddress.ip_address(e["ip"])
         addr = getattr(addr, "ipv4_mapped", None) or addr
@@ -512,6 +519,9 @@ class Flows:
         if current["udp"]:
             if old is None:
                 prior = self.udp_previous.get(source)
+                if prior and prior[0] is None:
+                    # Never carry addressless or filtered traffic into peer totals.
+                    prior = (None, None, None)
             self.udp_previous[source] = token, rx, tx
         self.monitor.observe(at, app, owner["process"], proto, token, peer, rx, tx,
                              owner["component"], prior[1:] if prior else None)

@@ -73,6 +73,17 @@ def run():
                               or r.get("destination_known") is not False for r in growth)):
             raise RuntimeError("ambiguous datagram attributed to a peer")
         print("Socket changes without datagram attribution", len(growth))
+        monitor.summary()
+        missing = [r for kind, r in records if kind == "STATUS" and r.get("socket_peer_missing")]
+        if len(missing) > 1 or any("ip" in r or "port" in r for r in missing):
+            raise RuntimeError("ambiguous UDP summary")
+        missing_bytes = sum((r["initial_sent"] or 0) + (r["sent_growth"] or 0) for r in missing)
+        visible_bytes = sum(monitor.initial.values()) + sum(monitor.traffic.values())
+        # Only these controlled sockets have known zero starting counters.
+        if missing_bytes + visible_bytes != len(cases) * sum(sizes):
+            raise RuntimeError("socket observations do not reconcile with receiver bytes")
+        print("Receiver bytes on sockets with a reported peer", visible_bytes,
+              "without a reported peer", missing_bytes)
 
 
 if __name__ == "__main__":

@@ -204,7 +204,18 @@ def evidence_text(s):
     return lines
 
 
-def alert_text(alert, peers=None):
+def udp_text(app, missing, totals):
+    label = "Peer unavailable" if missing else "Socket address may be cached"
+    return [f"{app}   /   UDP sockets   ·   {label}",
+            f"First readings   Sent {size(totals['initial_sent'])}   Received {size(totals['initial_received'])}",
+            f"Observed growth   Sent {size(totals['sent_growth'])}   Received {size(totals['received_growth'])}",
+            f"Interrupted or missing readings {totals['incomplete_counter_observations']:,}"
+            f"   ·   Continued readings skipped {totals['continued_readings']:,}",
+            "All matching sockets this watch. First readings can predate capture or repeat after a gap.",
+            "Local traffic is possible. These counters cannot identify a datagram recipient or confirm delivery."]
+
+
+def alert_text(alert, peers=None, udp=None):
     action, totals = [], []
     if alert.target:
         view, key = alert.target
@@ -215,6 +226,10 @@ def alert_text(alert, peers=None):
                           *peer_totals(peer)]
             else:
                 totals = ["Endpoint totals no longer retained."]
+        if view == "Coverage" and key and udp and key[0] == "udp":
+            values = udp.get((alert.app, True))
+            if values:
+                totals = udp_text(alert.app, True, values)
         detail = {"Connections": "all observed owners at this endpoint",
                   "Evidence": "this local evidence group", "Coverage": "session coverage"}[view]
         action.append("Return or double-click to open " + detail + ".")
@@ -512,6 +527,8 @@ class Dashboard:
             view, key = alert.target
             if view == "Coverage":
                 self.switch(view)
+                if key:
+                    self.select_row(key)
                 return
             if view == "Evidence":
                 # Match the exact redacted group, never a peer observed near its timestamp.
@@ -521,7 +538,7 @@ class Dashboard:
                 self.app = alert.app
                 self.changes.set(False)
                 self.switch(view)
-                if not self.select_evidence(key):
+                if not self.select_row(key):
                     self.switch("Inbox")
                     self.note.configure(text="This evidence group is no longer retained. See the original alert.")
                 return
@@ -637,9 +654,9 @@ class Dashboard:
         self.app = ALL
         self.changes.set(False)
         self.search.set("")
-        self.select_evidence(hidden[0])
+        self.select_row(hidden[0])
 
-    def select_evidence(self, key):
+    def select_row(self, key):
         match = next((item for item, (ref, _) in self.details.items() if ref == key), None)
         if not match:
             return False
@@ -765,8 +782,13 @@ class Dashboard:
                 if self.app not in (ALL, alert.app) and alert.app != "Monitor":
                     continue
                 cells = (alert.app, alert.reason, alert.count, stamp(alert.last))
-                yield alert.number, cells, "issue" if alert.important else "", lambda a=alert: alert_text(a, peers)
+                yield alert.number, cells, "issue" if alert.important else "", lambda a=alert: alert_text(a, peers, data["udp"])
         else:
+            for (app, missing), totals in sorted(data["udp"].items()):
+                lines = udp_text(app, missing, totals)
+                state = "No peer" if missing else "Socket only"
+                cells = (app + " UDP", state, lines[2])
+                yield ("udp", app, missing), cells, "issue" if missing else "", lambda lines=lines: lines
             for i, (when, kind, message) in enumerate(data["notices"]):
                 yield ("notice", when, i), (when, kind, message), "issue", (
                     lambda text=message, title=kind: [title, text])

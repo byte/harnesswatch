@@ -111,6 +111,7 @@ class Monitor:
         self.initial = collections.Counter()
         self.initial_received = collections.Counter()
         self.discontinuities = collections.Counter()
+        self.udp_missing = {}
         self.sockets = {}
         self.recent = set()
         self.observations = 0
@@ -221,6 +222,14 @@ class Monitor:
                   protocol=proto, component=component, first_sent=tx, first_received=rx,
                   counter_continuation=prior_socket is not None)
 
+    def send_missing_udp(self, kind, app, detail, **fields):
+        # The peer totals above have a narrower scope. An unavailable address
+        # might even be local, so keep these readings in their own group.
+        if app not in self.udp_missing:
+            self.udp_missing[app] = reports.PeerBytes()
+        self.udp_missing[app].record(dict(event=kind, **fields))
+        self.send(kind, app, detail, socket_peer_missing=True, **fields)
+
     def summary(self):
         for reason, n in self.losses.items():
             unit = "row" if n == 1 else "rows"
@@ -257,6 +266,11 @@ class Monitor:
                           incomplete_counter_observations=breaks)
             else:
                 self.send("STATUS", app, "No peer addresses observed in scope")
+        for app, counters in sorted(self.udp_missing.items()):
+            detail = " | ".join(line.strip() for line in counters.describe().splitlines())
+            self.send("STATUS", app, "UDP peer unavailable | separate from peer totals | " + detail
+                      + " | may include local traffic", counter_scope="socket", socket_peer_missing=True,
+                      **counters.snapshot())
 
 
 def source_time(raw):

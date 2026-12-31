@@ -138,6 +138,42 @@ class EventTests(unittest.TestCase):
         self.assertNotIn("ip", rows[0])
         self.assertFalse(rows[0]["destination_known"])
 
+    def test_addressless_udp_summary_tracks_idle_family_change_and_filtered_boundary(self):
+        e = dict(row(proto="UDP", port=0, tx=5), ip="::", rx=0)
+        self.f.accept(e)
+        self.f.accept(dict(kind="pulse", at=71, dropped=0))
+        self.f.accept(dict(e, at=72, tx=11))
+        self.f.accept(dict(e, at=73, tx=14, ip=""))
+        self.f.accept(dict(e, at=74, tx=1, ip=""))
+        self.f.accept(dict(e, at=75, tx=91, ip="127.0.0.1", port=44))
+        self.f.accept(dict(e, at=76, tx=100))
+        self.f.accept(dict(e, at=77, tx=108))
+        self.m.summary()
+        self.assertNotIn("TOTAL", self.kinds())
+        rows = [d for k, d in self.events if k == "STATUS" and d.get("socket_peer_missing")]
+        summary, = rows
+        self.assertEqual(summary["initial_sent"], 5)
+        self.assertEqual(summary["sent_growth"], 6 + 3 + 8)
+        self.assertEqual(summary["received_growth"], 0)
+        self.assertEqual(summary["incomplete_counter_observations"], 1)
+        self.assertEqual(summary["continued_readings"], 3)
+        self.assertEqual([d["protocol"] for k, d in self.events if k == "UNKNOWN"],
+                         ["udp6", "udp6", "udp", "udp6"])
+        self.assertTrue(all("ip" not in d and "port" not in d for _, d in self.events))
+        self.assertFalse(self.m.seen)
+
+    def test_missing_udp_summary_cannot_bridge_a_coverage_gap(self):
+        e = dict(row(proto="UDP", port=0, tx=5), ip="::", rx=None)
+        self.f.accept(e)
+        self.f.reset("test")
+        self.f.accept(dict(e, tx=15))
+        self.m.summary()
+        totals, = [d for k, d in self.events if k == "STATUS" and d.get("socket_peer_missing")]
+        self.assertEqual(totals["initial_sent"], 20)
+        self.assertIsNone(totals["sent_growth"])
+        self.assertIsNone(totals["initial_received"])
+        self.assertEqual(totals["incomplete_counter_observations"], 2)
+
     def test_exited_process_is_visible_but_cannot_enter_baseline(self):
         self.f.accept(dict(kind="unverified", id=88, at=40, seq=1, hint="Amp", proto="TCP"))
         self.assertIn("UNVERIFIED", self.kinds())

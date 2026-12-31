@@ -139,6 +139,30 @@ class DesktopTests(unittest.TestCase):
         self.assertEqual((peer.initial_sent, peer.sent, peer.attempted), (None, None, 3))
         self.assertEqual(self.session.snapshot()["unassigned"], {"OpenCode": 2})
 
+    def test_udp_coverage_and_inbox_keep_addressless_bytes_separate(self):
+        self.first(proto="udp4", first_sent=400, first_received=0)
+        self.send("TRANSFER", protocol="udp4", next_flow=2, sent_delta=333, received_delta=0)
+        self.send("UNKNOWN", protocol="udp6", flow=3, first_sent=5, first_received=None)
+        before = self.session.snapshot()
+        self.send("TRANSFER", protocol="udp6", flow=3, socket_peer_missing=True,
+                  sent_delta=18, received_delta=0, destination_known=False)
+        self.send("UNKNOWN", "Claude", protocol="udp6", flow=4, first_sent=888, first_received=0)
+        self.send("DECISION", protocol="udp4", outcome="blocked", ip="127.0.0.1", port=443)
+        self.send("TARGET", protocol="udp4", udp_attempted_bytes=123, ip="127.0.0.1", port=443)
+        data = self.session.snapshot()
+        self.assertEqual(len(data["udp"]), 3)
+        self.assertIsNone(before["udp"]["OpenCode", True]["sent_growth"])
+        self.assertEqual(data["udp"]["OpenCode", False]["sent_growth"], 333)
+        self.assertIsNone(self.peer().sent)
+        alert, = [a for a in data["alerts"] if a.reason == "Unknown destination" and a.app == "OpenCode"]
+        self.assertEqual(alert.target, ("Coverage", ("udp", "OpenCode", True)))
+        output = " ".join(dashboard.alert_text(alert, udp=data["udp"]))
+        for label in ("First readings   Sent 5 B", "Observed growth   Sent 18 B", "Received 0 B",
+                      "Peer unavailable", "Local traffic is possible"):
+            self.assertIn(label, output)
+        for other in ("127.0.0.1", "400 B", "333 B", "888 B", "123 B", "canary"):
+            self.assertNotIn(other, output)
+
     def test_cgroup_move_splits_process_view_only(self):
         for token in (4, 8, 4, None):
             self.send("TCP_IO", ip="127.0.0.1", port=443, protocol="tcp4", interval=2,

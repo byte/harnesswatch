@@ -210,6 +210,7 @@ class Session:
         self.gaps = self.evidence_gaps = self.unresolved = self.omitted = 0
         self.partial_logs = set()
         self.unassigned = Counter()
+        self.udp = {}
         self.checks = {}
         self.coverage = {}
         self.source = None
@@ -328,6 +329,15 @@ class Session:
                                target=("Coverage", ()))
                 self.notices.appendleft((stamp(row["time"]), "Changed", ", ".join(row["changes"])))
             return
+        # Group by harness and socket visibility, never by observed address.
+        # Windows decisions and Linux send attempts have no socket counters.
+        missing = kind == "UNKNOWN" or row.get("socket_peer_missing") is True
+        if (kind in ("UNKNOWN", "FIRST", "TRANSFER") and row.get("protocol") in ("udp", "udp4", "udp6")
+                and any(field in row for field in ("first_sent", "first_received", "sent_delta", "received_delta"))):
+            bucket = app, missing
+            if bucket not in self.udp:
+                self.udp[bucket] = reports.PeerBytes()
+            self.udp[bucket].record(row)
         if kind in ("GAP", "RECOVER", "UNVERIFIED", "UNKNOWN"):
             if kind == "GAP":
                 # A bounded or denied evidence read cannot invalidate TCP
@@ -341,8 +351,9 @@ class Session:
                 message = row["detail"][:400]
                 self.inbox.add(row, "Coverage gap", message, (message,), important=True, target=("Coverage", ()))
             elif kind in ("UNKNOWN", "UNVERIFIED"):
+                target = ("udp", app, True) if kind == "UNKNOWN" and (app, True) in self.udp else ()
                 self.inbox.add(row, "Unknown destination" if kind == "UNKNOWN" else "Unverified owner",
-                               important=True, target=("Coverage", ()))
+                               important=True, target=("Coverage", target))
             self.gaps += int(kind == "GAP")
             self.unresolved += int(kind in ("UNVERIFIED", "UNKNOWN"))
             if "interrupted" in row or (kind == "GAP" and "interval" in row and "missing_flows" in row):
@@ -481,4 +492,4 @@ class Session:
                         **self.inbox.snapshot(), peers=[replace(p) for p in self.peers.values()],
                         signals=list(self.signals.values()), notices=list(self.notices),
                         coverage=coverage, checks=self.checks, partial_logs=frozenset(self.partial_logs),
-                        unassigned=dict(self.unassigned))
+                        unassigned=dict(self.unassigned), udp={k: v.snapshot() for k, v in self.udp.items()})

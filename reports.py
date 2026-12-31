@@ -1040,6 +1040,12 @@ class PeerBytes:
         if incomplete or row.get("discontinuity"):
             self.incomplete += 1
 
+    def snapshot(self):
+        """Detach aggregate measurements from a live reader without exposing any peer."""
+        return dict(initial_sent=self.values.get("first_sent"), initial_received=self.values.get("first_received"),
+                    sent_growth=self.values.get("sent_delta"), received_growth=self.values.get("received_delta"),
+                    incomplete_counter_observations=self.incomplete, continued_readings=self.continued)
+
     def describe(self, growth_only=False):
         def size(field):
             return f"{self.values[field]:,} B" if field in self.values else "unknown"

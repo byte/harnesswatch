@@ -1,5 +1,13 @@
 # Platform validation
 
+## UDP measurements without a recipient
+
+On Intel macOS 14.7.8, `python3 -Bu verify_sendto.py` confirmed 138 bytes at two loopback destinations across six IPv4 and IPv6 sockets. Each receiver pair saw A → B → B in sends of 5, 7 and 11 bytes. The two connected sockets showed A → B → B. Unbound IPv4 reported A → A → A. Bound unconnected IPv4 and both unconnected IPv6 cases had no usable address. The two groups of sockets accounted for 69 bytes each. All 12 changes withheld the peer. The comparison adds first readings and growth only because the verifier created the sockets from zero.
+
+A separate 900 × 585 Aqua watch used an OpenCode-named disposable IPv6 UDP sender with a loopback receiver. The receiver confirmed 100 one-byte datagrams. An unknown-destination Inbox alert showed 5 bytes at first sight and 95 bytes of growth. Return opened the matching Coverage row. The private STATUS and offline review independently agreed with those figures. No test address appeared on these records or in Connections. The private report was temporary. No vendor traffic or per-datagram attribution is established.
+
+`python3 -B -m unittest -q test_events test_dashboard test_reports test_inbox` passed 131 tests. Cases include an addressless idle end, changing family metadata, a counter decrease, a filtered interval, a coverage break and isolation across apps and socket groups.
+
 ## Bundle metadata on the macOS event queue
 
 On Intel macOS 14.7.8, Core i9-9880H, `python3 -Bu verify_baselines.py --metadata` received one byte on each of 1,011 loopback TCP connections from one disposable Amp-named client. The production helper matched the receiver’s source ports and all expected versions. This included 1,000 unchanged XML reads, a same-length edit with restored modification time, binary replacement, malformed data, an invalid root, rejected text, an oversized file, symlink, hard link, FIFO, missing file and recovery. Invalid metadata yielded unknown. This is a sequential test of native attribution, independent of any vendor traffic.
