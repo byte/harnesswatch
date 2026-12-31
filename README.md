@@ -12,7 +12,7 @@ cd harnesswatch
 ./harnesswatch.py
 ```
 
-You can also double-click **Watch AI traffic.command** in Finder. Wait for “Watching public sockets” before launching the app you want to observe. The initial local evidence scan can take several seconds. Press **Control-C** to stop and see totals. A sandbox that restricts process visibility can prevent live monitoring.
+Wait for “Watching public sockets” before launching the app you want to observe. The initial local evidence scan can take several seconds. Press **Control-C** to stop and see totals. A sandbox that restricts process visibility can prevent live monitoring.
 
 On the first run, destinations appear as **PEER**. To spot changes, save a sample while your apps are active, then use that file as the baseline for the next run.
 
@@ -21,7 +21,7 @@ On the first run, destinations appear as **PEER**. To spot changes, save a sampl
 ./harnesswatch.py --baseline my-run.jsonl
 ```
 
-The Finder launcher optionally reads a local `Destinations.csv` with columns `app,remote_ip,port`. Use the app labels `Claude`, `Codex`, `Amp` and `Antigravity`. No personal baseline is included.
+To compare with a CSV, use `./harnesswatch.py --baseline Destinations.csv` with columns `app,remote_ip,port`. Use the app labels `Claude`, `Codex`, `Amp` and `Antigravity`. No personal baseline is included.
 
 ## Reading the output
 
