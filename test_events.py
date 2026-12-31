@@ -54,6 +54,22 @@ class EventTests(unittest.TestCase):
         self.assertFalse(self.f.active)
         self.assertEqual(self.m.losses["native pipe drops"], 2)
 
+    def test_unknown_udp_growth_stays_separate_from_public_peers(self):
+        e = dict(row(proto="UDP", port=0, tx=5), ip="::")
+        for tx in (5, 5, 11, 1):
+            self.f.accept(dict(e, tx=tx))
+        self.f.accept(dict(kind="end", at=15, id=1))
+        self.assertEqual(self.f.counts["unknown"], 1)
+        self.assertEqual(self.f.counts["closed"], 1)
+        self.assertFalse(self.m.traffic)
+        self.assertFalse(self.m.seen)
+        rows = [d for k, d in self.events if k == "TRANSFER"]
+        self.assertEqual([r["sent_delta"] for r in rows], [6, None])
+        self.assertTrue(rows[1]["discontinuity"])
+        self.assertEqual(rows[0]["protocol"], "udp6")
+        self.assertNotIn("ip", rows[0])
+        self.assertFalse(rows[0]["destination_known"])
+
     def test_exited_process_is_visible_but_cannot_enter_baseline(self):
         self.f.accept(dict(kind="unverified", id=88, at=40, seq=1, hint="Amp", proto="TCP"))
         self.assertIn("UNVERIFIED", self.kinds())

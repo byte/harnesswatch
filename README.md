@@ -62,7 +62,7 @@ Use an explicit expiry with a time zone. Annotations expire locally, remain sepa
 | ATTEMPT / CONNECTED | TCP states or counters reported by the provider. A short connection may appear after the handshake or only at closure. |
 | TRANSFER | Byte counter growth. A missing or reset counter leaves the delta unknown. |
 | CLOSED / END | Reported closed state or removal of the tracked source. UDP also expires after 60 seconds without an update. An estimated end does not establish a graceful shutdown. |
-| UNKNOWN | Socket activity with no usable peer address, including some unconnected IPv6 UDP sends. |
+| UNKNOWN | UDP activity without a usable destination. The initial counters and subsequent TRANSFER changes stay separate from public peer totals. Use `--verbose` to see changes. |
 | UNVERIFIED | A name hint survived, but the task's executable identity or user could not be checked. The destination is withheld and the event excluded from peer baselines. |
 | HISTORY | Evidence already on disk when the watcher started. |
 | CACHE | A new or changed Claude cache file matching a Sift pixel key. A matching GIF, HTTP 200 and Sift certificate are stronger evidence than an address alone. |

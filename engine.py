@@ -132,7 +132,8 @@ def watch(monitor, evidence, args, sampled, select_mode):
         readers.close()
         if ready:
             monitor.send("STATUS", "Monitor",
-                         f"{flows.counts['first']:,} observed flows | {len(flows.active):,} "
+                         f"{flows.counts['first']:,} observed flows with peers | "
+                         f"{flows.counts['unknown']:,} unknown destinations | {len(flows.active):,} "
                          f"still tracked | {time.monotonic() - start:.1f}s elapsed",
                          counts=dict(flows.counts), active=len(flows.active),
                          last_heartbeat=last_pulse, interval=flows.interval,

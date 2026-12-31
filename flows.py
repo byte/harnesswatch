@@ -5,6 +5,11 @@ import ipaddress
 import time
 
 
+def delta(value, before):
+    if value is not None and before is not None and value >= before:
+        return value - before
+
+
 class Flows:
     def __init__(self, monitor, include_local=False):
         self.monitor = monitor
@@ -185,15 +190,34 @@ class Flows:
         if not e["port"] or not e["ip"]:
             if source in self.active and self.active[source]["peer"] is not None:
                 self.close(source, at, "peer no longer visible")
+            proto = "udp"
+            if e["ip"]:
+                proto += str(ipaddress.ip_address(e["ip"]).version)
+            counters = e["rx"], e["tx"]
+            fields = dict(at=at, protocol=proto, source_sequence=e["seq"],
+                          initial_inventory=bool(e["initial"]), interval=self.interval,
+                          time_basis="native callback", destination_known=False)
             if source not in self.active:
                 self.serial += 1
+                self.counts["unknown"] += 1
                 self.active[source] = dict(token=self.serial, app=app, peer=None, counter=None,
-                                           udp=True, last=e["at"])
+                                           udp=True, last=e["at"], counters=counters)
                 self.monitor.loss("unknown UDP destination")
-                self.monitor.send("UNKNOWN", app, f"flow {self.serial} | UDP sent, peer unavailable"
-                                  f" | first sent counter {e['tx']} B", at=at, flow=self.serial,
-                                  subject=self.subject(owner), first_sent=e["tx"], protocol="udp")
-            self.active[source]["last"] = e["at"]
+                self.monitor.send("UNKNOWN", app, f"flow {self.serial} | {proto} sent, peer unavailable"
+                                  f" | first sent counter {e['tx']} B", flow=self.serial,
+                                  subject=self.subject(owner), first_sent=e["tx"],
+                                  first_received=e["rx"], **fields)
+            item = self.active[source]
+            item["last"] = e["at"]
+            if item["counters"] != counters:
+                rx, tx = item["counters"]
+                dr, ds = delta(e["rx"], rx), delta(e["tx"], tx)
+                item["counters"] = counters
+                self.monitor.send("TRANSFER", app,
+                                  f"flow {item['token']} | {proto} peer unavailable | "
+                                  f"sent {ds} received {dr} B growth", flow=item["token"],
+                                  sent_delta=ds, received_delta=dr, **fields,
+                                  discontinuity=dr is None or ds is None)
             return
         addr = ipaddress.ip_address(e["ip"])
         addr = getattr(addr, "ipv4_mapped", None) or addr
@@ -249,9 +273,6 @@ class Flows:
                 self.counts[event] += 1
                 self.monitor.send(event, app, label, **fields)
         if old and old != (rx, tx):
-            def delta(value, before):
-                if value is not None and before is not None and value >= before:
-                    return value - before
             dr, ds = delta(rx, old[0]), delta(tx, old[1])
             self.monitor.send("TRANSFER", app, label + f" | sent {ds} received {dr} B growth",
                               **fields, sent_delta=ds, received_delta=dr,
