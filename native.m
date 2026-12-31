@@ -1,7 +1,6 @@
 // Local-only event helper for Apple's private NetworkStatistics framework.
 // Resolve at runtime so incompatible OS versions fail in a separate process.
 #include <mach/mach_time.h>
-#include <fcntl.h>
 #include <errno.h>
 #include <time.h>
 #include <sys/event.h>
@@ -115,6 +114,10 @@ static id deliveryFailures(void) {
     return changes;
 }
 
+// Only the serial writer may wait for the reader. Bound outstanding frames
+// (including the one in write) so a blocked CLI cannot grow memory forever.
+static dispatch_queue_t writer;
+static dispatch_semaphore_t slots;
 static void emit(NSDictionary *row) {
     NSMutableDictionary *msg = [row mutableCopy];
     msg[@"seq"] = @(++sequence);
@@ -123,9 +126,19 @@ static void emit(NSDictionary *row) {
     if (!data || data.length >= 4096) { dropped++; return; }
     NSMutableData *line = [data mutableCopy];
     [line appendBytes:"\n" length:1];
-    ssize_t n = write(STDOUT_FILENO, line.bytes, line.length);
-    if (n == -1 && errno == EAGAIN) { dropped++; return; }
-    if (n != (ssize_t)line.length) _exit(4);
+    if (dispatch_semaphore_wait(slots, DISPATCH_TIME_NOW)) { dropped++; return; }
+    dispatch_async(writer, ^{
+        const uint8_t *bytes = line.bytes;
+        size_t remaining = line.length;
+        while (remaining) {
+            ssize_t n = write(STDOUT_FILENO, bytes, remaining);
+            if (n < 0 && errno == EINTR) continue;
+            if (n <= 0) _exit(4);
+            bytes += n;
+            remaining -= n;
+        }
+        dispatch_semaphore_signal(slots);
+    });
 }
 
 static NSString *endpoint(NSData *data, int *port) {
@@ -493,7 +506,10 @@ int main(int argc, char **argv) {
         if (argc == 2 && !strcmp(argv[1],"--loopback-test")) testPID = getppid();
         else if (argc != 1) return 64;
         if (!loadAPI()) return 2;
-        if (fcntl(STDOUT_FILENO, F_SETFL, O_NONBLOCK) < 0) return 3;
+        writer = dispatch_queue_create("harnesswatch.pipe",
+            dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL,
+                                                    QOS_CLASS_USER_INITIATED, 0));
+        slots = dispatch_semaphore_create(4096);
         initial = YES;
         mach_timebase_info(&timebase);
         recent = [NSMutableDictionary dictionary];
