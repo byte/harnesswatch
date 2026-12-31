@@ -160,6 +160,7 @@ def stream(proc, seconds=0, stopping=None):
     last = time.monotonic()
     stop = None
     delayed = False
+    last_at = drain_until = None
     armed = False
     while True:
         current = time.monotonic()
@@ -176,10 +177,17 @@ def stream(proc, seconds=0, stopping=None):
             # Continue draining callbacks if an update completion is late.
             # A blocked display or busy kernel must not turn lag into lost rows.
             delayed = True
-            yield dict(kind="gap", reason="late native heartbeat", count=1)
+            yield dict(kind="gap", reason="late native heartbeat", count=1,
+                       last_heartbeat=last_at, heartbeat_age_ms=round((current - last) * 1000))
         if current - last > (30 if armed else 15):
-            raise Unavailable("event heartbeat did not recover")
-        if not select.select([proc.stdout], [], [], 0.25)[0]:
+            # A descheduled reader can wake up past the watchdog with a
+            # full pipe. Drain only immediately readable data, for at most
+            # four extra seconds, without waiting on a dead provider.
+            if drain_until is None:
+                drain_until = current + 4
+            if current >= drain_until or not select.select([proc.stdout], [], [], 0)[0]:
+                raise Unavailable("event heartbeat did not recover")
+        elif not select.select([proc.stdout], [], [], 0.25)[0]:
             continue
         chunk = os.read(proc.stdout.fileno(), 65536)
         received_ns = time.clock_gettime_ns(time.CLOCK_MONOTONIC)
@@ -203,11 +211,19 @@ def stream(proc, seconds=0, stopping=None):
                 if item["kind"] == "pulse":
                     if not item["sources"]:
                         raise Unavailable("no observable kernel socket sources")
-                    last = time.monotonic()
-                    armed = True
+                    if delayed and received_ns - item.get("callbackNs", received_ns) > 5_000_000_000:
+                        # Preserve the diagnostic counters. An old pulse
+                        # cannot demonstrate that the provider recovered.
+                        yield dict(item, kind="stale_pulse")
+                        continue
+                    arrival = time.monotonic()
+                    drain_until = None
                     if delayed:
-                        yield dict(kind="resumed", at=item["at"])
+                        yield dict(kind="resumed", at=item["at"], last_heartbeat=last_at,
+                                   heartbeat_age_ms=round((arrival - last) * 1000))
                         delayed = False
+                    last, last_at = arrival, item.get("at")
+                    armed = True
                     if seconds and not stop:
                         stop = last + seconds
                 yield item

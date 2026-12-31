@@ -185,12 +185,22 @@ class Flows:
 
     def apply(self, e):
         kind = e["kind"]
-        if kind == "resumed":
-            self.monitor.send("RECOVER", "Monitor", "Event heartbeat resumed")
-            return
-        if kind == "gap" and e["reason"] == "late native heartbeat":
-            self.monitor.losses[e["reason"]] += 1
-            self.monitor.send("GAP", "Monitor", "Event heartbeat delayed over 5s, coverage degraded")
+        if kind == "resumed" or (kind == "gap" and e["reason"] == "late native heartbeat"):
+            age = e["heartbeat_age_ms"]
+            previous = e["last_heartbeat"]
+            last = (datetime.fromtimestamp(previous).astimezone().isoformat(timespec="seconds")
+                    if previous is not None else "awaiting first heartbeat")
+            fields = dict(interval=self.interval, last_heartbeat=previous,
+                          heartbeat_age_ms=age, missing_flows=None)
+            if kind == "resumed":
+                self.monitor.send("RECOVER", "Monitor",
+                                  f"Event heartbeat resumed | interval {age / 1000:.2f}s",
+                                  recovered_at=e["at"], **fields)
+            else:
+                self.monitor.losses[e["reason"]] += 1
+                self.monitor.send("GAP", "Monitor",
+                                  f"Event heartbeat delayed over 5s, coverage degraded | last {last}"
+                                  f" | elapsed {age / 1000:.2f}s | missing flows unknown", **fields)
             return
         if kind == "gap":
             self.monitor.loss(e["reason"], e.get("count", 1))
@@ -198,7 +208,7 @@ class Flows:
                 self.reset("missing native events")
             return
         at = datetime.fromtimestamp(e["at"]).astimezone().isoformat(timespec="milliseconds")
-        if kind == "pulse":
+        if kind in ("pulse", "stale_pulse"):
             if "hostFailures" in e:
                 available = e["hostFailures"] is not None
                 if available != self.diagnostics:
@@ -226,6 +236,8 @@ class Flows:
             if e["dropped"] > self.dropped:
                 self.monitor.loss("native pipe drops", e["dropped"] - self.dropped)
                 self.dropped = e["dropped"]
+            if kind == "stale_pulse":
+                return
             for source, item in list(self.active.items()):
                 if item["udp"] and e["at"] - item["last"] >= 60:
                     self.close(source, at, "UDP idle 60s (estimated)")

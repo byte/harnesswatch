@@ -2,6 +2,10 @@
 
 These are local engineering results for the M1 CLI on macOS 14.7.8 (23H730), Intel Core i9-9880H, Python 3.14.4. The machine was shared with running development applications and concurrent workloads. Other macOS releases, Apple silicon, other operating systems and the full app-version matrix remain unqualified.
 
+## Choosing a check
+
+Use the smallest check for the change. For example, run `python3 -B -m unittest -q test_reports` for review or `python3 -B -m unittest -q test_events` for event handling. Reuse passing live evidence for unchanged paths. A focused traffic check can use `python3 -Bu verify_display.py --attempts 1000`. Add `--with-evidence` only when testing interaction with local readers. Keep ten-minute runs for sustained qualification or a specific load-dependent failure. Record the tested revision, host load and any overlapping workloads. Do not use a shorter test to claim sustained performance.
+
 ## Qualification summary
 
 The 540 missing IPv4 TCP sends did not recur in the buffered mixed retest. Both the dedicated observer and the production CLI matched all tested sockets and removals in separate 60,000-socket runs. The CLI met the timing target at 100 new connections/s on a moderately loaded machine. Under severe scheduling pressure the mixed verifier still ran late, and the receiver could not sustain 100/s. See the individual results below before interpreting these numbers.
@@ -365,6 +369,14 @@ Regressions cover reversed cache batches, unrelated files, older reports with on
 
 `python3 -Bu verify_privacy.py` passed six denied outbound controls, 68 real first sightings in the IP-restricted CLI, private pinning, counts export, overwrite refusal and malformed replay. Its separate audited diagnostic scan found eight historical groups with no notices. Regression cases cover simultaneous flows, reversed order and time zones, unknown and zero readings, UDP re-use, interrupted intervals, invalid counters and contradictory peer identity.
 
+## Watchdog and queued events
+
+A sustained retry started on f6ab529 with app diagnostics enabled, overlapping a separate optional cache scan during part of the run. The CLI exited 1 with a heartbeat timeout after 40,034 confirmed loopback connections. It showed 37,986 FIRST and END events, 37,952 attempts and 37,946 connected states. There were 2,048 unmatched connections, no extras, two system delivery warnings and three heartbeat delays. The driver achieved 92.82/s with peak one-minute load 272.88. This run failed both coverage and timing.
+
+For the displayed subset only, p50/p95/p99 from attempt through display was 1.540/2375.061/27166.416 ms. Socket age was 0.803/2364.967/27065.016 ms, callback to pipe 0.129/0.851/11.879 ms and pipe to CLI 0.424/2.389/19.572 ms. The dominant measured delay preceded pipe delivery. The missing sockets have no timing data. Their count cannot identify a particular buffer or separate kernel omissions from events abandoned at timeout.
+
+The focused test `test_events.EventTests.test_timeout_drains_queued_events_but_requires_a_current_heartbeat` used a real pipe and an injected elapsed time of 31 seconds. Before the fix it raised before reading the first queued removal. Afterward both removals survived, a stale heartbeat did not restore readiness, and lack of a fresh pulse still failed. The 45 event tests passed. A separate native check confirmed a single byte at a loopback UDP receiver, waited for a readable pipe and advanced only the reader's elapsed clock by 31 seconds. It reported one delay, the socket and byte count, and one recovery. This demonstrates the specific fix. Sustained overload after the change remains unqualified.
+
 ## Clock discontinuity and interrupted load checks
 
 The helper brackets each clock sample before queuing an event. Tests cover an update before the next heartbeat, backwards wall time, a long clock read and an in-flight process snapshot. No power or system clock settings changed. In the IPv4 fault case of `verify_udp.py`, the receiver got real 5, 7 and 11 byte datagrams. Only the uptime reading changed by six seconds from the second update onward. The monitor started interval 2 before counting that update. First readings were 5 and 12 bytes, with only 11 bytes of later growth. This tests interval handling. Physical sleep remains unverified.
@@ -383,7 +395,7 @@ With the new helper, `python3 -Bu verify_display.py --attempts 1000 --with-evide
 - A separate network-only run tracked 354 flows over 604.8 seconds while other loopback tests were active. The command used 84.38 user and 26.20 system CPU seconds and peaked at about 68 MiB RSS as reported by macOS time. This includes startup and compilation. It overlapped the deliberately short process test, and the older helper flagged 49 identity gaps. It was a busy workload, so the proposed idle CPU budget remains unverified.
 - A sampled fallback run recorded 847 socket rows over 16 headers. Across 12 first peers, p50/p95/p99 time from header receipt to notification dispatch was 168/173/173 ms. Header cadence was 996/1179/1179 ms. This omits connections entirely between samples. No sampled completeness claim follows.
 - Pausing a dedicated helper for 6.25 seconds produced a delayed-heartbeat notice and a recovery. The reader continues draining during the grace period and fails if an active source has no heartbeat for 30 seconds.
-- The local regression suite includes 131 tests for the CLI, source failure, process identity, flow state, counters, report permissions, baseline comparisons, cache and WAL evidence, privacy and replay.
+- The last full regression run passed 131 tests before the focused watchdog regression. The suite covers the CLI, source failure, process identity, flow state, counters, report permissions, baseline comparisons, cache and WAL evidence, privacy and replay.
 
 ## Boundaries
 

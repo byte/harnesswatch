@@ -338,6 +338,35 @@ class EventTests(unittest.TestCase):
         self.f.accept(dict(pulse, hostFailures={}))
         self.assertEqual(self.kinds(), ["GAP", "RECOVER"])
 
+    def test_timeout_drains_queued_events_but_requires_a_current_heartbeat(self):
+        from types import SimpleNamespace
+        from eventsource import stream
+        import os
+        for fresh in (False, True):
+            read, write = os.pipe()
+            with os.fdopen(read, "rb") as pipe, os.fdopen(write, "wb", buffering=0) as sender:
+                sender.write(b'{"seq":1,"kind":"pulse","sources":1,"at":1}\n')
+                with patch("eventsource.time.monotonic", return_value=0) as now, \
+                        patch("eventsource.time.clock_gettime_ns", return_value=32 * 10**9):
+                    events = stream(SimpleNamespace(stdout=pipe))
+                    self.assertEqual(next(events)["kind"], "pulse")
+                    now.return_value = 31
+                    sender.write(b'{"seq":2,"kind":"end","id":9}\n'
+                                 b'{"seq":3,"kind":"pulse","sources":1,"at":2,"callbackNs":2000000000,"dropped":0}\n'
+                                 b'{"seq":4,"kind":"end","id":10}\n')
+                    if fresh:
+                        sender.write(b'{"seq":5,"kind":"pulse","sources":1,"at":32,"callbackNs":32000000000}\n')
+                    self.assertEqual(next(events)["kind"], "gap")
+                    self.assertEqual(next(events)["id"], 9)
+                    self.assertEqual(next(events)["kind"], "stale_pulse")
+                    self.assertEqual(next(events)["id"], 10)
+                    if fresh:
+                        self.assertEqual(next(events)["kind"], "resumed")
+                        self.assertEqual(next(events)["seq"], 5)
+                    else:
+                        with self.assertRaisesRegex(engine.Unavailable, "heartbeat did not recover"):
+                            next(events)
+
     def test_late_heartbeat_keeps_draining_and_recovers(self):
         from types import SimpleNamespace
         from eventsource import stream
@@ -352,8 +381,16 @@ class EventTests(unittest.TestCase):
                         b'{"seq":1,"kind":"pulse","sources":1,"at":1}\n',
                         b'{"seq":2,"kind":"pulse","sources":1,"at":7}\n']):
                 events = stream(SimpleNamespace(stdout=pipe))
-                self.assertEqual([next(events)["kind"] for _ in range(4)],
-                                 ["pulse", "gap", "resumed", "pulse"])
+                rows = [next(events) for _ in range(4)]
+                self.assertEqual([r["kind"] for r in rows], ["pulse", "gap", "resumed", "pulse"])
+                for r in rows[1:3]:
+                    self.f.accept(r)
+                self.assertEqual(self.kinds(), ["GAP", "RECOVER"])
+                for _, fields in self.events:
+                    self.assertEqual(fields["last_heartbeat"], 1)
+                    self.assertEqual(fields["heartbeat_age_ms"], 7000)
+                    self.assertIsNone(fields["missing_flows"])
+                self.assertEqual(self.events[-1][1]["recovered_at"], 7)
 
     def test_buffer_backpressure_preserves_order_and_errors(self):
         from eventsource import buffered
