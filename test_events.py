@@ -544,6 +544,14 @@ class EventTests(unittest.TestCase):
         self.assertEqual(notice_category(b" GAP ... Peer first seen over 500 ms PRIVATE"),
                          "late first sighting")
         self.assertEqual(notice_category(b" GAP ... PRIVATE"), "other coverage notice")
+        self.assertEqual(notice_category(b" GAP Claude storage scan incomplete (PRIVATE)"),
+                         "Claude storage incomplete")
+        self.assertEqual(notice_category(b" GAP logs scan incomplete at stop"),
+                         "evidence incomplete at stop")
+        self.assertEqual(notice_category(b" GAP ... scan incomplete PRIVATE"),
+                         "other coverage notice")
+        self.assertEqual(notice_category(b" GAP Amp log skipped 1 malformed or oversized candidates"),
+                         "log candidates skipped")
         self.assertEqual(notice_category(b" GAP ... macOS socket event delivery failed"),
                          "kernel delivery")
 

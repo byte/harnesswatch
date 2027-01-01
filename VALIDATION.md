@@ -1,5 +1,13 @@
 # Platform validation
 
+## Unknown log formats and recovery
+
+On 7e45e46 an unfamiliar complete line still left Claude, Antigravity and Amp checked. An invalid Amp telemetry record made its reader unavailable for just one poll on an otherwise idle file. The four log readers now check each new batch for a known header or signal. They retain the byte position and keyed boundary check across format failures. They do not retain the unknown line. Idle polls, partial writes and truncation to an empty file cannot clear a record warning. A recognizable batch can include unrecognized lines. This is a format check, not full schema validation.
+
+On Intel macOS 14.7.8, the installed Claude, Antigravity, Amp and OpenCode logs yielded ten historical groups, then zero duplicates in the next read. All four checks succeeded. Temporary files exercised embedded headers, unrelated continuations, partial lines, truncation, recovery, redaction and skipped candidates. `python3 -B -W error::ResourceWarning -m unittest -q` ran 427 tests with one Windows skip. The 53 tests in test_events passed after refining the verification tool’s warning categories.
+
+Two executions of `python3 -B verify_display.py --attempts 100 --with-evidence` used a controlled loopback client named amp with the ordinary local checks running. Each displayed 100 of 100 receiver-confirmed TCP connections with all three states and zero extras. Both exited 2 with an explicit log history limit. The first also reported an incomplete scan whose cause the old test filter could not distinguish. The filter now separates Claude storage gaps from shutdown interruptions. The second reported only the history limit and measured attempt to FIRST output at 1.032/37.464/56.187 ms p50/p95/p99. Neither run qualifies sustained load or a vendor client.
+
 ## Reopening active diagnostic logs
 
 On 26af297 the Amp reader classified a pre-existing record in a replacement file as new. It also accepted another event after a second hard link appeared on the open file. The three default macOS log readers now share the OpenCode reader’s rotation procedure. They distinguish a final read of the prior handle from history in the replacement. Revoked access discards the handle. A failed check on an old file does not prevent a safe replacement from being scanned.

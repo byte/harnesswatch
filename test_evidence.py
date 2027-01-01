@@ -140,6 +140,55 @@ class EvidenceTests(unittest.TestCase):
         self.assertEqual([a[0] for a in self.events if a[2].startswith("Amp log")
                           and "rotated" not in a[2]], ["GAP", "RECOVER", "GAP"])
 
+    def test_unknown_batches_stay_unavailable_until_a_recognized_complete_record(self):
+        logs = self.reader.readers()[0]
+        cases = (
+            ("Claude", "Library/Logs/Claude/main.log",
+             b"2027-01-01 11:22:33 [info] startup\n"),
+            ("Antigravity", "Library/Logs/Antigravity/language_server.log",
+             b"I0101 11:22:33.123456    5567 example.go:9] startup\n"),
+            ("Amp", ".cache/amp/logs/cli.log",
+             b'{"@timestamp":"2027-01-01T11:22:33.001Z","level":"INFO","message":"startup"}\n'),
+        )
+        for _, name, line in cases:
+            log = self.home / name
+            log.parent.mkdir(parents=True)
+            log.write_bytes(b"CANARY embedded " + line)
+        logs()
+        logs()
+        self.assertEqual(sum("format unrecognized" in a[2] for a in self.events), 3)
+        for app, name, line in cases:
+            with self.subTest(app=app):
+                key = app + " log"
+                log = self.home / name
+                self.assertEqual(self.reader.offsets[key][0], log.stat().st_size)
+                log.write_bytes(b"")
+                logs()
+                log.write_bytes(line[:-1])
+                logs()
+                row = self.reader.health.snapshot()[key]
+                self.assertEqual(row["state"], "unavailable")
+                self.assertIsNone(row["last_success_s"])
+                with log.open("ab") as f:
+                    f.write(b"\nCANARY continuation\n")
+                logs()
+                self.assertEqual(self.reader.health.snapshot()[key]["state"], "checked")
+        self.assertFalse(any(a[0] in ("HISTORY", "LOG") for a in self.events))
+        self.assertNotIn("CANARY", str(self.events) + str(self.reader.offsets))
+
+    def test_format_recovery_classifies_first_signal_as_history(self):
+        log = self.home / ".cache/amp/logs/cli.log"
+        log.parent.mkdir(parents=True)
+        log.write_bytes(b"CANARY format\n")
+        logs = self.reader.readers()[0]
+        logs()
+        logs()
+        for _ in range(2):
+            with log.open("ab") as f:
+                f.write(b'{"message":"Failed to send telemetry"}\n')
+            logs()
+        self.assertEqual([a[0] for a in self.events if a[1] == "Amp"], ["HISTORY", "LOG"])
+
     def test_log_replacement_history_and_final_old_file_read(self):
         for app, path, record in (
                 ("Claude", "Library/Logs/Claude/main.log",

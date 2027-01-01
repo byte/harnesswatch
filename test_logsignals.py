@@ -250,10 +250,19 @@ class LogSignalsTests(unittest.TestCase):
             logs = reader.readers()[0]
             logs()
             self.assertEqual(reader.health.snapshot()["Amp log"]["state"], "unavailable")
+            logs()  # idle
             with path.open("ab") as f:
-                f.write(b'{"message":"Failed to send telemetry"}\n')
+                f.write(b'{"message":"Failed to send telemetry"}')
+            logs()  # incomplete
+            row = reader.health.snapshot()["Amp log"]
+            self.assertEqual(row["state"], "unavailable")
+            self.assertIsNone(row["last_success_s"])
+            self.assertFalse(any(a[0] == "RECOVER" for a, _ in seen))
+            with path.open("ab") as f:
+                f.write(b"\n")
             logs()
             self.assertEqual(reader.health.snapshot()["Amp log"]["state"], "checked")
+            self.assertEqual(sum(a[0] == "RECOVER" for a, _ in seen), 1)
             self.assertEqual([f["skipped_candidates"] for _, f in seen if "skipped_candidates" in f], [2])
             self.assertEqual([event[0] for event, _ in seen if event[1] == "Amp"], ["LOG"])
             self.assertNotIn("INVALID", str(seen))

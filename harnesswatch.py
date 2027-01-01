@@ -742,6 +742,7 @@ class Evidence:
     def __init__(self, home, send, reveal=False, detailed=False, chrome_default=False, *, opencode_only=False):
         self.opencode_only = opencode_only
         self.log_identities = {}
+        self.unknown_formats = set()
         self.reveal = reveal
         self.detailed = detailed
         self.home = home
@@ -905,7 +906,9 @@ class Evidence:
             self.handles[source] = handle
             handle = None
         except logsignals.UnknownLogFormat:
-            self.gap(f"{source} format unrecognized", source)
+            self.unknown_formats.add(source)
+            self.gap(f"{source} format unrecognized", f"{source} records")
+            self.recover(source)
         except (OSError, ValueError) as exc:
             self.gap(f"{source} unavailable", source, exc)
         finally:
@@ -929,22 +932,23 @@ class Evidence:
 
     def read_log(self, handle, path, app, label, historical):
         dates, metrics = {}, {}
-        cursor, matches, reset, omitted, skipped = logsignals.read(
-            handle, app, self.offsets.get(path), self.log_secret, dates,
-            check_format=app == "OpenCode", metrics=metrics)
+        prior = self.offsets.get(path)
+        try:
+            cursor, matches, reset, omitted, skipped = logsignals.read(
+                handle, app, prior, self.log_secret, dates, check_format=True, metrics=metrics)
+        except logsignals.UnknownLogFormat as exc:
+            self.offsets[path] = exc.cursor
+            self.log_coverage(app, exc.reset, exc.omitted)
+            raise
         self.offsets[path] = cursor
-        if reset:
-            self.send("GAP", "Monitor", f"{app} log {reset}, earlier records may be missing",
-                      log_change=reset, gap_scope="evidence")
-            historical = True
-        if omitted:
-            self.send("GAP", "Monitor", f"{app} log scan limited to last 8 MiB, "
-                      f"{omitted:,} bytes skipped", skipped_bytes=omitted,
-                      gap_scope="evidence", log_app=app)
+        historical = historical or bool(reset) or path in self.unknown_formats
+        self.log_coverage(app, reset, omitted)
+        start = 0 if reset or not prior else prior[0]
         if skipped:
             self.gap(f"{app} log skipped {skipped:,} malformed or oversized candidates",
                      f"{app} log records", skipped_candidates=skipped)
-        else:
+        elif cursor[0] > start + omitted:
+            self.unknown_formats.discard(path)
             self.recover(f"{app} log records")
         for code, n in matches.items():
             timing = {}
@@ -965,6 +969,15 @@ class Evidence:
             self.send("HISTORY" if historical else "LOG", app,
                       f"{description} | {n} log records",
                       signal=signal, response_status=status, entries=n, **timing)
+
+    def log_coverage(self, app, reset, omitted):
+        if reset:
+            self.send("GAP", "Monitor", f"{app} log {reset}, earlier records may be missing",
+                      log_change=reset, gap_scope="evidence")
+        if omitted:
+            self.send("GAP", "Monitor", f"{app} log scan limited to last 8 MiB, "
+                      f"{omitted:,} bytes skipped", skipped_bytes=omitted,
+                      gap_scope="evidence", log_app=app)
 
     def statsig(self):
         import statsig

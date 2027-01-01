@@ -19,7 +19,13 @@ MARKERS = {
 
 
 class UnknownLogFormat(ValueError):
-    pass
+    """Keep the checked boundary so idle polls do not rescan an unknown batch."""
+
+    def __init__(self, cursor, reset, omitted):
+        super().__init__("unrecognized log format")
+        self.cursor = cursor
+        self.reset = reset
+        self.omitted = omitted
 
 
 OPENCODE_HEADER = re.compile(
@@ -89,12 +95,20 @@ def opencode_signal(line):
     return SHARE_ACTIONS.get(match.groups())
 
 
-WORKER = re.compile(
-    rb"^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d(?:[.,]\d{1,9})? "
-    rb"\[(?:info|debug|warn|error)\] \[umber-finch\] worker forked(?=\s|$)", re.I)
+CLAUDE_PREFIX = (rb"^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d(?:[.,]\d{1,9})? "
+                 rb"\[(?:info|debug|warn|error)\] ")
+GO_PREFIX = (rb"(?:ERROR: logging before [A-Za-z]{1,20}\.[A-Za-z]{1,20}: )?"
+             rb"[IWEF]\d{4}[ \t]+\d\d:\d\d:\d\d\.\d{1,9}[ \t]+\d{1,10}[ \t]+")
+HEADERS = {
+    "Claude": re.compile(CLAUDE_PREFIX, re.I | re.M),
+    "Antigravity": re.compile(rb"^" + GO_PREFIX + rb"[\w.-]{1,128}:\d{1,8}\] ", re.M),
+    "Amp": re.compile(rb'^\{"@timestamp":"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z",'
+                      rb'"level":"[A-Z]{3,9}","message":"', re.M),
+    "OpenCode": OPENCODE_HEADER,
+}
+WORKER = re.compile(CLAUDE_PREFIX + rb"\[umber-finch\] worker forked(?=\s|$)", re.I)
 CLEARCUT = re.compile(
-    rb"^(?:(?:ERROR: logging before [A-Za-z]{1,20}\.[A-Za-z]{1,20}: )?"
-    rb"[IWEF]\d{4}[ \t]+\d\d:\d\d:\d\d\.\d{1,9}[ \t]+\d{1,10}[ \t]+)?"
+    rb"^(?:" + GO_PREFIX + rb")?"
     rb"(?:[A-Za-z0-9_]{1,64}_)?client\.go:\d{1,8}\] "
     rb"Clearcut responded with HTTP code: ([1-5]\d{2})(?=\s|$)")
 
@@ -207,11 +221,15 @@ def read(handle, app, prior, secret, dates=None, *, check_format=False, metrics=
         raise OSError("short log read")
     end = data.rfind(b"\n") + 1
     start = data.find(b"\n") + 1 if partial else 0
-    if check_format and end > start and not OPENCODE_HEADER.search(data, start, end):
-        raise UnknownLogFormat
     counts, skipped = signals(app, data, start, end, dates, metrics)
     cursor = at + end if end else offset
     tag = boundary(handle, cursor, secret) if cursor else None
     if end and read_at(handle, min(end, 128), cursor - min(end, 128)) != data[max(0, end-128):end]:
         raise OSError("log rewritten during read")
-    return (cursor, tag), counts, reset, at - offset + start, skipped
+    omitted = at - offset + start
+    # A positive recognizer can also accept a shorter legacy record. Report
+    # skipped candidates separately. Never treat an idle poll as format proof.
+    if check_format and end > start and not counts and not skipped:
+        if not HEADERS[app].search(data, start, end):
+            raise UnknownLogFormat((cursor, tag), reset, omitted)
+    return (cursor, tag), counts, reset, omitted, skipped
