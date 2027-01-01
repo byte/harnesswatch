@@ -48,6 +48,24 @@ Press **Command/Ctrl + R** to open a short reading dialog with the current healt
 
 The window retains up to 2,048 peer groups, 16,384 flow references, 256 evidence groups, 24 recent events per peer and 100 recent notices. Evicted groups and flow references increase the omitted count. The window refreshes every quarter second independently of capture. It has no background mode, login item, firewall control or plaintext interception. The desktop runtime has been exercised on macOS only.
 
+## Temporary native TCP guards
+
+These separate experiments deny **one numeric TCP endpoint**. They never import dashboard rules or start with a watch. An IP may serve both inference and analytics. Neither guard stops UDP/QUIC, an alternate destination, an already connected stream or a proxy reaching the destination on the client's behalf.
+
+### Linux: one launch and its descendants
+
+Use an ordinary account on a disposable Linux 5.14+ system with a writable, root-controlled unified cgroup v2 hierarchy and cgroup BPF. Review the source before using sudo. Build in a private directory, never install setuid or grant ongoing sudo access to a writable binary. No libbpf, daemon or system firewall change is required.
+
+```sh
+mkdir -p .build
+gcc -O2 -Wall -Wextra -Werror linuxguard.c -o .build/linuxguard
+sudo -v
+python3 verify_linuxguard.py .build/linuxguard
+sudo -- .build/linuxguard 127.0.0.1 8080 -- /absolute/path/to/cli
+```
+
+The supervisor attaches connect filters to a fresh cgroup before creating the child inside it. Setup failure (including an inherited connect hook on a required family) refuses launch. The CLI runs with the invoking UID, primary GID and home directory, no supplementary groups or capabilities, and `no_new_privs`. Other environment variables follow sudo policy. Existing processes stay outside. Normal exit or a handled termination kills remaining descendants and removes the group. A supervisor crash can leave a group and filtered descendants behind. This is not a sandbox against hostile code or externally supplied sockets.
+
 ## Experimental Linux and Windows watches
 
 Use Python 3.9+ as the same user as the harness. These development commands need no native helper.
