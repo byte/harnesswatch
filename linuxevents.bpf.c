@@ -140,8 +140,12 @@ static __always_inline int cursor_runtime(struct dentry *entry)
 static __always_inline int grok_download(struct dentry *entry, const char *s, int n)
 {
     if (!MATCH("grok-linux-x86_64") && !MATCH("grok-linux-aarch64")) {
-        if (__builtin_memcmp(s, "agent-host-", 11) || n < 30 || n > 40) return 0;
-        int end = n - 14; /* -linux-x86_64 and NUL */
+        /* Bound the actual stack index in one unsigned comparison. A check
+         * on n alone can lose the verifier's range after a 32-bit cast. */
+        __u64 extra = n - 30; /* agent-host-1.2.3-linux-x86_64 and NUL */
+        barrier_var(extra);
+        if (extra > 10 || __builtin_memcmp(s, "agent-host-", 11)) return 0;
+        __u64 end = 16 + extra;
         if (__builtin_memcmp(s + end, "-linux-x86_64", 14)) {
             end--;
             if (__builtin_memcmp(s + end, "-linux-aarch64", 15)) return 0;

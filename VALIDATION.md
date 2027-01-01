@@ -1,5 +1,17 @@
 # Platform validation
 
+## Cursor and Grok attribution
+
+On Apple Silicon macOS 27.3.1, `python3 -Bu verify_proxy.py` checked 37 controlled clients and matched all 24 expected owners with no additional matches. The cases include Cursor's desktop and renderer layouts, the dedicated CLI names, selected versioned runtimes and misleading names. `verify_sampled_cli.py` matched 11 images and excluded 10 on Linux, and [matched nine and excluded eight on Windows](https://github.com/byte/harnesswatch/actions/runs/53218382254). In a Linux virtual display, selecting each harness showed only its held loopback peer. The Evidence view reported network-only coverage and both mute controls worked.
+
+The optional Linux tracing helper compiled but the orb kernel returned ENOMEM before verification on both old and new builds. In a disconnected Debian 6.12.123 x86-64 RAM guest the verifier caught a variable stack offset in the Grok suffix check. With the index bounded, the same guest loaded R5ST. A UID 1000 sender made one UDP loopback attempt per image. The reader identified `cursor`, `cursor-agent`, `grok`, the Grok download, a versioned Grok agent host and a versioned Cursor Node runtime, in order. Bare `agent`, `node` and `grok.bak` produced no matches. These fixtures test classifiers, not vendor identity or the completeness of installed layouts.
+
+## Temporary native TCP guards
+
+`verify_linuxguard.py` on Linux 6.1.190+ denied ten connects from the launched client and its detached child across IPv4, IPv4-mapped IPv6 and native IPv6. The target receivers accepted none. Alternate addresses and ports, UDP and outside-group clients delivered their bytes. The verifier checked UID, GID, home, capabilities, normal exit, termination and cleanup.
+
+The [Windows WFP run](https://github.com/byte/harnesswatch/actions/runs/53218005497) built both x64 programs with MSVC. `verify_windowsguard.py --apply` saw two WSAEACCES results with zero accepts for each of IPv4 and IPv6. The same executable name at another path, other ports, another IPv4 address and UDP remained usable. Delivery returned after an eight-second expiry and after forced termination. All tests used disposable loopback clients, no vendor accounts or external destinations.
+
 ## Native Windows sampling and private reports
 
 The [Windows Server 2025 run](https://github.com/byte/harnesswatch/actions/runs/53155711479) used Python 3.13 on a hosted x64 runner. Of 45 targeted tests, 43 passed and two POSIX-only checks skipped. The Windows checks created and read local NTFS reports, refused overwrites and writes to frozen pins, and refused both reads and new reports through a working directory junction. Activity creation, exclusive access, rotation, reopening, clock changes and corrupt-file rejection ran against real files. A second read handle was correctly denied while the archive was open, so the rollback test now snapshots the closed file. This does not establish cross-account isolation or all reparse-point behaviour.
@@ -8,7 +20,7 @@ The [Windows Server 2025 run](https://github.com/byte/harnesswatch/actions/runs/
 
 `python -Bu verify_portable.py --attempts 8` selected the verifier interpreter. For each of IPv4 and IPv6, Windows matched all eight held TCP sockets with stable bind times, missed all eight opened and closed between samples, and reported no extras. EStats supplied 0/8 comparable readings in each family. Exit 2 warns about missing optional byte coverage; a socket mismatch fails the job. Both UDP binding checks distinguished an open socket from a closed one but could not distinguish idle from sending or identify the peer.
 
-The [Windows workflow](.github/workflows/windows.yml) runs on Python and workflow changes on main or by manual dispatch. It does not change auditing, firewall rules or counters. Actual vendor sessions, enabled EStats, live Security events and the interactive desktop remain unverified. Run `py -3 -B verify_windows_tray.py` from an Explorer desktop with Tk to check notification-area registration and callbacks separately.
+The [Windows workflow](.github/workflows/windows.yml) runs on Python, Windows guard and workflow changes on main or by manual dispatch. Only the dedicated guard test requests temporary WFP filters, on the hosted runner. It does not change auditing or counters. Actual vendor sessions, enabled EStats, live Security events and the interactive desktop remain unverified. Run `py -3 -B verify_windows_tray.py` from an Explorer desktop with Tk to check notification-area registration and callbacks separately.
 
 ## Owner attribution, heartbeat continuity and watch health
 
