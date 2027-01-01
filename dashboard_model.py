@@ -369,7 +369,8 @@ class Session:
                 self.inbox.add(row, "Unknown destination", important=True, target=("Coverage", target))
             self.gaps += int(kind == "GAP")
             self.unresolved += int(kind in ("UNVERIFIED", "UNKNOWN"))
-            if "interrupted" in row or (kind == "GAP" and "interval" in row and "missing_flows" in row):
+            # A late native heartbeat marks coverage partial but leaves live sockets intact.
+            if kind == "GAP" and ("interrupted" in row or row.get("interval_reset")):
                 self.flows.clear()
             self.notices.appendleft((stamp(row["time"]), kind.title(), row["detail"][:400]))
             return

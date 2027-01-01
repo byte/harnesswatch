@@ -89,7 +89,7 @@ class EventIntervals:
         self.interrupted = True
         fields.setdefault("missing_flows", None)
         self.monitor.send("GAP", "Monitor", f"{reason} | new coverage interval {self.number}",
-                          interval=self.number, last_heartbeat=self.last, **fields)
+                          interval=self.number, interval_reset=True, last_heartbeat=self.last, **fields)
 
     def heartbeat(self, item):
         self.last = item.get("heartbeat")

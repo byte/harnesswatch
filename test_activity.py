@@ -3,6 +3,7 @@ from unittest import TestCase
 from unittest.mock import patch
 
 import activity
+import engine
 from dashboard_model import Session
 
 
@@ -51,6 +52,35 @@ class HistoryTests(TestCase):
             self.assertEqual(bins[-2]["versions"], [("Claude", "1.0"), ("Claude", "2.0")])
             self.assertNotIn("versions", bins[-1])
             self.assertEqual([r.version for r in bins[-1]["rows"]], ["2.0", "1.0"])
+
+    def test_reader_resets_and_zero_interrupted_clear_flow_links(self):
+        class Monitor:
+            def send(_, event, app, detail, **fields):
+                self.watch.record(dict(self.row, event=event, app=app, detail=detail, **fields))
+
+        intervals = engine.EventIntervals(Monitor())
+        for fields in ({"lost_rows": 2}, {"heartbeat_age_ms": 6000}, {"interrupted": 0}):
+            self.watch.record(self.row)
+            self.assertTrue(self.watch.flows)
+            if "interrupted" in fields:
+                Monitor().send("GAP", "Monitor", "reset", **fields)
+            else:
+                intervals.reset("reader gap", **fields)
+            self.assertFalse(self.watch.flows)
+
+    def test_late_heartbeat_preserves_open_flow_and_later_activity(self):
+        self.watch.begin_history()
+        with patch("activity.time.monotonic", return_value=500) as clock:
+            self.watch.record(self.row)
+            self.watch.record(dict(self.row, event="TRANSFER", sent_delta=50))
+            clock.return_value += 1
+            self.watch.record(dict(self.row, event="GAP", app="Monitor", interval=1,
+                                   missing_flows=None, heartbeat_age_ms=6000))
+            clock.return_value += 1
+            self.watch.record(dict(self.row, event="TRANSFER", sent_delta=1_000_000))
+            self.assertEqual(self.watch.snapshot()["peers"][0].sent, 1_000_050)
+            self.assertEqual(self.bins("Claude")[-1]["sent"], 1_000_000)
+            self.assertEqual(self.watch.status()["gaps"], 1)
 
     def test_evidence_gap_keeps_same_second_network_data_and_visible_warning(self):
         self.watch.begin_history()
