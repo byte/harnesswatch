@@ -18,7 +18,7 @@ BASE = tuple(name for sources in SOURCES.values() for name in sources)
 SOURCES["chrome_pixels"] = {"Chrome Default Claude Sift": ("Chrome Default Claude cache",
                                                          "Chrome Default Claude entries")}
 NAMES = tuple(name for sources in SOURCES.values() for name in sources)
-STATES = ("checked", "unavailable", "permission denied", "stale", "pending", "incomplete")
+STATES = ("checked", "not found", "unavailable", "permission denied", "stale", "pending", "incomplete")
 
 
 # Older reports predate the OpenCode log. Accept both exact source sets
@@ -36,7 +36,7 @@ class Health:
         self.good = {}
         self.errors = {}
 
-    def wrap(self, reader, gaps, denied):
+    def wrap(self, reader, gaps, denied, absent=()):
         @wraps(reader)
         def scan():
             started = time.monotonic()
@@ -57,6 +57,8 @@ class Health:
                             self.errors[name] = "permission denied"
                         elif any(key in gaps for key in keys):
                             self.errors[name] = "unavailable"
+                        elif any(key in absent for key in keys):
+                            self.errors[name] = "not found"
                         else:
                             self.errors.pop(name, None)
                             # Conservatively count time from the start of the read.
@@ -93,7 +95,7 @@ def capability(rows):
     states = {row["state"] for row in rows.values()}
     status = ("verified" if states == {"checked"} else
               "permission denied" if "permission denied" in states else
-              "untested" if states == {"pending"} else "unavailable")
+              "untested" if states <= {"pending", "not found", "checked"} else "unavailable")
     if status == "verified" and set(rows) == {"OpenCode log"}:
         return dict(status="untested", reason=summary(rows) + " | version compatibility unqualified")
     return dict(status=status, reason=summary(rows))

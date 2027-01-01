@@ -42,10 +42,44 @@ class EvidenceTests(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        self.home = Path(tmp.name)
+        self.home = Path(tmp.name).resolve()
         self.events = []
         self.reader = hw.Evidence(self.home, lambda *a, **kw: self.events.append(a))
         self.addCleanup(self.reader.close)
+
+    def test_empty_home_reports_absence_without_gaps_until_source_lost(self):
+        import diagnostics
+        self.reader.poll()
+        rows = self.reader.health.snapshot()
+        self.assertFalse(self.reader.gaps)
+        self.assertFalse(self.events)
+        self.assertEqual(sum(row["state"] == "not found" for row in rows.values()), 7)
+        self.assertEqual(diagnostics.capability(rows)["status"], "untested")
+        self.assertIn("Amp log | not found | no successful read", list(diagnostics.describe(rows)))
+        log = self.home / ".cache/amp/logs/cli.log"
+        log.parent.mkdir(parents=True)
+        log.touch()
+        self.reader.poll()
+        self.assertEqual(self.reader.health.snapshot()["Amp log"]["state"], "checked")
+        log.unlink()
+        self.reader.poll()
+        self.assertEqual(set(self.reader.gaps), {"Amp log"})
+        self.assertEqual(self.reader.health.snapshot()["Amp log"]["state"], "unavailable")
+
+    def test_unsafe_log_path_is_not_absence(self):
+        (self.home / ".cache").symlink_to(self.home, target_is_directory=True)
+        self.reader.poll()
+        self.assertIn("Amp log", self.reader.gaps)
+        self.assertEqual(self.reader.health.snapshot()["Amp log"]["state"], "unavailable")
+
+    def test_explicit_missing_sources_remain_gaps(self):
+        for options, source in ((dict(opencode_only=True), "OpenCode log"),
+                                (dict(chrome_default=True), "Chrome Default Claude cache"),
+                                (dict(scan=True), "Amp log")):
+            reader = hw.Evidence(self.home, lambda *a, **kw: None, **options)
+            self.addCleanup(reader.close)
+            reader.poll()
+            self.assertIn(source, reader.gaps)
 
     def test_diagnostic_health_preserves_last_success_across_denial_and_recovers(self):
         import diagnostics
@@ -59,7 +93,7 @@ class EvidenceTests(unittest.TestCase):
         with patch("diagnostics.time.monotonic", return_value=10):
             logs()
             self.assertEqual(health.snapshot()["Amp log"]["state"], "checked")
-            self.assertEqual(health.snapshot()["Claude log"]["state"], "unavailable")
+            self.assertEqual(health.snapshot()["Claude log"]["state"], "not found")
         with patch("diagnostics.time.monotonic", return_value=18), \
                 patch("localfiles.metadata", side_effect=PermissionError("PRIVATE")):
             logs()
@@ -121,7 +155,7 @@ class EvidenceTests(unittest.TestCase):
         with self.assertRaises(OSError):
             localfiles.reader(self.home, log, before)
 
-    def test_late_history_rotation_recovery_and_second_outage(self):
+    def test_late_history_rotation_and_outage(self):
         log = self.home / ".cache/amp/logs/cli.log"
         log.parent.mkdir(parents=True)
         record = '{"message":"Failed to send telemetry"}\n'
@@ -138,7 +172,7 @@ class EvidenceTests(unittest.TestCase):
         self.reader.logs()
         self.assertEqual([a[0] for a in self.events if a[1] == "Amp"], ["HISTORY", "LOG"])
         self.assertEqual([a[0] for a in self.events if a[2].startswith("Amp log")
-                          and "rotated" not in a[2]], ["GAP", "RECOVER", "GAP"])
+                          and "rotated" not in a[2]], ["GAP"])
 
     def test_unknown_batches_stay_unavailable_until_a_recognized_complete_record(self):
         logs = self.reader.readers()[0]

@@ -750,8 +750,11 @@ class PixelCache:
 
 class Evidence:
     """Track changes only while running. Historical records never count as live packets."""
-    def __init__(self, home, send, reveal=False, detailed=False, chrome_default=False, *, opencode_only=False):
+    def __init__(self, home, send, reveal=False, detailed=False, chrome_default=False, *, opencode_only=False,
+                 scan=False):
         self.opencode_only = opencode_only
+        self.optional_sources = not (scan or opencode_only)
+        self.absent = set()
         self.log_identities = {}
         self.unknown_formats = set()
         self.reveal = reveal
@@ -784,8 +787,18 @@ class Evidence:
     def __del__(self):
         self.close()
 
+    def missing(self, source, error):
+        # Absence on discovery says nothing about installation. Losing a known
+        # source, or failing an explicit request, is still a coverage gap.
+        if (self.optional_sources and isinstance(error, FileNotFoundError)
+                and source not in self.ready and source not in self.gaps):
+            self.absent.add(source)
+            return True
+        return False
+
     def gap(self, item, source=None, error=None, **fields):
         source = source or item
+        self.absent.discard(source)
         if isinstance(error, PermissionError):
             self.denied.add(source)
         else:
@@ -797,6 +810,7 @@ class Evidence:
     def recover(self, source):
         historical = source not in self.ready or source in self.gaps
         self.ready.add(source)
+        self.absent.discard(source)
         self.denied.discard(source)
         if source in self.gaps:
             self.send("RECOVER", "Monitor", f"{source} readable again")
@@ -844,6 +858,7 @@ class Evidence:
         browser = state is self.chrome
         label = "Chrome Default | Sift" if browser else "Sift"
         signal = "sift-chrome" if browser else "sift-cache"
+        directory = None
         try:
             # Only the desktop cache accepts the known relative sibling link.
             cache = folder.parent
@@ -859,6 +874,8 @@ class Evidence:
             finally:
                 os.close(directory)
         except OSError as exc:
+            if not browser and directory is None and self.missing(source, exc):
+                return
             self.gap(source + " unavailable", source, exc)
             return
         self.recover(source)
@@ -921,6 +938,8 @@ class Evidence:
             self.gap(f"{source} format unrecognized", f"{source} records")
             self.recover(source)
         except (OSError, ValueError) as exc:
+            if handle is None and self.missing(source, exc):
+                return
             self.gap(f"{source} unavailable", source, exc)
         finally:
             if previous is not None:
@@ -994,6 +1013,7 @@ class Evidence:
         import statsig
         path = self.home / ".codex/logs_2.sqlite"
         source = "Codex Statsig database"
+        st = None
         try:
             st = localfiles.metadata(self.home, path)
             identity = (st.st_dev, st.st_ino)
@@ -1005,6 +1025,8 @@ class Evidence:
             if (check.st_dev, check.st_ino) != identity:
                 raise ValueError("database replaced during read")
         except (sqlite3.Error, subprocess.SubprocessError, OSError, ValueError) as exc:
+            if st is None and self.missing(source, exc):
+                return
             self.gap(source + " unavailable, busy or unsafe to read. Freshness unknown", source, exc)
             return
         historical = self.recover(source) or prior is None or top < prior
@@ -1022,6 +1044,7 @@ class Evidence:
     def summit(self):
         folder = self.claude / "Local Storage/leveldb"
         source = "Claude local storage"
+        directory = None
         try:
             directory = localfiles.directory(self.home, folder)
             try:
@@ -1029,6 +1052,8 @@ class Evidence:
             finally:
                 os.close(directory)
         except OSError as exc:
+            if directory is None and self.missing(source, exc):
+                return
             self.gap("Claude local storage unavailable", source, exc)
             return
         historical = self.recover(source)
@@ -1092,7 +1117,7 @@ class Evidence:
             self.logs, self.statsig, self.worker_markers, self.summit, self.pixels]
         if self.chrome is not None:
             readers.append(self.chrome_pixels)
-        return tuple(self.health.wrap(reader, self.gaps, self.denied) for reader in readers)
+        return tuple(self.health.wrap(reader, self.gaps, self.denied, self.absent) for reader in readers)
 
     def poll(self):
         for reader in self.readers():
@@ -1576,7 +1601,7 @@ def execute(args, adapter, audit, desktop=None):
         else:
             evidence = None if args.network_only else Evidence(
                 Path.home(), emit, args.reveal_titles, args.fields, args.chrome_default,
-                opencode_only=args.opencode_log)
+                opencode_only=args.opencode_log, scan=args.scan)
             if args.scan:
                 emit("STATUS", "Monitor", "Reading historical evidence locally" +
                      (" | OpenCode CLI log only" if args.opencode_log else ""))
