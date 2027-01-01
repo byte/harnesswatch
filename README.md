@@ -281,7 +281,7 @@ Each harness gets one alert at its first crossing. It appears in the terminal or
 
 ### Preview a policy without applying it
 
-The [macOS enforcement design and offline probe](ENFORCEMENT.md) describe what a separate signed filter could support. No current watch, rule draft or probe can block traffic.
+The watch, dashboard and offline probe never block traffic. On macOS 15+ with Xcode, `./build-macos.sh` builds the separate [native companion and embedded system extension](ENFORCEMENT.md). The default build is preview-only. Live loopback trials require Apple provisioning and have not been verified.
 
 On the desktop, select a row in Connections and choose **Preview rule**. The proposed rule starts with the current harness, latest component, available version and executable image, current profile, protocol, literal IP and port. An unavailable version or image is explicitly unrestricted. You can widen the address to a containing CIDR, enter a port range such as `400-500`, or include all components and versions. Press Return or Refresh to recalculate. Editing disables saving until the next valid preview.
 

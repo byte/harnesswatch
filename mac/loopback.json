@@ -1,0 +1,6 @@
+{
+  "schema": 1, "version": 1, "default": "allow", "isolate": [],
+  "rules": [
+    {"app": "Amp", "profile": "lab", "action": "deny", "protocol": "tcp4", "ip": "127.0.0.1", "port": 8443}
+  ]
+}

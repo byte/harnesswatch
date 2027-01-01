@@ -1,8 +1,21 @@
 # macOS enforcement design
 
-**Feasible for selected new outbound TCP flows, pending a signed trial.** Keep the existing observer independent. An optional native app and a Network Extension system extension would make the decision. Nothing in this repository installs a filter or blocks a connection today.
+**The native companion and system extension build on macOS 15+ SDKs. Live enforcement is unverified.** The default build is an ad hoc preview with installation and trial controls disabled. The separate Developer ID build limits trials to loopback, even if the companion sends a public address. Neither build changes the Python observer.
 
 The first useful promise is narrow: stop a verified executable running as the enrolled user from sending application data over a new TCP connection to an exact IP and port. A block can also interrupt inference or authentication on the same endpoint. It cannot distinguish two requests in one encrypted connection. It does not hide DNS lookups, guarantee that no handshake packet leaves, stop existing streams or cover retries to another IP, helper, proxy or QUIC destination.
+
+## Build and review without installing anything
+
+On macOS 15+ with Xcode, run these commands from the repository root:
+
+```sh
+./build-macos.sh
+open '.build/preview/HarnessWatch Companion.app'
+```
+
+The [build](build-macos.sh) runs the offline verifier, builds arm64 and x86_64 slices and verifies both signatures. The host embeds `org.harnesswatch.Companion.Filter.systemextension` under `Contents/Library/SystemExtensions`. Use **Try example** for [a loopback draft](mac/loopback.json) or **Open draft** for an existing JSON file. Downloaded ad hoc builds may be refused by Gatekeeper. Build locally rather than disabling protections.
+
+The [companion](mac/Companion.m) accepts the narrow subset below, not every dashboard draft. A draft with `component`, `image`, `version`, `root` or `expires` is rejected in full. Use a separate lab file instead of widening a real policy. Non-loopback addresses are preview-only. **Choose signed CLI** inspects the selected file without executing it. The last component of its signing identifier must match the harness name or that name plus `-cli`, ignoring case. The app also checks the signature, Apple anchor and team. Check the displayed team and identifier independently: there is no verified vendor list. The profile is a configuration label, not a project boundary. All processes with that signing identity under the enrolled account share the trial.
 
 ## The decision belongs in the network stack
 
@@ -21,13 +34,17 @@ Use Apple's [flow filter](https://developer.apple.com/documentation/networkexten
 
 The provider compares the numeric endpoint, direction and transport again. Require matching [source application and process audit tokens](https://developer.apple.com/documentation/networkextension/nefilterflow/sourceprocessaudittoken), matching real and effective UIDs and valid running code against an independently approved signing requirement (trusted anchor, team and signing identifier). Reject ambiguous shared hosts and generic runtimes at enrolment. Neither a path, PID, UUID nor an app label authenticates an executable. A replacement with a different identity needs fresh approval.
 
-Return `dropVerdict` only on a complete match. For this opt-in pilot, missing tokens, missing endpoint, delegated flows, unsupported protocols, expired rules or verification failures **allow with a coverage gap**. Unrelated traffic passes without recording identities. The SDK permits a nil endpoint and only some APIs expose `remoteHostname`. Never infer a recipient from a cache entry. Measure signature lookup latency under load before committing to synchronous checks. Never wait for the dashboard, DNS, a user prompt or a network service in the callback.
+Return `dropVerdict` only on a complete match. Missing tokens or endpoints, delegated flows and lookup errors **allow with a coverage gap**. Unrelated traffic, unsupported protocols and expired rules pass without collecting identities. The SDK permits a nil endpoint and only some APIs expose `remoteHostname`. Never infer a recipient from a cache entry. Measure signature lookup latency under load before relying on synchronous checks. Never wait for the dashboard, DNS, a user prompt or a network service in the callback.
 
-Start with a short, nonrenewing lease in memory, checked on each verdict using a sleep-aware monotonic deadline. Closing the observer does not change the lease. Show its remaining time in the companion. On provider restart begin disarmed until reconfirmed. Keep bounded counters by generation, rule and reason for the owning user only. No raw tokens, arguments, titles, bodies or other users' traffic. Distinguish **preview**, **active**, **drop verdict**, **coverage gap** and **unknown health**. A missing heartbeat invalidates the active indicator. The OS owns crash behaviour: test it, never promise fail-open or fail-closed on provider failure.
+Each confirmation starts a new generation lasting at most 60 seconds, checked on each verdict against a sleep-aware monotonic clock. Closing either app does not end the trial. On provider restart the filter begins disarmed. Only the enrolled user sees the last generation’s scope and aggregate match or drop and gap counts. No raw tokens, arguments, titles or bodies are saved. An unanswered status request times out after three seconds. The OS owns crash behaviour: test it, never promise fail-open or fail-closed on provider failure.
 
 ## Signing and a receiver test gate deployment
 
 Target macOS 15+ for `remoteFlowEndpoint` and both tokens. Apple [supports macOS system extensions and direct distribution](https://developer.apple.com/documentation/technotes/tn3134-network-extension-provider-deployment). Package the same-team extension inside a native app in Applications. Provision the host's System Extension installation entitlement and the appropriate Network Extension capabilities for both targets. For direct release use [Developer ID profiles with `content-filter-provider-systemextension`](https://developer.apple.com/documentation/bundleresources/entitlements/com.apple.developer.networking.networkextension), hardened runtime and [notarization](https://developer.apple.com/documentation/systemextensions). Expect system extension authorization and network filtering consent. Refusal leaves ordinary observation usable.
+
+For a disposable Mac trial, set `HW_TEAM` to the ten-character team ID and `HW_IDENTITY` to its Developer ID Application signing identity in the keychain. Set `HW_HOST_PROFILE` and `HW_FILTER_PROFILE` to the respective profile paths for `org.harnesswatch.Companion` and `org.harnesswatch.Companion.Filter`. Both targets use the sandbox application group `<TEAM>.org.harnesswatch.Companion` for the Mach service prefix. Keep signing material outside the repository. `./build-macos.sh --developer-id` builds under `.build/developer-id/` and requests a signing timestamp. It does not notarize, install or activate the app.
+
+After provisioning and notarization, **Enable filter** requests activation and saves the socket filter configuration. Wait for a verified status, then start with **Count matches**. Only **Block for 60 s** requests drop verdicts. Neither verdict counts nor an active indicator prove that a receiver saw no bytes. **End trial** disarms the rule without uninstalling the filter. **Remove filter** removes the configuration and requests deactivation. If macOS requires a restart, check again afterwards. Extension replacement is declined; remove the old lab installation before upgrading.
 
 The [offline probe](verify_filter.m) compiled with Xcode 27.3 and ran as arm64 and translated x86_64 on macOS 27.3.1. It exercises the [provider session](mac/Filter.m) over anonymous XPC with a simulated settings installer and tests the [shared decision code](mac/Rule.m) against its own audit token and ad hoc signature. It does **not** receive system callbacks, authenticate a named service, prove vendor identity, measure provider sandbox permissions or filter traffic. Reproduce from the repository root on a Mac with the SDK:
 
