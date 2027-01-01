@@ -1,0 +1,35 @@
+name: Windows observation
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['*.py', '.github/workflows/windows.yml']
+
+permissions:
+  contents: read
+
+jobs:
+  native:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: Check Windows adapters and local NTFS report protection
+        run: python -B -W error::ResourceWarning -m unittest -v test_windows test_windowsaudit test_portable_tray
+      - name: Check available observation features
+        run: python -B harnesswatch.py --capabilities
+      - name: Match held TCP sockets and unconnected UDP bindings on loopback
+        run: |
+          python -Bu verify_portable.py --attempts 8
+          # The verifier reserves 2 for missing optional TCP byte counters.
+          if ($LASTEXITCODE -eq 2) {
+            Write-Output '::warning::Windows EStats coverage incomplete. TCP bytes are unverified.'
+            exit 0
+          }
+          exit $LASTEXITCODE
