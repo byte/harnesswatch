@@ -1,5 +1,13 @@
 # Platform validation
 
+## OpenCode inference records and catalog hosts
+
+On Intel macOS, a bounded read of the retained OpenCode 1.18.30 log over one authorized empty-directory prompt found one title stream, one Build stream and two runtime selections. No candidate in that window was skipped. A separate, process-scoped diagnostic during the original test confirmed two successful inference POSTs. Both bodies included the test prompt. The larger body contained local environment and skill metadata. This evidence applies to that test. The normal collector reads no bodies and cannot establish delivery, tie a log row to a socket or infer downstream recipients. No raw capture or private labels are included here.
+
+`python3 -B -W error::ResourceWarning -m unittest -q test_logsignals test_opencode test_services test_reports test_dashboard` passed 114 tests. Cases include incomplete writes, invalid ID shapes, redaction, distinct catalog hosts, misleading URL suffixes, report review, pinning and keeping ordinary inference separate from sharing and Sift alerts. The newer catalog **failure** format is fixture-tested. A successful catalog GET during a live session cannot validate a failure record.
+
+With the installed log, `--scan --opencode-log --save` and `--review` both exited 0 and showed both new labels without observed session, provider, model or home-path values. A passive Aqua Tk watch using Python 3.13 and `--dashboard --opencode-log --backend events` retained 15 peer groups across harnesses. Both label searches showed historical records with unverified delivery. An unmatched search explained the active filter. The bounded log scan also showed partial history. No additional vendor launch was needed. The new formats have no native Windows or Linux vendor qualification.
+
 ## Empty Connections view
 
 `python3 -B -m unittest -q test_dashboard test_inbox` passed 42 checks. They include separate retention of process and destination groups, UDP binding peaks, unverified owner notices, no cross-app disclosure and no promotion of name hints to peers.

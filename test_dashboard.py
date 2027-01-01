@@ -411,6 +411,20 @@ class DesktopTests(unittest.TestCase):
         args.network_only = True
         self.assertIn("Network only", dashboard.harness_note("OpenCode", data, args))
 
+    def test_opencode_title_generation_is_distinct_from_sift_and_sharing(self):
+        self.send("HISTORY", signal="stream-title")
+        self.send("LOG", signal="stream-build")
+        data = self.session.snapshot()
+        self.assertEqual(dashboard.evidence_badge(data["signals"]), "Evidence  2")
+        self.assertEqual(len(data["alerts"]), 1)
+        self.assertFalse(data["alerts"][0].important)
+        self.assertFalse(data["peers"])
+        title, build = data["signals"]
+        self.assertIn("Title generation", dashboard.evidence_label(title))
+        self.assertIn("skill metadata", " ".join(dashboard.evidence_text(build)))
+        for signal in data["signals"]:
+            self.assertIn("send unverified", signal.summary)
+
     def test_share_alerts_distinguish_attempts_and_errors_even_when_muted(self):
         self.session.mute("OpenCode")
         self.send("HISTORY", signal="share-create")

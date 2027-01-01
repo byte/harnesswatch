@@ -21,7 +21,10 @@ SIGNALS = {
     "clearcut-response": ("telemetry", None),
     "runtime-opencode-prefix": ("inference", None),
     "runtime-other-provider": ("inference", None),
+    "stream-title": ("inference", None),
+    "stream-build": ("inference", None),
     "catalog-fetch-failed": ("updates", "models.dev"),
+    "opencode-catalog-fetch-failed": ("updates", "models.opencode.ai"),
     "upgrade-reported": ("updates", None),
     **{name: ("sync", None) for name in reports.OPENCODE if name.startswith("share-")},
 }

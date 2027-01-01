@@ -50,6 +50,10 @@ STATSIG = {
 SIFT_KEYS = {"sift-cache": "sift_indicators", "sift-chrome": "chrome_sift_indicators"}
 OPENCODE = {
     "catalog-fetch-failed": "Model catalog GET models.dev/api.json failed",
+    "opencode-catalog-fetch-failed": "Model catalog GET models.opencode.ai/api.json failed",
+    "stream-title": "Title generation started | may include the prompt | send unverified",
+    "stream-build": ("Build agent inference started | may include instructions, local paths and "
+                     "skill metadata | send unverified"),
     "upgrade-reported": "Installer reported upgrade success | running version and download source unknown",
     "runtime-opencode-prefix": ("Selected provider ID starting with opencode | possible project, "
                                 "session, request and client headers | send unverified"),

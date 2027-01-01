@@ -48,6 +48,54 @@ class LogSignalsTests(unittest.TestCase):
                  b'message="File read" file=telemetry.js', b""]
         self.assertEqual(self.check("OpenCode", b"\n".join(lines)), ({"catalog-fetch-failed": 1}, 0))
 
+    def test_opencode_new_catalog_uses_the_get_host_not_the_error_label(self):
+        row = (b'timestamp=2026-01-01T00:00:00.123Z level=ERROR run=abcdef12 '
+               b'message="Failed to fetch models.dev" cause="Cause([Fail(HttpClientError: '
+               b'Transport error (GET https://models.opencode.ai/api.json) CANARY"')
+        lines = [row, row.replace(b"models.opencode.ai", b"models.dev"),
+                 row.replace(b".ai/", b".ai.example/"), row.replace(b".ai/", b".ai@other.example/"),
+                 row.replace(b"GET ", b"POST "), row.replace(b".json)", b".json?CANARY)"),
+                 row.replace(b"models.opencode.ai", b"opencode.ai"), b"transcript " + row, b""]
+        self.assertEqual(self.check("OpenCode", b"\n".join(lines)),
+                         ({"opencode-catalog-fetch-failed": 1, "catalog-fetch-failed": 1}, 0))
+
+    def test_opencode_stream_history_and_split_line_keep_only_agent_kind(self):
+        title = (b'timestamp=2026-01-01T00:00:00.123Z level=INFO run=abcdef12 '
+                 b'message=stream providerID=CANARY modelID=CANARY/name:v1 '
+                 b'session.id=ses_000000123456CANARY12345678 small=true agent=title mode=primary')
+        build = title.replace(b"true agent=title", b"false agent=build").replace(b".123Z", b".456Z")
+        rejected = [b"transcript " + title, title.replace(b"INFO", b"WARN"),
+                    title.replace(b"agent=title", b"agent=title-helper"),
+                    title.replace(b"small=true", b"small=false"), build.replace(b"false", b"true"),
+                    title.replace(b"ses_", b"msg_"), title.replace(b"session.id", b"sessionXid"),
+                    title.replace(b"providerID=", b"providerID=a?"), build.replace(b"primary", b"custom"),
+                    title + b" agent=other", title.replace(b"modelID=", b"modelID=\"quoted\" ")]
+        self.assertEqual(self.check("OpenCode", b"\n".join(rejected) + b"\n"), ({}, 0))
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            log = root / ".local/share/opencode/log/opencode.log"
+            log.parent.mkdir(parents=True)
+            log.write_bytes(title + b"\r\n" + build[:-4])
+            seen = []
+            def capture(kind, app, detail, **fields):
+                if app == "OpenCode":
+                    seen.append((kind, detail, fields))
+            reader = hw.Evidence(root, capture, opencode_only=True)
+            self.addCleanup(reader.close)
+            reader.logs()
+            self.assertEqual(len(seen), 1)
+            with log.open("ab") as handle:
+                handle.write(build[-4:] + b"\n")
+            reader.logs()
+            reader.logs()
+            self.assertEqual([(k, f["signal"], f["entries"]) for k, _, f in seen],
+                             [("HISTORY", "stream-title", 1), ("LOG", "stream-build", 1)])
+            self.assertIn("prompt", seen[0][1])
+            self.assertIn("local paths", seen[1][1])
+            self.assertEqual(seen[1][2]["latest_record"], "2026-01-01T00:00:00.456Z")
+            self.assertTrue(all("send unverified" in detail for _, detail, _ in seen))
+            self.assertNotRegex(str(seen) + str(reader.offsets), "CANARY|ses_|abcdef12")
+
     def test_opencode_ranges_only_cover_matching_valid_records(self):
         line = (b'timestamp=2026-01-02T00:00:00.123Z level=ERROR run=abcdef12 '
                 b'message="Failed to fetch models.dev" cause="Cause([Fail(HttpClientError: '

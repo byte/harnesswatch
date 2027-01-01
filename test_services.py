@@ -64,6 +64,15 @@ class ServiceTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             services.describe(index, "Amp", signal="statsig-post")
 
+    def test_streams_never_inherit_an_opencode_catalog_host(self):
+        self.write(dict(ENTRY, host="opencode.ai", purpose="updates"))
+        index = services.load(self.path, TODAY)
+        for signal in ("stream-title", "stream-build", "catalog-fetch-failed",
+                       "opencode-catalog-fetch-failed"):
+            notes = services.describe(index, "OpenCode", signal=signal, today=TODAY)
+            self.assertIn("inference" if signal.startswith("stream-") else "updates", notes[0])
+            self.assertEqual(len(notes), 2 if signal == "opencode-catalog-fetch-failed" else 1)
+
     def test_invalid_entry_rejects_the_entire_file(self):
         for bad in (dict(schema=True), dict(extra=1), dict(version=3), dict(app="*"),
                     dict(service="=1"), dict(rationale="test\x1b[0m"), dict(host="*.dev"),

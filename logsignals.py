@@ -27,7 +27,14 @@ OPENCODE_HEADER = re.compile(
 CATALOG_FAILURE = re.compile(
     rb'^timestamp=\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z level=ERROR run=[A-Za-z0-9_-]{1,64} '
     rb'message="Failed to fetch models\.dev" cause="Cause\(\[Fail\(HttpClientError: '
-    rb'Transport error \(GET https://models\.dev/api\.json\)')
+    rb'Transport error \(GET https://(models\.dev|models\.opencode\.ai)/api\.json\)')
+# 1.18.30 emits an unquoted stream record before model selection. Do not
+# retain or join on the session ID, or infer a request from either record.
+STREAM = re.compile(
+    rb'^timestamp=\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z level=INFO run=[a-f0-9]{8} '
+    rb'message=stream providerID=[A-Za-z0-9_.-]{1,80} modelID=[A-Za-z0-9_./:+-]{1,200} '
+    rb'session\.id=ses_[a-f0-9]{12}[A-Za-z0-9]{14} '
+    rb'(small=true agent=title|small=false agent=build) mode=primary')
 # Installation.upgrade in 1.18.30 logs a single unquoted word after a
 # successful installer exit. Do not parse stdout or infer a download host.
 UPGRADED = re.compile(
@@ -58,8 +65,13 @@ SHARE_HTTP = re.compile(rb" shareID=[A-Za-z0-9_-]{1,128} status=[45]\d\d(?= |$)"
 def opencode_signal(line):
     if UPGRADED.match(line):
         return "upgrade-reported"
-    if CATALOG_FAILURE.match(line):
-        return "catalog-fetch-failed"
+    catalog = CATALOG_FAILURE.match(line)
+    if catalog:
+        return ("catalog-fetch-failed" if catalog[1] == b"models.dev"
+                else "opencode-catalog-fetch-failed")
+    stream = STREAM.fullmatch(line)
+    if stream:
+        return "stream-title" if stream[1] == b"small=true agent=title" else "stream-build"
     runtime = RUNTIME.match(line)
     if runtime:
         # Match the installed build's providerID.startsWith("opencode")
@@ -111,7 +123,8 @@ def signals(app, raw, start, end, dates=None):
         if finish == -1:
             break
         start = finish + 1
-        if app == "OpenCode" and not raw.startswith((b' message="', b" message=upgraded "), hit):
+        if app == "OpenCode" and not raw.startswith(
+                (b' message="', b" message=upgraded ", b" message=stream "), hit):
             continue
         if finish - begin > RECORD_LIMIT:
             skipped += 1
