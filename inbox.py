@@ -49,7 +49,7 @@ class Inbox:
             event += f"   ·   #{row['flow']}"
         if count > 1:
             event += f"   ·   {count:,} records"
-        if previous and now - previous.start < 30:
+        if previous and previous.number > self.read_through and now - previous.start < 30:
             self.groups[prior] = replace(previous, last=when, count=previous.count + count,
                                          recent=(event, *previous.recent[:MAX_RECENT-1]))
             return

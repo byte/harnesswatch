@@ -13,6 +13,19 @@ class InboxTests(TestCase):
                           protocol="tcp4", ip="192.0.2.1", port=443, flow=5, first_sent=4,
                           subject=dict(component="cli", confidence="inferred"), detail="private canary")
 
+    def test_repeat_after_acknowledgement_starts_new_unread_group(self):
+        row = dict(self.first, event="DECISION", outcome="blocked")
+        self.session.mute("Amp")
+        with patch("inbox.time.monotonic", return_value=10):
+            self.session.record(row)
+            self.session.acknowledge(1)
+            self.assertEqual(self.session.snapshot()["badges"], 0)
+            self.session.record(row)
+            self.session.record(row)
+        snap = self.session.snapshot()
+        self.assertEqual(snap["badges"], 1)
+        self.assertEqual([(a.number, a.count) for a in snap["alerts"]], [(2, 2), (1, 1)])
+
     def test_group_boundary_and_details(self):
         with patch("inbox.time.monotonic", side_effect=[10, 39.99, 40]):
             for flow in range(3):
