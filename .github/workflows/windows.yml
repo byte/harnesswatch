@@ -21,11 +21,13 @@ jobs:
         with:
           python-version: '3.13'
       - name: Check Windows adapters and local NTFS report protection
-        run: python -B -W error::ResourceWarning -m unittest -v test_windows test_windowsaudit test_portable_tray test_activity_archive
+        run: python -B -W error::ResourceWarning -m unittest -v test_windows test_windowsaudit test_portable_tray test_activity_archive test_privacy
       - name: Check available observation features
         run: python -B harnesswatch.py --capabilities
       - name: Verify executable matching and private CLI review
         run: python -Bu verify_sampled_cli.py
+      - name: Exercise launch filtering and independent direct socket warnings
+        run: python -Bu verify_launch.py
       - name: Build Windows Filtering Platform guard and disposable sender
         run: .\build-windowsguard.cmd
       - name: Check scoped TCP denial, expiry and forced exit on loopback

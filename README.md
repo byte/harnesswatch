@@ -4,6 +4,34 @@ HarnessWatch shows public network connections from Claude, Codex and ChatGPT, Am
 
 **Cursor and Grok are network-only candidates.** The dashboard, activity history, reports and rule previews recognize them without reading their workspaces or conversations. Exact names include `cursor`, `cursor-agent` and `grok` (with `.exe` on Windows). macOS also recognizes the Cursor desktop bundle and matching helpers. Some resolved versioned CLI layouts under `.grok/downloads` and `.local/share/cursor-agent/versions` are recognized. A bare `agent`, `node`, `Electron` or `agent-host` is ambiguous. Wrappers and custom locations can be missed. Names and installation paths cannot authenticate a vendor.
 
+## Launch one CLI with privacy controls
+
+`run` waits for a live socket observer, then starts a CLI from an absolute directory on your PATH. It uses the macOS event helper or the Linux/Windows sampler. Windows requires a native `.exe`. `--preview` only prints the requested controls. Pass the CLI's own arguments after `--`.
+
+```sh
+python3 harnesswatch.py run claude --privacy strict --preview
+python3 harnesswatch.py run codex --privacy strict
+python3 harnesswatch.py run claude --allow api.anthropic.com:443 --preview
+```
+
+`strict` is the default opt-out profile, **not a network lockdown**. HarnessWatch changes only the child arguments and environment. The CLI can still save settings or send data. Older releases, managed configurations and client overrides may behave differently. Test with non-sensitive input first.
+
+| CLI | Launch request |
+|---|---|
+| [claude](https://code.claude.com/docs/en/data-usage) | Disable telemetry, error reporting and nonessential traffic. This can also disable updates. |
+| [codex](https://developers.openai.com/codex/config-advanced) | Disable analytics, feedback and OpenTelemetry log, trace and metric exporters. Additional `-c` and `--config` arguments are refused. |
+| [grok](https://github.com/xai-org/grok-build/blob/main/crates/codegen/xai-grok-pager/docs/user-guide/05-configuration.md) | Disable product analytics, Mixpanel, trace uploads and external OpenTelemetry. |
+| [opencode](https://opencode.ai/docs/troubleshooting/) | Remove `OTEL_EXPORTER_OTLP_ENDPOINT` from the environment only. This does not disable sharing. |
+| `amp`, `agy`, `cursor-agent` | Observation and optional proxy only. No verified launch opt-out. |
+
+### Optional CONNECT allowlist
+
+Without `--allow` there is no filtering. Repeat `--allow HOST:PORT` to allow several exact destinations, including any required login or model endpoints. Use brackets around IPv6 literals. The example above is illustrative, not a working login list. Remove `--preview` to actually launch. The authenticated loopback proxy accepts HTTP CONNECT only, checks the requested host and port before DNS, and relays opaque TCP bytes. It cannot separate requests to the same host, authenticate the upstream service or inspect TLS. It denies unlisted authorities and plain HTTP requests. No certificate or system proxy is installed.
+
+The child and its descendants inherit HTTP(S) proxy variables with a temporary password. The launcher clears `NO_PROXY` for that launch and refuses to replace an existing HTTP(S) or ALL proxy environment. Do not use this to override a required network proxy. Clients can expose their environment or ignore it. When the main CLI exits, the listener and tunnels close. Detached helpers can outlive the launch.
+
+**Direct sockets, DNS and UDP can bypass the proxy.** The independent observer prints same-family peer addresses to stderr, including local ones, and warns about possible bypasses. These can be other sessions or inbound sockets. Shared runtimes, short flows and some UDP sends can be missed. A silent watch or zero tunnels proves nothing about delivery. The launcher does not persist traffic, arguments or proxy credentials. Keep terminal output private.
+
 ## Live desktop dashboard
 
 Run `python3 harnesswatch.py --dashboard` with Python 3.9+ and Tk 8.6+ on a graphical desktop. If your default Python lacks Tk and you already have a Tk-enabled Python 3.13 in uv, use the offline command below.

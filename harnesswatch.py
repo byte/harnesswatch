@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Foreground network observer with optional local evidence checks. No outbound requests."""
+"""Foreground network observer with optional local evidence checks. Only run --allow relays traffic."""
 import argparse
 import collections
 from contextlib import nullcontext
@@ -1295,7 +1295,10 @@ class Display:
 
 
 def main():
-    p = argparse.ArgumentParser(description=__doc__)
+    if sys.argv[1:2] == ["run"]:
+        import privacy
+        return privacy.main(sys.argv[2:], Monitor, now)
+    p = argparse.ArgumentParser(description=__doc__, epilog="For launch-only privacy controls: run --help")
     mode = p.add_mutually_exclusive_group()
     mode.add_argument("--scan", action="store_true", help="inspect retained local evidence once")
     mode.add_argument("--replay", nargs="+", type=Path, help="read recorded socket JSONL files")

@@ -1,5 +1,11 @@
 # Platform validation
 
+## Launch-only controls and CONNECT filtering
+
+`python3 -Bu verify_launch.py` ran on Apple Silicon macOS and x86-64 Linux. It copies the system client under a test name and uses only loopback. The listed receiver got the expected request without proxy credentials and the child returned the response on stdout. The unlisted receiver accepted no connection through the tunnel. An intentional direct request to that same receiver succeeded and produced a possible bypass warning with zero tunnels. The check holds connections for two seconds to cross a sampling interval.
+
+`test_privacy.py` covers child settings, argument boundaries, redaction, exit codes, preview, invalid authorities, authentication, denial before DNS and incomplete-request cleanup. These checks verify launch requests and cooperative proxy behaviour. They do not show that installed vendor versions honor the settings, prevent telemetry to shared hosts or use a proxy for every request.
+
 ## Cursor and Grok attribution
 
 On Apple Silicon macOS 27.3.1, `python3 -Bu verify_proxy.py` checked 37 controlled clients and matched all 24 expected owners with no additional matches. The cases include Cursor's desktop and renderer layouts, the dedicated CLI names, selected versioned runtimes and misleading names. `verify_sampled_cli.py` matched 11 images and excluded 10 on Linux, and [matched nine and excluded eight on Windows](https://github.com/byte/harnesswatch/actions/runs/53218382254). In a Linux virtual display, selecting each harness showed only its held loopback peer. The Evidence view reported network-only coverage and both mute controls worked.
