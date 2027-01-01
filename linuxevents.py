@@ -16,7 +16,7 @@ from flows import scoped_peer
 
 
 HELPER = Path("/usr/libexec/harnesswatch-events")
-APPS = {1: "Claude", 2: "Codex", 3: "Amp", 4: "Antigravity", 5: "OpenCode"}
+APPS = {1: "Claude", 2: "Codex", 3: "Amp", 4: "Antigravity", 5: "OpenCode", 6: "Cursor", 7: "Grok"}
 METHOD = "Linux kernel executable name"
 # R5 always distinguishes exec generations and carries cgroup context.
 # S and T advertise independently attached TCP state and I/O hooks.
@@ -45,7 +45,7 @@ def coverage(observed=(), ready=False, version=b"R"):
             caps[key] = cell("verified" if key in observed else "untested",
                              f"TCP {state} for observed outbound attempts only")
     if version in VERSIONED:
-        caps["owner"]["reason"] = "current user and net namespace, basename or Claude version path"
+        caps["owner"]["reason"] = "current user and net namespace, basename or installed CLI layout"
     if version in SCOPED:
         caps["owner"]["reason"] += ", exec generation and task cgroup when available"
     if version != b"R":
@@ -310,7 +310,7 @@ def watch(monitor, seconds):
                     meter = ("legacy helper, bytes unavailable" if version == b"R" else
                              "TCP reads and writes, UDP attempted sizes" if version in TCP_IO else
                              "UDP attempted sizes, TCP byte hooks unavailable")
-                    identity = "executable name or Claude version path" if version in VERSIONED else "executable name only"
+                    identity = "executable name or installed CLI layout" if version in VERSIONED else "executable name only"
                     if version in SCOPED:
                         identity += ", exec and cgroup tracking"
                     states = "TCP state tracking" if version in LIFECYCLE else "no TCP state tracking"

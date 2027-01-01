@@ -29,6 +29,13 @@ class ArchiveTests(unittest.TestCase):
         self.addCleanup(lambda: f.close() if not f.file.closed else None)
         return f
 
+    def test_network_candidates_append_without_renumbering_v1_slots(self):
+        apps = ("Claude", "Codex", "Amp", "Antigravity", "OpenCode", "Cursor", "Grok")
+        for index, app in enumerate(apps, 1):
+            raw = disk.encode(1, sample(app=app))
+            self.assertEqual(disk.DATA.unpack_from(raw)[4], index)
+            self.assertEqual(disk.decode(raw)[1].app, app)
+
     def test_private_creation_reopen_and_controlled_fields(self):
         file = self.open(True)
         with self.assertRaises(OSError):

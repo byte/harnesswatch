@@ -2,13 +2,27 @@
 from collections import Counter, deque
 from contextlib import contextmanager
 from dataclasses import dataclass, field
+import re
 import threading
 import time
 
 import engine
 
 NAMES = {"claude": "Claude", "codex": "Codex", "amp": "Amp",
-         "agy": "Antigravity", "antigravity": "Antigravity", "opencode": "OpenCode"}
+         "agy": "Antigravity", "antigravity": "Antigravity", "opencode": "OpenCode",
+         "cursor": "Cursor", "cursor-agent": "Cursor", "grok": "Grok"}
+
+
+def installed_cli(image, platform):
+    # A shared `agent` link says nothing about its target. Only use resolved
+    # kernel paths, and only recognize Node in the Cursor release directory.
+    if image.endswith("/node") and re.search(
+            r"/\.local/share/cursor-agent/versions/[0-9]{4}\.[0-9]{2}\.[0-9]{2}-[0-9a-f]{7}/node\Z", image):
+        return "Cursor"
+    folder, _, name = image.rpartition("/")
+    if folder.endswith("/.grok/downloads") and re.fullmatch(
+            r"(?:grok|agent-host-[0-9]+\.[0-9]+\.[0-9]+)-" + platform + r"-(?:x86_64|aarch64)", name):
+        return "Grok"
 
 
 @dataclass

@@ -1,6 +1,8 @@
 # HarnessWatch
 
-HarnessWatch shows public network connections from Claude, Codex and ChatGPT, Amp CLI, Google Antigravity and OpenCode CLI. It also checks local caches and logs for evidence of telemetry. It runs in the foreground, makes no network requests of its own, and leaves app settings unchanged.
+HarnessWatch shows public network connections from Claude, Codex and ChatGPT, Amp CLI, Google Antigravity, OpenCode CLI, Cursor and Grok. The foreground observer makes no network requests of its own and leaves app settings unchanged. It also checks selected local caches and logs for evidence of telemetry.
+
+**Cursor and Grok are network-only candidates.** The dashboard, activity history, reports and rule previews recognize them without reading their workspaces or conversations. Exact names include `cursor`, `cursor-agent` and `grok` (with `.exe` on Windows). macOS also recognizes the Cursor desktop bundle and matching helpers. Some resolved versioned CLI layouts under `.grok/downloads` and `.local/share/cursor-agent/versions` are recognized. A bare `agent`, `node`, `Electron` or `agent-host` is ambiguous. Wrappers and custom locations can be missed. Names and installation paths cannot authenticate a vendor.
 
 ## Live desktop dashboard
 
@@ -46,7 +48,7 @@ Use **F6** or **Shift+F6** to cycle between Find, the table and the detail pane.
 
 Press **Command/Ctrl + R** to open a short reading dialog with the current health and selected row. A screen reader may speak the same private destinations and labels shown in the dashboard. The dialog limits the summary to 640 characters and marks truncation. Dismiss it to resume dashboard updates. Observation runs independently. On the tested Mac the dialog exposed native accessibility text even though the main Tk controls did not. Full screen-reader navigation remains unverified.
 
-The window retains up to 2,048 peer groups, 16,384 flow references, 256 evidence groups, 24 recent events per peer and 100 recent notices. Evicted groups and flow references increase the omitted count. The window refreshes every quarter second independently of capture. It has no background mode, login item, firewall control or plaintext interception. The desktop runtime has been exercised on macOS only.
+The window retains up to 2,048 peer groups, 16,384 flow references, 256 evidence groups, 24 recent events per peer and 100 recent notices. Evicted groups and flow references increase the omitted count. The window refreshes every quarter second independently of capture. It has no background mode, login item, firewall control or plaintext interception. The desktop runtime has been exercised on macOS and in a virtual Linux display.
 
 ## Temporary native TCP guards
 
@@ -116,7 +118,7 @@ On Windows and Linux the sampler keeps reading while the terminal is slow. Up to
 
 ### Optional OpenCode CLI log
 
-On Linux or Windows add `--opencode-log` to a watch to check one file while monitoring all five families. The default macOS watch already includes OpenCode. On macOS the flag narrows local checks to just this log. For a one-time scan use the second command. On Windows replace `python3` with `py -3`.
+On Linux or Windows add `--opencode-log` to a watch to check one file while monitoring all seven families. The default macOS watch already includes OpenCode. On macOS the flag narrows local checks to just this log. For a one-time scan use the second command. On Windows replace `python3` with `py -3`.
 
 ```sh
 python3 harnesswatch.py --opencode-log
@@ -137,14 +139,14 @@ In Linux event mode a missing heartbeat warns at three seconds and stops the wat
 
 ### Linux event mode
 
-On a test system with the optional observer provisioned, use one foreground watch for all five families.
+On a test system with the optional observer provisioned, use one foreground watch for all seven families. Rebuild older helpers to include Cursor and Grok.
 
 ```sh
 python3 harnesswatch.py --backend events --capabilities
 python3 harnesswatch.py --backend events
 ```
 
-TARGET shows a TCP connect or UDP send attempt at a kernel hook. Failed connects can appear. Repeats group for 30 seconds. Use `--verbose` to see every attempt or `--save` for private review. The kernel reads the current executable name at the hook, so the process can exit before display. Exact candidates are `claude`, `codex`, `amp`, `agy`, `antigravity` and `opencode`. A matching name can be impersonated. Renamed binaries, scripts, shared workers, helpers, earlier connections and failures before the hook can be missed.
+TARGET shows a TCP connect or UDP send attempt at a kernel hook. Failed connects can appear. Repeats group for 30 seconds. Use `--verbose` to see every attempt or `--save` for private review. The kernel reads the current executable name at the hook, so the process can exit before display. Exact candidates are `claude`, `codex`, `amp`, `agy`, `antigravity`, `opencode`, `cursor`, `cursor-agent` and `grok`. A matching name can be impersonated. Renamed binaries, scripts, shared workers, helpers, earlier connections and failures before the hook can be missed.
 
 With a current Linux helper, **By process** and `--verbose` distinguish repeated executions and the sending or receiving task's control group. In `1/P4/G7`, 1 is the coverage interval, P4 identifies one execution and G7 identifies a Linux control group within the interval. G? means the group is unknown. Executing even the same file again starts a new process label. A group move changes the group label while the process label stays the same. The main table still groups by destination. These numbers cannot identify a container, authenticate an app or link separate watches. Older helpers lack this distinction.
 

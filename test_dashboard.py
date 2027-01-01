@@ -386,6 +386,19 @@ class DesktopTests(unittest.TestCase):
             self.assertEqual(self.session.status()["revision"], expected)
             self.assertEqual(self.session.snapshot()["checks"], checks)
 
+    def test_network_only_candidates_have_independent_peers_mutes_and_scope(self):
+        from types import SimpleNamespace
+        args = SimpleNamespace(network_only=False, opencode_log=False)
+        for flow, app in enumerate(("Cursor", "Grok"), 1):
+            self.first(flow, app=app)
+            self.session.mute(app)
+            data = self.session.snapshot()
+            self.assertIn(app, data["muted"])
+            self.assertIn("Network only", dashboard.harness_note(app, data, args))
+            self.assertIn("No local checks", dashboard.empty_evidence(app, data, args))
+        self.assertEqual({p.key[0] for p in data["peers"]}, {"Cursor", "Grok"})
+        self.assertEqual(self.session.quick_snapshot()["muted"], {"Cursor", "Grok"})
+
     def test_harness_note_separates_local_history_from_new_records(self):
         from types import SimpleNamespace
         args = SimpleNamespace(network_only=False, opencode_log=False)

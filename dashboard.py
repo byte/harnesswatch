@@ -7,7 +7,7 @@ import network_ranges
 import tray
 
 from dashboard_model import Session, size, stamp
-from reports import APPS, CONTEXT, owner_label
+from reports import APPS, CONTEXT, SIGNALS, owner_label
 
 
 INK = "#182b3d"
@@ -160,6 +160,8 @@ def empty_connections(app, data, grouped):
 
 
 def empty_evidence(app, data, args):
+    if app in APPS and not SIGNALS[app]:
+        return "Network only · No local checks for this harness"
     if args.network_only:
         return "Local checks are off for this watch"
     if args.opencode_log and app not in (ALL, "OpenCode"):
@@ -185,7 +187,7 @@ def harness_note(app, data, args):
     """Summarize the last diagnostic report independently of network filters."""
     if app == ALL:
         return "TCP growth or socket I/O only. First readings appear below.  — means unknown."
-    if args.network_only or (args.opencode_log and app != "OpenCode"):
+    if not SIGNALS[app] or args.network_only or (args.opencode_log and app != "OpenCode"):
         return "Network only for this harness  ·  TCP growth or socket I/O  ·  — means unknown"
     checks = source_states(app, data)
     if not checks:
@@ -358,6 +360,8 @@ class Dashboard:
         style.configure("Selected.TButton", background=TEAL, foreground=PAPER,
                         bordercolor=TEAL, lightcolor=TEAL, darkcolor=TEAL)
         style.map("Selected.TButton", background=[("active", "#085d59")], focuscolor=[("focus", PAPER)])
+        for button in ("Rail.TButton", "Rail.Selected.TButton"):
+            style.configure(button, padding=(8, 2))
         style.configure("Treeview", background=PAPER, fieldbackground=PAPER, rowheight=34,
                         borderwidth=0, font=(self.font, -13))
         style.map("Treeview", foreground=[("selected", PAPER)],
@@ -391,11 +395,11 @@ class Dashboard:
         self.label(rail, "HARNESSES", MUTED, size=11, bold=True).pack(anchor="w", pady=(0, 6))
         self.filters = {}
         for app in (ALL, *APPS):
-            button = ttk.Button(rail, text=app, command=lambda a=app: self.choose(a))
+            button = ttk.Button(rail, text=app, style="Rail.TButton", command=lambda a=app: self.choose(a))
             button.pack(fill="x", pady=1)
             self.filters[app] = button
-        ttk.Button(rail, text="Quick controls", command=self.quick).pack(fill="x", pady=(6, 0))
-        self.label(rail, "WATCH SCOPE", MUTED, size=11, bold=True).pack(anchor="w", pady=(13, 6))
+        ttk.Button(rail, text="Quick controls", style="Rail.TButton", command=self.quick).pack(fill="x", pady=(6, 0))
+        self.label(rail, "WATCH SCOPE", MUTED, size=11, bold=True).pack(anchor="w", pady=(9, 4))
         scope = "Public + local" if self.args.include_local else "Public peers"
         checks = ("Network only" if self.args.network_only else "OpenCode log"
                   if self.args.opencode_log else "Local diagnostics")
@@ -856,7 +860,8 @@ class Dashboard:
             count[p.key[0]] += 1
             count[ALL] += 1
         for app, btn in self.filters.items():
-            btn.configure(text=f"{app}   {count[app]}", style="Selected.TButton" if self.app == app else "TButton")
+            btn.configure(text=f"{app}   {count[app]}",
+                          style="Rail.Selected.TButton" if self.app == app else "Rail.TButton")
             btn.configure(state="disabled" if self.view == "Coverage" else "normal")
         badges = data["badges"]
         self.tabs["Inbox"].configure(text=f"Inbox  {badges}" if badges else "Inbox")

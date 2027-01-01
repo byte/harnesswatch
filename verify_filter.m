@@ -68,6 +68,12 @@ int main(void) {
         for (NSString *ip in @[@"localhost", @"0.0.0.0", @"127.0.0.0/8", @"::ffff:127.0.0.1", @"::", @"::1%1"])
             CHECK(![HWRule parse:draft(ip, @"443")]);
         CHECK([HWRule parse:draft(@"192.0.2.2", @"65535,\"enabled\":true")]);
+        NSString *sample = [[NSString alloc] initWithData:draft(@"127.0.0.1", @"443") encoding:NSUTF8StringEncoding];
+        for (NSString *app in @[@"Cursor", @"Grok", @"CursorNotes", @"agent"]) {
+            NSString *text = [sample stringByReplacingOccurrencesOfString:@"Amp" withString:app];
+            HWRule *rule = [HWRule parse:[text dataUsingEncoding:NSUTF8StringEncoding]];
+            CHECK([rule.app isEqual:app] == ([app isEqual:@"Cursor"] || [app isEqual:@"Grok"]));
+        }
         audit_token_t token;
         mach_msg_type_number_t count = TASK_AUDIT_TOKEN_COUNT;
         CHECK(task_info(mach_task_self(), TASK_AUDIT_TOKEN, (task_info_t)&token, &count) == KERN_SUCCESS);

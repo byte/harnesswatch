@@ -69,6 +69,8 @@ static __always_inline int family(const char *s)
     if (MATCH("amp")) return 3;
     if (MATCH("agy") || MATCH("antigravity")) return 4;
     if (MATCH("opencode")) return 5;
+    if (MATCH("cursor") || MATCH("cursor-agent")) return 6;
+    if (MATCH("grok")) return 7;
     return 0;
 }
 
@@ -80,9 +82,8 @@ static __always_inline struct dentry *parent_name(struct dentry *child, char *na
     return parent;
 }
 
-/* Resolve the numeric native Claude CLI image at the hook. Parent names
-   are checked in-kernel only and never leave the observer. */
-static __always_inline int claude_release(struct dentry *entry, const char *s, int n)
+/* n includes the terminating NUL or separator after the version. */
+static __always_inline int numeric_release(const char *s, int n)
 {
     if (n < 6 || n >= 16 || s[0] < '0' || s[0] > '9') return 0;
     int dots = 0, digit = 0;
@@ -96,7 +97,13 @@ static __always_inline int claude_release(struct dentry *entry, const char *s, i
             digit = 0;
         } else return 0;
     }
-    if (!digit || dots != 2) return 0;
+    return digit && dots == 2;
+}
+
+/* Parent names are checked in-kernel only and never leave the observer. */
+static __always_inline int claude_release(struct dentry *entry, const char *s, int n)
+{
+    if (!numeric_release(s, n)) return 0;
     char part[12] = {};
     entry = parent_name(entry, part, sizeof(part));
     if (!entry || __builtin_memcmp(part, "versions", 9)) return 0;
@@ -106,6 +113,46 @@ static __always_inline int claude_release(struct dentry *entry, const char *s, i
     if (!entry || __builtin_memcmp(part, "share", 6)) return 0;
     entry = parent_name(entry, part, sizeof(part));
     return entry && !__builtin_memcmp(part, ".local", 7);
+}
+
+static __always_inline int cursor_runtime(struct dentry *entry)
+{
+    char part[20] = {};
+    entry = parent_name(entry, part, sizeof(part));
+    /* Only the bundled versions/YYYY.MM.DD-xxxxxxx/node, never bare node. */
+    if (!entry || part[18] || part[4] != '.' || part[7] != '.' || part[10] != '-') return 0;
+#pragma clang loop unroll(full)
+    for (int i = 0; i < 18; i++) {
+        if (i == 4 || i == 7 || i == 10) continue;
+        if (part[i] >= '0' && part[i] <= '9') continue;
+        if (i < 11 || part[i] < 'a' || part[i] > 'f') return 0;
+    }
+    entry = parent_name(entry, part, sizeof(part));
+    if (!entry || __builtin_memcmp(part, "versions", 9)) return 0;
+    entry = parent_name(entry, part, sizeof(part));
+    if (!entry || __builtin_memcmp(part, "cursor-agent", 13)) return 0;
+    entry = parent_name(entry, part, sizeof(part));
+    if (!entry || __builtin_memcmp(part, "share", 6)) return 0;
+    entry = parent_name(entry, part, sizeof(part));
+    return entry && !__builtin_memcmp(part, ".local", 7);
+}
+
+static __always_inline int grok_download(struct dentry *entry, const char *s, int n)
+{
+    if (!MATCH("grok-linux-x86_64") && !MATCH("grok-linux-aarch64")) {
+        if (__builtin_memcmp(s, "agent-host-", 11) || n < 30 || n > 40) return 0;
+        int end = n - 14; /* -linux-x86_64 and NUL */
+        if (__builtin_memcmp(s + end, "-linux-x86_64", 14)) {
+            end--;
+            if (__builtin_memcmp(s + end, "-linux-aarch64", 15)) return 0;
+        }
+        if (!numeric_release(s + 11, end - 11 + 1)) return 0;
+    }
+    char part[12] = {};
+    entry = parent_name(entry, part, sizeof(part));
+    if (!entry || __builtin_memcmp(part, "downloads", 10)) return 0;
+    entry = parent_name(entry, part, sizeof(part));
+    return entry && !__builtin_memcmp(part, ".grok", 6);
 }
 
 static __always_inline int observe(struct sock *sk, void *flow, int udp_version,
@@ -129,17 +176,19 @@ static __always_inline int observe(struct sock *sk, void *flow, int udp_version,
     struct file *exe = BPF_CORE_READ(task, mm, exe_file);
     struct dentry *entry = BPF_CORE_READ(exe, f_path.dentry);
     const unsigned char *base = BPF_CORE_READ(entry, d_name.name);
-    char name[16] = {};
+    char name[41] = {};
     int len = bpf_probe_read_kernel_str(name, sizeof(name), base);
-    if (len <= 0) return 0;
+    if (len <= 0 || len >= sizeof(name)) return 0;
     int app = family(name);
+    if (!app && !__builtin_memcmp(name, "node", 5) && cursor_runtime(entry)) app = 6;
+    if (!app && grok_download(entry, name, len)) app = 7;
     if (!app && !claude_release(entry, name, len)) return 0;
 
     struct losses *loss = bpf_map_lookup_elem(&lost, &zero);
     if (!loss) return 0;
     struct target t = {};
     t.app = app ? app : 1;
-    if (!app) __builtin_memcpy(t.release, name, sizeof(name));
+    if (!app) __builtin_memcpy(t.release, name, sizeof(t.release));
     t.operation = op == 'T' ? 'E' : op;
     t.amount = amount;
     t.time = bpf_ktime_get_ns();

@@ -53,6 +53,23 @@ class Tests(unittest.TestCase):
         for path, expected in examples.items():
             self.assertEqual(hw.classify(path), expected)
 
+    def test_cursor_bundle_requires_the_specific_desktop_or_matching_helper(self):
+        base = "/Applications/Cursor.app/Contents/"
+        for name in ("Cursor", "Electron"):
+            self.assertEqual(hw.classify(base + "MacOS/" + name), "Cursor")
+            self.assertIsNone(hw.classify("/Applications/NotCursor.app/Contents/MacOS/" + name))
+        for suffix in ("", " (Renderer)", " (GPU)", " (Plugin)"):
+            name = "Cursor Helper" + suffix
+            folder = base + f"Frameworks/{name}.app/Contents/MacOS/"
+            self.assertEqual(hw.classify(folder + name), "Cursor")
+            self.assertEqual(hw.classify(name, replay=True), "Cursor")
+            self.assertIsNone(hw.classify("/tmp/" + name))
+            self.assertIsNone(hw.classify(folder + name + "Notes"))
+        for relative in ("MacOS/Updater", "Resources/node", "Resources/Electron", "MacOS/Cursor Helper",
+                         "Frameworks/Cursor Helper.app/Contents/MacOS/Cursor Helper (GPU)"):
+            self.assertIsNone(hw.classify(base + relative))
+        self.assertIsNone(hw.classify(base + "MacOS/Electron", replay=True))
+
     def test_ipv6_and_private_peers(self):
         self.assertEqual(hw.remote("2606:4700:4700::1111.443"), ("2606:4700:4700::1111", 443))
         self.assertEqual(hw.remote("[2606:4700:4700::1111]:443")[1], 443)

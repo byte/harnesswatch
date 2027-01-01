@@ -227,6 +227,18 @@ class ReportTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "invalid report diagnostic"):
             list(diagnostics.describe(checks))
 
+    def test_network_only_apps_review_pin_and_reject_diagnostic_signals(self):
+        apps = ("Cursor", "Grok")
+        self.file.write_text("".join(json.dumps(dict(self.row, app=app)) + "\n" for app in apps))
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            reports.review(self.file, pin=self.pin)
+        self.assertEqual(hw.baseline(self.pin), {(app, "1.1.1.1", 443) for app in apps})
+        for app in apps:
+            self.assertIn(app, out.getvalue())
+            self.file.write_text(json.dumps(dict(self.row, app=app, event="LOG", signal="share-sync")) + "\n")
+            with self.assertRaisesRegex(ValueError, "invalid report signal"):
+                reports.review(self.file)
+
     def test_opencode_pin_and_legacy_checks(self):
         import diagnostics
         for chrome in (False, True):

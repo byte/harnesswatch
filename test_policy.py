@@ -33,6 +33,15 @@ def evaluate(*rules, **changes):
 
 
 class PolicyTests(unittest.TestCase):
+    def test_network_candidates_keep_ownership_and_app_boundaries(self):
+        for app in ("Cursor", "Grok"):
+            rule = dict(RULE, app=app)
+            self.assertEqual(evaluate(rule, app=app).action, "deny")
+            self.assertEqual(evaluate(rule).action, "allow")
+            self.assertIsNone(evaluate(rule, app=app, source="sampled").action)
+            self.assertIsNone(evaluate(rule, app=app, event="TARGET", subject=dict(
+                OWNER, method="Linux kernel executable name", confidence="name-only")).action)
+
     def test_outbound_scope_boundaries(self):
         self.assertEqual(evaluate(RULE).action, "deny")
         for change in (dict(app="Claude"), dict(ip="192.0.2.2"), dict(port=80),

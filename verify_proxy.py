@@ -39,6 +39,10 @@ def run(directory):
     claude = directory / "Claude.app/Contents"
     helper_name = "Claude Helper (Renderer)"
     helper_path = claude / "Frameworks" / (helper_name + ".app") / "Contents/MacOS"
+    cursor = directory / "Cursor.app/Contents"
+    renderer = cursor / "Frameworks/Cursor Helper (Renderer).app/Contents/MacOS/Cursor Helper (Renderer)"
+    downloads = directory / ".grok/downloads"
+    versions = directory / ".local/share/cursor-agent/versions"
     codex = host.parent / "Frameworks/Codex Framework.framework/Versions/159.0/Helpers"
     aperitif = "Codex (Aperitif)"
     server = directory / "Antigravity.app/Contents/Resources/bin/language_server"
@@ -46,6 +50,9 @@ def run(directory):
         server: "Language server",
         claude / "MacOS/Claude": "Desktop",
         helper_path / helper_name: "Bundled helper",
+        cursor / "MacOS/Electron": "Desktop",
+        cursor / "MacOS/Cursor": "Desktop",
+        renderer: "Bundled helper",
         codex / (aperitif + ".app") / "Contents/MacOS" / aperitif: "Bundled helper",
         host.parent / "Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex": "Bundled CLI",
         host.parent / "Frameworks/Sparkle.framework/Versions/B/Updater.app/Contents/MacOS/Updater": "Updater",
@@ -56,6 +63,23 @@ def run(directory):
         (claude / "MacOS/Claude", "bundle", "bundle component"),
         (helper_path / helper_name, "bundle", "bundle component"),
         (helper_path / "Claude Helper (Renderer)Notes", "bundle", "bundle component"),
+        (cursor / "MacOS/Electron", "bundle", "bundle component"),
+        (cursor / "MacOS/Cursor", "bundle", "bundle component"),
+        (renderer, "bundle", "bundle component"),
+        (renderer.parent / "Cursor Helper (GPU)", None, None),
+        (cursor / "Resources/node", None, None),
+        (directory / "OtherCursor.app/Contents/MacOS/Electron", None, None),
+        (directory / "cursor", "cli", "CLI candidate"),
+        (directory / "cursor-agent", "cli", "CLI candidate"),
+        (directory / "grok", "cli", "CLI candidate"),
+        (directory / "agent", None, None),
+        (directory / "cursor-agent-old", None, None),
+        (directory / "agent-host-1.2.3-macos-aarch64", None, None),
+        (downloads / "grok-macos-x86_64", "cli", "CLI candidate"),
+        (downloads / "agent-host-1.2.3-macos-aarch64", "cli", "CLI candidate"),
+        (downloads / "grok-macos-aarch64.bak", None, None),
+        (versions / "2026.12.29-c9d2c23/node", "cli", "CLI candidate"),
+        (versions / "other/node", None, None),
         (codex / (aperitif + ".app") / "Contents/MacOS" / aperitif, "bundle", "Codex helper"),
         (host.parent / "Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex", "bundle", "Codex helper"),
         (host.parent / "Frameworks/Sparkle.framework/Versions/B/Updater.app/Contents/MacOS/Updater",
@@ -79,11 +103,11 @@ def run(directory):
             shutil.copyfile(template, path)
             path.chmod(0o500)
             child = stack.enter_context(subprocess.Popen(
-                [path, "codex", "mcp"], stdin=subprocess.PIPE, stdout=subprocess.PIPE))
+                [path, "codex", "mcp", "cursor-agent", "grok"], stdin=subprocess.PIPE, stdout=subprocess.PIPE))
             stack.callback(child.stdin.close)
             pid = child.pid
             lifetime, _ = identity(pid)
-            children.append((child, lifetime, component, functions.get(path)))
+            children.append((child, lifetime, classify(str(path)), component, functions.get(path)))
             owner = processes(classify, only=pid).get(pid)
             if (owner.component if owner else None) != role:
                 failures["sampled role"] += 1
@@ -91,7 +115,7 @@ def run(directory):
                 failures["sampled server function"] += 1
 
         def relay_bytes():
-            for client, lifetime, component, function in children:
+            for client, lifetime, app, component, function in children:
                 client.stdin.write(f"{port}\n".encode())
                 client.stdin.flush()
                 with proxy.accept()[0] as incoming:
@@ -100,7 +124,7 @@ def run(directory):
                     if data != b"H":
                         raise RuntimeError("client mismatch")
                     if component:
-                        expected[lifetime] = (incoming.getpeername()[1], component, function)
+                        expected[lifetime] = (incoming.getpeername()[1], app, component, function)
                     with socket.create_connection(("127.0.0.1", final), timeout=3) as relay:
                         relay.sendall(data)
                         with downstream.accept()[0] as dest:
@@ -135,7 +159,8 @@ def run(directory):
                 if event["port"] == port:
                     tracked.add(event["id"])
                     owner = event["owner"]
-                    found[owner["process"]] = event["local"], owner["component"], owner.get("function") or None
+                    found[owner["process"]] = (event["local"], owner["app"], owner["component"],
+                                               owner.get("function") or None)
                     seen[event["id"]] = event["tx"]
             if event.get("id") in tracked:
                 flows.accept(event)

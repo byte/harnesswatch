@@ -23,7 +23,7 @@ import volume
 
 
 COLLECTOR = "M1.1"
-APPS = ("Claude", "Codex", "Amp", "Antigravity", "OpenCode")
+APPS = ("Claude", "Codex", "Amp", "Antigravity", "OpenCode", "Cursor", "Grok")
 PROTOCOLS = ("tcp4", "tcp6", "udp4", "udp6")
 OWNER_GAPS = {
     "lookup": "Owner could not be verified",
@@ -73,6 +73,8 @@ SIGNALS = {
     "Codex": tuple(STATSIG.values()),
     "Antigravity": ("clearcut-response",),
     "OpenCode": tuple(OPENCODE),
+    "Cursor": (),
+    "Grok": (),
 }
 
 

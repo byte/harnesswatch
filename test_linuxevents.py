@@ -148,6 +148,15 @@ class LinuxEventsTests(unittest.TestCase):
             self.assertNotIn("CONNECTED", [k for k, _ in rows])
             self.assertTrue(any(k == "GAP" for k, _ in rows))
 
+    def test_cursor_and_grok_ids_do_not_authorize_version_fields(self):
+        for code, app in ((6, "Cursor"), (7, "Grok")):
+            line = frame(app=code).replace("E ", "U ") + " 1"
+            target = self.read(b"R5ST\n", (line + " !1:2\n").encode() + FINAL)[1]
+            self.assertEqual(target["app"], app)
+            self.assertNotIn("release", target)
+            with self.assertRaises(engine.Unavailable):
+                self.read(b"R5ST\n", (line + " 1.2.3 !1:2\n").encode() + FINAL)
+
     def test_numeric_claude_image_only_on_supported_helpers(self):
         parts = (frame(app=1).replace("E ", "U ") + " 1 2.1.234").split()
         self.assertEqual(events.target(parts, False, b"R3T")["release"], "2.1.234")
@@ -350,7 +359,7 @@ class LinuxEventsTests(unittest.TestCase):
     def test_incomplete_or_untrusted_stream_fails_closed(self):
         for chunks in ((), (b"R\n",), (b"CANARY\n",), (b"R\n", b"P 3 1\nP 2 1\nEND\n"),
                        (b"R\n", FINAL + b"X\n"), (b"R\n", b"X"*257),
-                       (b"R\n", (frame(app=6) + "\n").encode() + FINAL),
+                       (b"R\n", (frame(app=8) + "\n").encode() + FINAL),
                        (b"R\n", (frame("::1") + "\n").encode() + FINAL)):
             with self.assertRaises(engine.Unavailable) as exc:
                 self.read(*chunks)

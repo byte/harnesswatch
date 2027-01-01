@@ -40,6 +40,17 @@ def decision(event=5156):
 
 
 class AuditTests(unittest.TestCase):
+    def test_network_candidates_require_the_same_live_image(self):
+        for name, app in (("Cursor.exe", "Cursor"), ("cursor-agent.exe", "Cursor"), ("grok.exe", "Grok")):
+            image = IMAGE.replace("opencode.exe", name)
+            owner = Mock(return_value=(app, TICKS-1, False))
+            self.assertEqual(audit.decode(record(Application=image), owner)["app"], app)
+            owner.assert_called_once_with(87654, TICKS, expected_image=image)
+        owner = Mock()
+        for name in ("agent.exe", "CursorNotes.exe", "notgrok.exe"):
+            self.assertIsNone(audit.decode(record(Application=name), owner))
+        owner.assert_not_called()
+
     def test_protocol_owner_scope_and_direction(self):
         owner = Mock(return_value=("OpenCode", TICKS-1, False))
         for args in (dict(Application="opencode-notes.exe"), dict(Direction="%%14592"),

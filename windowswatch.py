@@ -144,6 +144,9 @@ def identify(path):
     name = path.rsplit("\\", 1)[-1].lower()
     if not name.endswith(".exe"):
         return None
+    if path.lower().endswith((r"\.grok\downloads\grok-windows-x86_64.exe",
+                              r"\.grok\downloads\grok-windows-aarch64.exe")):
+        return "Grok"
     return NAMES.get(name[:-4]) or {"chatgpt.exe": "Codex"}.get(name)
 
 

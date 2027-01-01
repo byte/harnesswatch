@@ -51,6 +51,12 @@ def exercise(client, fallback):
                 assert panel.show.winfo_ismapped() and panel.stop.winfo_ismapped()
                 assert "test" in panel.scope.cget("text")
                 assert ui.session.status()["pulse_at"]
+                for app in ("Cursor", "Grok"):
+                    button = panel.mutes[app][1]
+                    assert button.winfo_ismapped()
+                    button.invoke()
+                    assert ui.session.quick_snapshot()["muted"] == {app}
+                    button.invoke()
                 panel.mutes["OpenCode"][1].invoke()
                 assert ui.session.quick_snapshot()["muted"] == {"OpenCode"}
                 if fallback:

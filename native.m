@@ -185,6 +185,21 @@ static BOOL claudeVersion(NSString *exe) {
         versionName(exe.lastPathComponent);
 }
 
+static NSString *bundleFunction(NSString *path, NSRange range);
+
+// The `agent` command is shared. Match its resolved installation, not
+// the link name, and never infer a harness from a standalone Node runtime.
+static NSString *installedCLI(NSString *exe) {
+    NSString *name = exe.lastPathComponent;
+    if ([name isEqual:@"node"] && [exe rangeOfString:
+        @"/\\.local/share/cursor-agent/versions/[0-9]{4}\\.[0-9]{2}\\.[0-9]{2}-[0-9a-f]{7}/node\\z"
+        options:NSRegularExpressionSearch].length) return @"Cursor";
+    if ([exe.stringByDeletingLastPathComponent hasSuffix:@"/.grok/downloads"] &&
+        [name rangeOfString:@"\\A(?:grok|agent-host-[0-9]+\\.[0-9]+\\.[0-9]+)-macos-(?:x86_64|aarch64)\\z"
+                    options:NSRegularExpressionSearch].length) return @"Grok";
+    return nil;
+}
+
 static NSString *family(NSString *exe) {
     NSString *name = exe.lastPathComponent;
     if ([exe containsString:@"/Claude.app/Contents/"] ||
@@ -199,7 +214,12 @@ static NSString *family(NSString *exe) {
         [exe containsString:@"/Antigravity IDE.app/Contents/"] ||
         [name isEqual:@"agy"] || [exe hasSuffix:@"/.gemini/antigravity/language_server"] ||
         [exe hasSuffix:@"/.gemini/antigravity/bin/language_server"]) return @"Antigravity";
-    return nil;
+    if ([name isEqual:@"cursor"] || [name isEqual:@"cursor-agent"]) return @"Cursor";
+    if ([name isEqual:@"grok"]) return @"Grok";
+    NSRange bundle = [exe rangeOfString:@".app/Contents/"];
+    if (bundle.length && [[exe substringToIndex:bundle.location] hasSuffix:@"/Cursor"] &&
+        bundleFunction(exe, bundle).length) return @"Cursor";
+    return installedCLI(exe);
 }
 
 // Keep only previously checked, same-user harness identities. A dead PID
@@ -328,7 +348,8 @@ static NSDictionary *retiredOwner(pid_t pid, uint64_t key, NSString *image) {
 static BOOL cliName(NSString *name) {
     return [name isKindOfClass:[NSString class]] &&
         ( [name isEqual:@"amp"] || [name isEqual:@"codex"] ||
-          [name isEqual:@"claude"] || [name isEqual:@"agy"] || [name isEqual:@"opencode"] );
+          [name isEqual:@"claude"] || [name isEqual:@"agy"] || [name isEqual:@"opencode"] ||
+          [name isEqual:@"cursor"] || [name isEqual:@"cursor-agent"] || [name isEqual:@"grok"] );
 }
 
 // Emit a fixed label only. This is an inferred function inside an existing
@@ -354,7 +375,8 @@ static NSString *bundleFunction(NSString *path, NSRange range) {
             return @"Bundled helper";
         return @"";
     }
-    if (![@[@"Claude", @"Codex", @"Antigravity", @"Antigravity IDE"] containsObject:bundle]) return @"";
+    if (![@[@"Claude", @"Codex", @"Antigravity", @"Antigravity IDE", @"Cursor"] containsObject:bundle]) return @"";
+    if ([bundle isEqual:@"Cursor"] && [relative isEqual:@"MacOS/Electron"]) return @"Desktop";
     if ([bundle isEqual:@"Antigravity"] && [relative isEqual:@"Resources/bin/language_server"])
         return @"Language server";
     NSString *main = [bundle isEqual:@"Antigravity IDE"] ? @"Electron" : bundle;
@@ -430,7 +452,8 @@ static NSString *lineage(ProcessSnapshot child, NSString *app, BOOL allowRunner)
         NSString *hint = bundleFunction(path, [path rangeOfString:@".app/Contents/"]);
         if ([hint isEqual:@"Bundled CLI"] || [hint isEqual:@"Desktop"] ||
             (![path containsString:@"/ChatGPT.app/Contents/"] &&
-             (claudeVersion(path) || [family(path.lastPathComponent) isEqual:app]))) via = @"";
+             (claudeVersion(path) || [installedCLI(path) isEqual:app] ||
+              [family(path.lastPathComponent) isEqual:app]))) via = @"";
     } else if (!root && allowRunner) {
         NSDictionary *entry = tools[path.lastPathComponent];
         NSString *image = [[[NSUUID alloc] initWithUUIDBytes:parent.idn.image] UUIDString];
@@ -585,6 +608,8 @@ static NSDictionary *subject(NSDictionary *d, BOOL *excluded, HWImageWatch **wat
         }
         NSDictionary *aliases = @{@"Claude":@"Claude", @"Claude Helper":@"Claude",
             @"Codex":@"Codex", @"Codex (Aperitif":@"Codex", @"ChatGPT":@"Codex",
+            @"Cursor":@"Cursor", @"Cursor Helper":@"Cursor", @"Cursor Helper (Renderer)":@"Cursor",
+            @"Cursor Helper (GPU)":@"Cursor", @"Cursor Helper (Plugin)":@"Cursor",
             @"Antigravity":@"Antigravity", @"Antigravity Hel":@"Antigravity",
             @"SkyComputerUseS":@"Codex", @"SkyComputerUseService":@"Codex",
             @"language_server":@"unknown"};

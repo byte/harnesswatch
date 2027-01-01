@@ -25,6 +25,7 @@ class ToolChecks(unittest.TestCase):
         image = self.entry["image"]
         self.assertEqual(toolmap.checked([self.entry])["demo-server"]["image"], image.upper())
         for delta in [dict(binary=name) for name in ("python3.13", "node", "sh", "bash", "codex", "opencode",
+                                                      "cursor", "cursor-agent", "grok", "agent", "agent-host", "Electron",
                                                       "cmd arg", "../relative", "x/y")] + [
                 dict(image="0"*8 + "-0000-0000-0000-" + "0"*12), dict(image="*"),
                 dict(image=image.replace("-", "")), dict(app="unknown"), dict(kind="other"),

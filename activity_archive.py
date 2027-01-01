@@ -16,7 +16,7 @@ import versions
 
 
 # Frozen on-disk enums. Changing their order requires a new file format.
-APPS = (None, "Claude", "Codex", "Amp", "Antigravity", "OpenCode")
+APPS = (None, "Claude", "Codex", "Amp", "Antigravity", "OpenCode", "Cursor", "Grok")
 PROTOCOLS = (None, "tcp4", "tcp6", "udp4", "udp6")
 SOURCES = ("events", "sampled")
 SLOT = 256

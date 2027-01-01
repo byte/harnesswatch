@@ -333,6 +333,28 @@ class PortableTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     health.record(dict(event="STATUS", source="sampled", udp_bindings=invalid))
 
+    def test_exact_cursor_and_grok_images_not_shared_launchers(self):
+        versions = "/home/test/.local/share/cursor-agent/versions/"
+        downloads = "/home/test/.grok/downloads/"
+        for identify, platform in ((hw.classify, "macos"), (linuxwatch.candidate, "linux")):
+            for path, app in (("/bin/cursor", "Cursor"), ("/bin/cursor-agent", "Cursor"),
+                              ("/bin/grok", "Grok"), (versions + "2026.12.29-c9d2c23/cursor-agent", "Cursor"),
+                              (versions + "2026.12.29-c9d2c23/node", "Cursor"),
+                              (downloads + f"grok-{platform}-x86_64", "Grok"),
+                              (downloads + f"agent-host-0.2.10-{platform}-aarch64", "Grok")):
+                self.assertEqual(identify(path), app, path)
+                replay = app if path.endswith(("/cursor", "/cursor-agent", "/grok")) else None
+                self.assertEqual(hw.classify(path, replay=True), replay, path)
+            for path in ("/bin/agent", "/bin/agent-host", "/bin/node", "/bin/Electron", "/bin/cursor-agent-old",
+                         "/bin/notgrok", "/bin/grok --help", "/bin/node cursor-agent", "/bin/agent grok",
+                         versions + "2026.12.29-c9d2c23/agent", versions + "2026.12.29-c9d2c23/sub/node",
+                         versions + "2026.12.29-z9d2c23/node", versions + "other/node",
+                         downloads + f"agent-host-1.2-{platform}-x86_64", downloads + "grok-other-x86_64",
+                         downloads + f"grok-{platform}-x86_64.bak", downloads + f"grok-{platform}-arm64",
+                         downloads + f"sub/grok-{platform}-x86_64", f"/bin/grok-{platform}-x86_64"):
+                self.assertIsNone(identify(path), path)
+                self.assertIsNone(hw.classify(path, replay=True), path)
+
     def test_exclusions(self):
         self.assertIsNone(hw.scoped_peer("::ffff:127.0.0.1", 443))
         self.assertEqual(hw.scoped_peer("::ffff:127.0.0.1", 443, True), ("127.0.0.1", 443))

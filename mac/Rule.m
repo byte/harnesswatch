@@ -36,7 +36,7 @@ static BOOL integer(id value, int max) {
     if (![r isKindOfClass:NSDictionary.class] || keys != doc.count + r.count ||
         r.count != (r[@"enabled"] ? 7 : 6) || (r[@"enabled"] && r[@"enabled"] != (__bridge id)kCFBooleanTrue) ||
         ![r[@"action"] isEqual:@"deny"] || !integer(r[@"port"], 65535) ||
-        ![@[@"Amp", @"Claude", @"Codex", @"OpenCode", @"Antigravity"] containsObject:r[@"app"]] ||
+        ![@[@"Amp", @"Claude", @"Codex", @"OpenCode", @"Antigravity", @"Cursor", @"Grok"] containsObject:r[@"app"]] ||
         !matches(r[@"profile"], @"[a-zA-Z0-9][a-zA-Z0-9_. -]{0,119}") || [r[@"profile"] hasSuffix:@" "] ||
         !matches(r[@"ip"], @"[a-fA-F0-9:.]{2,45}")) return nil;
 

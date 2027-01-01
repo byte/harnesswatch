@@ -68,15 +68,22 @@ def classify(exe, replay=False):
             return app
     name = exe.rsplit("/", 1)[-1]
     cli = {"codex": "Codex", "amp": "Amp", "agy": "Antigravity", "claude": "Claude",
-           "opencode": "OpenCode"}
+           "opencode": "OpenCode", "cursor": "Cursor", "cursor-agent": "Cursor", "grok": "Grok"}
     if name in cli:
         return cli[name]
+    if exe.endswith(("/Cursor.app/Contents/MacOS/Cursor", "/Cursor.app/Contents/MacOS/Electron")):
+        return "Cursor"
+    if (name in ("Cursor Helper", "Cursor Helper (Renderer)", "Cursor Helper (GPU)", "Cursor Helper (Plugin)")
+            and exe.endswith(f"/Cursor.app/Contents/Frameworks/{name}.app/Contents/MacOS/{name}")):
+        return "Cursor"
     if len(name) <= 31 and re.search(r"/\.local/share/claude/versions/[0-9]+\.[0-9]+\.[0-9]+\Z", exe):
         return "Claude"
     if exe.endswith(("/.gemini/antigravity/language_server", "/.gemini/antigravity/bin/language_server")):
         return "Antigravity"
-    if replay and name in REPLAY_NAMES:
-        return REPLAY_NAMES[name]
+    if replay:
+        return REPLAY_NAMES.get(name)
+    from portable import installed_cli
+    return installed_cli(exe, "macos")
 
 
 # Exact names include truncations observed in legacy nettop recordings.
@@ -87,6 +94,8 @@ REPLAY_NAMES = {
     "Antigravity": "Antigravity", "Antigravity Hel": "Antigravity",
     "Antigravity IDE": "Antigravity", "Antigravity Helper": "Antigravity",
     "codex-code-mode-host": "Codex", "SkyComputerUseS": "Codex", "SkyComputerUseService": "Codex",
+    "Cursor": "Cursor", "Cursor Helper": "Cursor", "Cursor Helper (Renderer)": "Cursor",
+    "Cursor Helper (GPU)": "Cursor", "Cursor Helper (Plugin)": "Cursor",
 }
 
 

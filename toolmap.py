@@ -25,7 +25,8 @@ def checked(entries):
         if (app not in reports.APPS or row["kind"] not in ("tool", "mcp") or not alias(row["alias"])
                 or not isinstance(name, str) or not re.fullmatch(r"[a-zA-Z][a-zA-Z0-9_.-]{0,62}", name)
                 or re.fullmatch(r"(pythonw?|node(js)?|deno|bun|java|ruby|perl|php|bash|sh|zsh|fish|dash|"
-                                r"env|osascript|pwsh|swift|codex|claude|amp|agy|opencode)[0-9.-]*", name, re.I)
+                                r"env|osascript|pwsh|swift|codex|claude|amp|agy|opencode|cursor|cursor-agent|"
+                                r"grok|agent|agent-host|electron)[0-9.-]*", name, re.I)
                 or not isinstance(image, str) or not reports.image_id(image)
                 or str(UUID(image)) != image.lower() or name in result or row["alias"] in labels):
             raise ValueError("invalid tool entry")

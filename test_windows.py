@@ -270,8 +270,14 @@ class WindowsTests(unittest.TestCase):
             self.assertFalse(win.snapshot(api, include_local=True).bindings)
 
     def test_exact_process_names(self):
-        for value in ("AmpTool.exe", "ClaudeNotes.exe", "language_server.exe", "node.exe"):
+        for value in ("AmpTool.exe", "ClaudeNotes.exe", "language_server.exe", "node.exe", "Electron.exe",
+                      "agent.exe", "agent-host.exe", "cursor-agent-old.exe", "grok.exe.bak", "grok-windows-x86_64.exe",
+                      r"C:\.grok\downloads\grok-linux-x86_64.exe", "cursor", "grok", "Cursor Helper.exe"):
             self.assertIsNone(win.identify(value))
+        self.assertEqual(win.identify(r"C:\apps\Cursor.exe"), "Cursor")
+        self.assertEqual(win.identify(r"C:\apps\CURSOR-AGENT.EXE"), "Cursor")
+        self.assertEqual(win.identify(r"C:\apps\Grok.exe"), "Grok")
+        self.assertEqual(win.identify(r"C:\user\.grok\downloads\grok-windows-x86_64.exe"), "Grok")
         self.assertEqual(win.identify(r"C:\apps\CODEX.EXE"), "Codex")
         self.assertEqual(win.identify(r"C:\apps\opencode.exe"), "OpenCode")
         self.assertIsNone(win.identify("opencode-helper.exe"))

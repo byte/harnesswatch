@@ -47,8 +47,8 @@ class Controls:
             enabled = tk.BooleanVar(master=win)
             check = ttk.Checkbutton(checks, text=app, variable=enabled,
                                     command=lambda name=app: self.mute(name))
-            check.grid(row=i // 3, column=i % 3, sticky="w", padx=(0, 10), pady=3)
-            checks.columnconfigure(i % 3, weight=1)
+            check.grid(row=i // 4, column=i % 4, sticky="w", padx=(0, 10), pady=3)
+            checks.columnconfigure(i % 4, weight=1)
             self.mutes[app] = enabled, check
         self.note = parent.label(body, "", "#526579", size=12, wraplength=380, justify="left", height=2)
         self.note.pack(anchor="w", pady=(10, 6))

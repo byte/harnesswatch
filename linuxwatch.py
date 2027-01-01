@@ -9,7 +9,7 @@ import time
 import linuxdiag
 
 from flows import scoped_peer
-from portable import NAMES, Snapshot
+from portable import NAMES, Snapshot, installed_cli
 
 
 def endpoint(value, v6):
@@ -25,7 +25,7 @@ def candidate(image):
     app = NAMES.get(image.rsplit("/", 1)[-1])
     if not app and re.search(r"/\.local/share/claude/versions/[0-9]+\.[0-9]+\.[0-9]+\Z", image):
         app = "Claude"
-    return app
+    return app or installed_cli(image, "linux")
 
 
 def identity(path, uid, namespace):

@@ -188,6 +188,8 @@ def exercise(client, failure=False, tools=None, share_log=False, report_failure=
                         root.geometry("900x585")
                         root.update_idletasks()
                         assert ui.footer.winfo_ismapped() and ui.text.winfo_ismapped()
+                        assert all(ui.filters[a].winfo_ismapped() for a in ("Cursor", "Grok"))
+                        assert ui.rail_note.winfo_height() >= ui.rail_note.winfo_reqheight()
                         assert ui.find_label.winfo_width() >= ui.find_label.winfo_reqwidth()
                         assert ui.search_box.winfo_width() >= 60
                         assert ui.table.winfo_height() >= 102
