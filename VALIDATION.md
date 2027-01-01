@@ -1,5 +1,15 @@
 # Platform validation
 
+## Native Windows sampling and private reports
+
+The [Windows Server 2025 run](https://github.com/byte/harnesswatch/actions/runs/53155711479) used Python 3.13 on a hosted x64 runner. Of 45 targeted tests, 43 passed and two POSIX-only checks skipped. The Windows checks created and read local NTFS reports, refused overwrites and writes to frozen pins, and refused both reads and new reports through a working directory junction. Activity creation, exclusive access, rotation, reopening, clock changes and corrupt-file rejection ran against real files. A second read handle was correctly denied while the archive was open, so the rollback test now snapshots the closed file. This does not establish cross-account isolation or all reparse-point behaviour.
+
+`python -Bu verify_sampled_cli.py` used temporary copies of the system curl executable with the CLI names for Claude, Codex, Amp, Antigravity and OpenCode, plus an unrelated `amp-notes` control. All five matched the receiver's corresponding source ports and the control stayed out. Private CLI review succeeded. This exercises production name attribution, not vendor authenticity. Run on an isolated machine: it temporarily records a real three-second network-only watch including local addresses. No report is uploaded. The same check passed on Linux.
+
+`python -Bu verify_portable.py --attempts 8` selected the verifier interpreter. For each of IPv4 and IPv6, Windows matched all eight held TCP sockets with stable bind times, missed all eight opened and closed between samples, and reported no extras. EStats supplied 0/8 comparable readings in each family. Exit 2 warns about missing optional byte coverage; a socket mismatch fails the job. Both UDP binding checks distinguished an open socket from a closed one but could not distinguish idle from sending or identify the peer.
+
+The [Windows workflow](.github/workflows/windows.yml) runs on Python and workflow changes on main or by manual dispatch. It does not change auditing, firewall rules or counters. Actual vendor sessions, enabled EStats, live Security events and the interactive desktop remain unverified. Run `py -3 -B verify_windows_tray.py` from an Explorer desktop with Tk to check notification-area registration and callbacks separately.
+
 ## Owner attribution, heartbeat continuity and watch health
 
 On Intel macOS, `python3 -B -W error::ResourceWarning -m unittest -q` ran 439 tests, with 438 passing and one skipped. Four targeted regressions first reproduced missed bundle and deleted-image attribution, missing owner warnings and the 50-byte dashboard freeze. Tests also cover both occurrences of a repeated hour, a delayed sample crossing the rollback, midnight, small and large recording clock steps, repeat blocked decisions after acknowledgement, missing sources, unsafe paths and subsequent loss. Linux process tests used substitute procfs entries. Linux and Windows reader resets were exercised in Python. Native Linux, BPF and Windows were outside this run.
