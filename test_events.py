@@ -453,6 +453,46 @@ class EventTests(unittest.TestCase):
                         with self.assertRaisesRegex(engine.Unavailable, "heartbeat did not recover"):
                             next(events)
 
+    def test_first_read_backlog_cannot_signal_readiness_or_hide_delivery_failures(self):
+        from types import SimpleNamespace
+        from eventsource import stream
+        import os
+        read, write = os.pipe()
+        with os.fdopen(read, "rb") as pipe, os.fdopen(write, "wb", buffering=0) as sender:
+            sender.write(b'{"seq":1,"kind":"pulse","sources":1,"at":1,"callbackNs":1000000000,'
+                         b'"dropped":0,"hostFailures":{"add":4}}\n'
+                         b'{"seq":2,"kind":"end","id":9,"at":2}\n'
+                         b'{"seq":3,"kind":"pulse","sources":1,"at":2,"callbackNs":2000000000,"dropped":0}\n'
+                         b'{"seq":4,"kind":"pulse","sources":1,"at":8,"callbackNs":8000000000,"dropped":0}\n')
+            with patch("eventsource.time.monotonic", return_value=10), \
+                    patch("eventsource.time.clock_gettime_ns", return_value=8 * 10**9):
+                events = stream(SimpleNamespace(stdout=pipe))
+                rows = [next(events) for _ in range(6)]
+            self.assertEqual([r["kind"] for r in rows],
+                             ["gap", "stale_pulse", "end", "stale_pulse", "resumed", "pulse"])
+            for r in (rows[0], rows[4]):
+                self.assertIsNone(r["last_heartbeat"])
+                self.assertEqual(r["heartbeat_age_ms"], 7000)
+            for r in rows:
+                self.f.accept(r)
+            self.assertEqual(self.f.host_failures, {"add": 4})
+
+    def test_reader_delayed_inside_read_warns_even_when_next_pulse_is_fresh(self):
+        from types import SimpleNamespace
+        from eventsource import stream
+        import os
+        read, write = os.pipe()
+        with os.fdopen(read, "rb") as pipe, os.fdopen(write, "wb", buffering=0) as sender:
+            sender.write(b'{"seq":1,"kind":"pulse","sources":1,"at":10}\n')
+            with patch("eventsource.time.monotonic", side_effect=[0, 0, 0, 1, 8]):
+                events = stream(SimpleNamespace(stdout=pipe))
+                self.assertEqual(next(events)["kind"], "pulse")
+                sender.write(b'{"seq":2,"kind":"pulse","sources":1,"at":18}\n')
+                rows = [next(events) for _ in range(3)]
+                self.assertEqual([r["kind"] for r in rows], ["gap", "resumed", "pulse"])
+                self.assertEqual(rows[0]["last_heartbeat"], 10)
+                self.assertEqual(rows[0]["heartbeat_age_ms"], 8000)
+
     def test_late_heartbeat_keeps_draining_and_recovers(self):
         from types import SimpleNamespace
         from eventsource import stream

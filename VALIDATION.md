@@ -1,5 +1,11 @@
 # Platform validation
 
+## macOS first-read backlog
+
+On d34eaf5 a pipe containing a seven-second-old heartbeat and a fresh heartbeat returned two ordinary pulses. The reader checked the age only after a watchdog warning. A delay before the first read or while waiting for a read could therefore appear healthy.
+
+`python3 -B -m unittest -q test_events` passed 53 tests, including late first reads, retained host-wide delivery counters, a delayed read returning a fresh pulse, final refresh and timeout recovery. A direct native test on Intel macOS 14.7.8 used the observer process filter and 16 disposable connected IPv4 UDP sockets. After the pipe became readable, the test waited 1.5 seconds, sent one byte per socket to a loopback receiver and waited another 5.4 seconds before consuming. All 16 datagrams arrived. The reader matched all 16 sources and removals, with zero extras and zero reported pipe drops. Two stale pulses produced one late warning (6,910 ms) and one recovery (6,911 ms) once a heartbeat within the five-second limit arrived. This validates a delayed reader. It does not identify the fate of earlier missed events or improve UDP recipient visibility.
+
 ## OpenCode inference records and catalog hosts
 
 On Intel macOS, a bounded read of the retained OpenCode 1.18.30 log over one authorized empty-directory prompt found one title stream, one Build stream and two runtime selections. No candidate in that window was skipped. A separate, process-scoped diagnostic during the original test confirmed two successful inference POSTs. Both bodies included the test prompt. The larger body contained local environment and skill metadata. This evidence applies to that test. The normal collector reads no bodies and cannot establish delivery, tie a log row to a socket or infer downstream recipients. No raw capture or private labels are included here.
