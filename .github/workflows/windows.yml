@@ -21,15 +21,18 @@ jobs:
         with:
           python-version: '3.13'
       - name: Check Windows adapters and local NTFS report protection
-        run: python -B -W error::ResourceWarning -m unittest -v test_windows test_windowsaudit test_portable_tray
+        run: python -B -W error::ResourceWarning -m unittest -v test_windows test_windowsaudit test_portable_tray test_activity_archive
       - name: Check available observation features
         run: python -B harnesswatch.py --capabilities
+      - name: Verify executable matching and private CLI review
+        run: python -Bu verify_sampled_cli.py
       - name: Match held TCP sockets and unconnected UDP bindings on loopback
         run: |
-          python -Bu verify_portable.py --attempts 8
-          # The verifier reserves 2 for missing optional TCP byte counters.
-          if ($LASTEXITCODE -eq 2) {
-            Write-Output '::warning::Windows EStats coverage incomplete. TCP bytes are unverified.'
-            exit 0
-          }
-          exit $LASTEXITCODE
+          python -Bu -c "
+          import verify_portable
+          result = verify_portable.main()
+          if result == 2:
+              print('::warning::Windows EStats coverage incomplete. TCP bytes are unverified.')
+          else:
+              raise SystemExit(result)
+          "

@@ -322,7 +322,7 @@ class WindowsTests(unittest.TestCase):
 
     @unittest.skipUnless(os.name == "nt", "requires Windows and local NTFS")
     def test_windows_native_reports(self):
-        import reports
+        import subprocess
         with tempfile.TemporaryDirectory() as d:
             for frozen in (False, True):
                 path = Path(d) / str(frozen)
@@ -335,3 +335,16 @@ class WindowsTests(unittest.TestCase):
                 if frozen:
                     with self.assertRaises(PermissionError):
                         path.open("ab")
+
+            target = Path(d) / "target"
+            target.mkdir()
+            (target / "existing").write_bytes(b"private")
+            link = Path(d) / "junction"
+            subprocess.run(["cmd.exe", "/d", "/c", "mklink", "/J", "junction", "target"],
+                           cwd=d, check=True, capture_output=True)
+            self.assertEqual((link / "existing").read_bytes(), b"private")
+            with self.assertRaises(OSError), reports.regular_input(link / "existing"):
+                self.fail("read through NTFS junction")
+            with self.assertRaises(OSError), reports.private_file(link / "new"):
+                self.fail("created file through NTFS junction")
+            self.assertFalse((target / "new").exists())
