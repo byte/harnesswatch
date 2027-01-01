@@ -1,5 +1,13 @@
 # Platform validation
 
+## Upload alerts with missing receive counters
+
+On e811b19, three TCP readings with sent counters of 0, 70 and 100 and receive counters of 20, unavailable and 25 produced 100 bytes of sent growth in both the sampled and native flow trackers. The upload threshold counted zero. Both trackers now mark only a missing receive observation with an intact send delta. Counter decreases, lost ownership and missing send measurements receive no exception. A reviewed journal must contain an explicit consistent marker. Older records retain the conservative threshold behavior.
+
+A native macOS test with the helper restricted to its parent sent 70 and 30 bytes on one IPv4 loopback TCP socket after observing an initial zero. The receiver confirmed 100 bytes. The same live events fed a control reader and a second reader with only the receive value withheld at 70 sent bytes. Both measured 100 sent bytes and alerted once at 100. The missing observation was deliberate. This does not establish how often an OS counter is unavailable.
+
+`python3 -B -W error::ResourceWarning -m unittest -q` ran 415 tests on Intel macOS with one skip and no failures. The volume checks include sampled IPv6 and native IPv4 records, interrupted directions, alert deduplication, contradictory imported markers and review of current and older journal rows.
+
 ## macOS first-read backlog
 
 On d34eaf5 a pipe containing a seven-second-old heartbeat and a fresh heartbeat returned two ordinary pulses. The reader checked the age only after a watchdog warning. A delay before the first read or while waiting for a read could therefore appear healthy.

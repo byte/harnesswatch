@@ -22,6 +22,13 @@ def delta(value, before):
         return value - before
 
 
+def mark_receive_gap(fields, old_rx, rx, sent_delta):
+    # Only the receive observation is missing. A reset or ownership change
+    # cannot establish continuity, even if the new sent count is higher.
+    if sent_delta is not None and (old_rx is None or rx is None):
+        fields["receive_only_gap"] = True
+
+
 def byte_count(value):
     return "unknown" if value is None else f"{value} B"
 
@@ -249,6 +256,8 @@ class SampledFlows:
             if proto.startswith("udp"):
                 udp_measurement(fields)
                 label = f"sampled flow {flow} | {proto} socket only | datagram peer unknown"
+            else:
+                mark_receive_gap(fields, old[0], rx, ds)
             self.monitor.send("TRANSFER", app,
                               f"{label} | sent {byte_count(ds)} received {byte_count(dr)} growth",
                               **fields, sent_delta=ds, received_delta=dr, discontinuity=None in (ds, dr))
@@ -642,6 +651,8 @@ class Flows:
             if current["udp"]:
                 udp_measurement(fields)
                 label = f"flow {token} | {proto} socket only | datagram peer unknown"
+            else:
+                mark_receive_gap(fields, old[0], rx, ds)
             self.monitor.send("TRANSFER", app, label + f" | sent {byte_count(ds)} received {byte_count(dr)} growth",
                               **fields, sent_delta=ds, received_delta=dr,
                               discontinuity=dr is None or ds is None)

@@ -273,7 +273,7 @@ Add `--upload-alert 1048576` to a live CLI watch, dashboard or complete private 
 python3 harnesswatch.py --dashboard --upload-alert 1048576
 ```
 
-Each harness gets one alert at its first crossing. It appears in the terminal or as a priority Inbox group even if informational badges are muted. Only TCP sent growth or Linux TCP writes count. Initial readings, UDP, unresolved transfers and interrupted deltas are excluded. Short connections with only a first reading can contribute nothing. The threshold concerns measured volume alone. It cannot establish sensitive content, a specific recipient or receipt. The setting is never saved. Review recalculates against the threshold supplied for that review.
+Each harness gets one alert at its first crossing. It appears in the terminal or as a priority Inbox group even if informational badges are muted. Only TCP sent growth or Linux TCP writes count. Initial readings, UDP, unresolved transfers and interrupted send measurements are excluded. When only a TCP receive reading is missing, continuous send growth still counts. The transfer stays marked incomplete. Private review requires an explicit `receive_only_gap` marker for this case and skips older ambiguous interruptions. Short connections with only a first reading can contribute nothing. The threshold concerns measured volume alone. It cannot establish sensitive content, a specific recipient or receipt. The setting is never saved. Review recalculates against the threshold supplied for that review.
 
 ### Preview a policy without applying it
 

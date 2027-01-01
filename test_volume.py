@@ -10,6 +10,7 @@ from unittest.mock import patch
 import dashboard_model
 import harnesswatch
 import reports
+from flows import Flows, SampledFlows
 from volume import UploadWatch
 
 
@@ -45,6 +46,60 @@ class VolumeTests(unittest.TestCase):
         self.assertEqual(snapshot["badges"], 1)
         self.assertIn("50 B", snapshot["alerts"][0].lines[0])
 
+    def test_receive_only_gap_matches_sent_totals_on_both_adapters(self):
+        for sampled in (False, True):
+            with self.subTest(sampled=sampled):
+                watch = UploadWatch(100)
+                alerts, transfers = [], []
+                def emit(kind, app, detail, **fields):
+                    if kind == "TRANSFER":
+                        transfers.append(fields)
+                    if watch.observe(kind, app, fields):
+                        alerts.append(watch.totals[app])
+                monitor = harnesswatch.Monitor(emit)
+                tracker = SampledFlows(monitor) if sampled else Flows(monitor)
+                for seq, (rx, tx) in enumerate(((20, 500), (None, 570), (25, 600), (27, 605)), 1):
+                    if sampled:
+                        tracker.begin()
+                        tracker.observe("time", "Amp", 10, "tcp6", 1234,
+                                        ("2606:4700:4700::1111", 443), rx, tx, "cli")
+                        tracker.complete()
+                    else:
+                        tracker.accept(dict(kind="flow", id=1, at=seq, seq=seq, initial=False,
+                                            proto="TCP", ip="1.1.1.1", port=443, local=1234,
+                                            rx=rx, tx=tx, state="Established", attempts=1, established=1,
+                                            owner=dict(app="Amp", process=10, parent=1, image="image",
+                                                       component="cli", version="unknown")))
+                self.assertEqual(alerts, [100])
+                self.assertEqual(watch.totals, {"Amp": 105})
+                self.assertEqual(watch.totals, monitor.traffic)
+                self.assertEqual([t.get("receive_only_gap") for t in transfers], [True, True, None])
+                self.assertEqual([t["discontinuity"] for t in transfers], [True, True, False])
+
+    def test_receive_gap_rejects_resets_and_inconsistent_claims(self):
+        from flows import mark_receive_gap
+        fields = {}
+        mark_receive_gap(fields, 25, 0, 100)
+        mark_receive_gap(fields, 25, None, None)
+        self.assertFalse(fields)
+        watch = UploadWatch(10)
+        old = dict(protocol="tcp4", discontinuity=True, sent_delta=50, received_delta=None)
+        self.assertIsNone(watch.observe("TRANSFER", "Amp", old))
+        claim = dict(old, receive_only_gap=True)
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "bad"
+            for changes in (dict(sent_delta=None), dict(sent_delta=True), dict(sent_delta=2**64),
+                            dict(received_delta=10), dict(discontinuity=False), dict(receive_only_gap=1),
+                            dict(protocol="udp4"), dict(counter_scope="socket"), dict(next_flow=1),
+                            dict(destination_known=False), dict(event="TCP_IO")):
+                row = dict(claim, event="TRANSFER")
+                row.update(changes)
+                self.assertIsNone(watch.observe(row["event"], "Amp", row))
+                path.write_text(json.dumps(row))
+                with self.assertRaisesRegex(ValueError, "receive-only"):
+                    list(reports.read(path))
+        self.assertFalse(watch.totals)
+
     def test_invalid_thresholds_and_incompatible_modes(self):
         for value in (0, -1, True, 2**63):
             with self.assertRaises(ValueError):
@@ -64,7 +119,10 @@ class VolumeTests(unittest.TestCase):
         delta = dict(first, event="TRANSFER", event_id=3, sent_delta=10, received_delta=0)
         rows = [dict(header, event_id=1, coverage={"collector": {"status": "verified"}}), first, delta,
                 dict(delta, event_id=4, flow=99, sent_delta=400),
-                dict(header, event_id=5, journal="end")]
+                dict(delta, event_id=5, sent_delta=5, received_delta=None, discontinuity=True),
+                dict(delta, event_id=6, sent_delta=3, received_delta=None, discontinuity=True,
+                     receive_only_gap=True),
+                dict(header, event_id=7, journal="end")]
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "journal"
             path.write_text("".join(json.dumps(row) + "\n" for row in rows))
@@ -73,3 +131,4 @@ class VolumeTests(unittest.TestCase):
                     contextlib.redirect_stdout(out):
                 self.assertEqual(harnesswatch.main(), 0)
             self.assertIn("TCP upload threshold reached · 10 B", out.getvalue())
+            self.assertIn("Amp · 13 B measured", out.getvalue())

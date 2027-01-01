@@ -18,6 +18,7 @@ import diagnostics
 import network_ranges
 import sift_fields
 import versions
+import volume
 
 
 COLLECTOR = "M1.1"
@@ -310,6 +311,8 @@ def read(path, preview=False):
             schema = item.get("schema", 1) if isinstance(item, dict) else None
             if type(schema) is not int or schema != 1:
                 raise ValueError("invalid report schema")
+            if "receive_only_gap" in item and not volume.receive_only_gap(item.get("event"), item):
+                raise ValueError("invalid report receive-only gap")
             number += 1
             if number == 1:
                 if item.get("event") == "SIGNALS" and "pin_count" in item:
