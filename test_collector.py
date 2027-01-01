@@ -1,10 +1,13 @@
 import contextlib
 import io
 import json
+import os
+import subprocess
 from pathlib import Path
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from unittest.mock import patch
 
@@ -57,6 +60,22 @@ class CollectorTests(unittest.TestCase):
             hw.parse_nettop(broken(), self.m, lambda: {99: "Claude"})
         self.assertEqual(self.m.losses["malformed"], 50)
         self.assertEqual(self.m.result(), 1)
+
+    @unittest.skipUnless(hasattr(time, "tzset"), "requires POSIX local time")
+    def test_sample_time_during_repeated_hour_and_midnight(self):
+        # Isolate the time zone from live collector threads and the rest of the suite.
+        code = """
+from datetime import datetime, timezone
+from unittest.mock import patch
+import harnesswatch as hw
+for hour, minute, raw, age in [(5, 30, '01:29:58', 2), (6, 30, '01:29:58', 2),
+                                (6, 0, '01:59:59', 1), (4, 0, '23:59:59', 1)]:
+    now = datetime(2026, 11, 1, hour, minute, tzinfo=timezone.utc).timestamp()
+    with patch('harnesswatch.time.time', return_value=now):
+        assert hw.source_time(raw).timestamp() == now - age, (hour, minute, raw)
+"""
+        subprocess.run([sys.executable, "-B", "-c", code], check=True,
+                       env=dict(os.environ, TZ="America/New_York"), cwd=Path(hw.__file__).parent)
 
     def test_possible_deleted_executable_warns_without_attributing_by_name(self):
         for name in ("SkyComputerUseS", "SkyComputerUseService", "2.1.358", "2.1.35x"):

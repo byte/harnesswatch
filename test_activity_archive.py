@@ -87,6 +87,37 @@ class ArchiveTests(unittest.TestCase):
                 self.open()
             self.assertEqual(self.path.read_bytes(), damaged)
 
+    def test_small_clock_steps_preserve_bytes_and_reopen_in_order(self):
+        f = self.open(True)
+        f.append([sample(200)])
+        self.clock.return_value = 198
+        earlier = sample(198, sent=7)
+        f.append([earlier])
+        self.assertEqual(earlier.second, 198)
+        f.close()
+        self.clock.return_value = 195
+        f = self.open()
+        self.assertEqual([r.second for r in f.rows()], [200, 200])
+        end, _, top = f.graph(None, 1, 1)
+        self.assertEqual((end, sum(top.values())), (200, 12))
+        self.clock.return_value = 201
+        f.append([sample(201)])
+        self.assertEqual(f.latest, 201)
+
+    def test_large_clock_step_is_actionable_and_preserves_file(self):
+        f = self.open(True)
+        f.append([sample(200)])
+        before = self.path.read_bytes()
+        self.clock.return_value = 194
+        with self.assertRaisesRegex(disk.ClockError, "Check the clock"):
+            f.append([sample(194)])
+        f.close()
+        with self.assertRaises(disk.ClockError):
+            self.open()
+        self.assertEqual(self.path.read_bytes(), before)
+        self.clock.return_value = 200
+        self.assertEqual(self.open().latest, 200)
+
     def test_reopen_expires_old_rows_even_if_idle(self):
         f = self.open(True)
         f.append([sample()])

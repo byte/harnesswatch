@@ -40,6 +40,16 @@ class RecordingTests(unittest.TestCase):
                                ip="127.0.0.1", port=number, protocol="tcp4", first_sent=500, flow=number,
                                detail="private canary", destination={"service": "sensitive alias"}))
 
+    def test_recording_survives_clock_correction_and_reopens(self):
+        with patch("activity.time.time", return_value=200) as clock:
+            job = self.open()
+            self.observe(1)
+            clock.return_value = 198
+            self.observe(2)
+            self.assertTrue(job.close())
+            with closing(Archive(self.path)) as file:
+                self.assertEqual([(r.peer[2], r.second) for r in file.rows()], [(1, 200), (2, 200)])
+
     def test_consent_boundaries_and_shutdown_flush(self):
         self.observe(1)
         job = self.open()

@@ -1,6 +1,7 @@
 """Private, explicitly opened activity file. Fixed slots, no executable content or sidecars."""
 from array import array
 from collections import Counter
+from dataclasses import replace
 import ipaddress
 import os
 import stat
@@ -114,6 +115,18 @@ def decode(raw):
     return seq, row
 
 
+CLOCK_TOLERANCE = 5
+
+
+class ClockError(ValueError):
+    """Wall clock stepped too far to keep saved seconds in order."""
+
+
+def check_clock(latest, now):
+    if latest > now + CLOCK_TOLERANCE:
+        raise ClockError("Activity clock moved backwards by over 5 seconds. Check the clock and reopen the file.")
+
+
 class Archive:
     """Single writer. Validate the complete file before rotation, deletion or append."""
     def __init__(self, path, *, create=False):
@@ -192,7 +205,7 @@ class Archive:
     def trim(self):
         self.check_private()
         now = int(time.time())
-        require(self.latest <= now)
+        check_clock(self.latest, now)
         while self.oldest <= self.seq:
             slot = (self.oldest - 1) % CAPACITY
             stamp = self.times[slot]
@@ -209,7 +222,12 @@ class Archive:
         self.trim()
         now = int(time.time())
         for row in rows:
-            require(self.latest <= row.second <= now and row.second > now - activity.MAX_SECONDS)
+            require(row.second > now - activity.MAX_SECONDS)
+            check_clock(row.second, now)
+            check_clock(self.latest, row.second)
+            if row.second < self.latest:
+                # Preserve receipt order across a small correction without changing the caller's bucket.
+                row = replace(row, second=self.latest)
             slot = self.seq % CAPACITY
             self.write((slot + 1) * SLOT, encode(self.seq + 1, row))
             if slot == len(self.times):
@@ -261,7 +279,7 @@ class Archive:
 
     def graph(self, app, minutes, width):
         self.trim()
-        end = int(time.time())
+        end = max(self.latest, int(time.time()))
         since = end - minutes * 60 + 1
         gaps = {t for t, a in zip(self.times, self.apps) if not a and t >= since}
         top = Counter()

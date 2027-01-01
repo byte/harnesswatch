@@ -278,11 +278,19 @@ class Monitor:
 
 
 def source_time(raw):
-    current = dt.datetime.now()
+    now = time.time()
+    current = dt.datetime.fromtimestamp(now)
     clock = dt.time.fromisoformat(raw)
+    if clock.tzinfo is not None:
+        raise ValueError("expected local nettop time")
     stamp = dt.datetime.combine(current.date(), clock)
     if stamp - current > dt.timedelta(hours=12):
         stamp -= dt.timedelta(days=1)
+    # A time-only sample can fall on either side of a daylight-saving rollback.
+    # Compare elapsed time, including delayed rows crossing the transition.
+    other = stamp.replace(fold=1)
+    if abs(other.timestamp() - now) < abs(stamp.timestamp() - now):
+        stamp = other
     return stamp.astimezone()
 
 

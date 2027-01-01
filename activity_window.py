@@ -170,7 +170,8 @@ class Chart:
         else:
             self.note.configure(text="")
         if failure:
-            reason = ("File writer fell behind. Recording incomplete." if failure == "BufferError" else
+            reason = ("Clock moved back over 5 seconds. Check the clock and reopen the file." if failure == "ClockError" else
+                      "File writer fell behind. Recording incomplete." if failure == "BufferError" else
                       f"{failure} · Check file type, permissions, lock and space.")
             self.note.configure(text=f"Saving stopped · {reason}")
         return state, result
