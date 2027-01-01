@@ -66,6 +66,18 @@ sudo -- .build/linuxguard 127.0.0.1 8080 -- /absolute/path/to/cli
 
 The supervisor attaches connect filters to a fresh cgroup before creating the child inside it. Setup failure (including an inherited connect hook on a required family) refuses launch. The CLI runs with the invoking UID, primary GID and home directory, no supplementary groups or capabilities, and `no_new_privs`. Other environment variables follow sudo policy. Existing processes stay outside. Normal exit or a handled termination kills remaining descendants and removes the group. A supervisor crash can leave a group and filtered descendants behind. This is not a sandbox against hostile code or externally supplied sockets.
 
+### Windows: temporary rule for a dedicated executable path
+
+Use Windows 10 1903+ with Visual Studio x64 C tools and the Windows SDK. The guard previews by default. It requires an absolute, canonical, local NTFS path to a recognized dedicated CLI, a numeric unicast IP and a duration of 1–60 seconds. It rejects general interpreters, links and ambiguous paths. It neither launches the executable nor requests elevation.
+
+```powershell
+.\build-windowsguard.cmd
+python -Bu verify_windowsguard.py
+.\.build\windowsguard.exe 'C:\Tools\opencode.exe' 192.0.2.1 443 30
+```
+
+Adding `--apply` to the last command requires existing Windows Filtering Platform (WFP) rights. **Every user and profile running that executable path is affected**, including simultaneous sessions. WFP matches its application ID, not a signer, file hash or PID. The guard requests a dynamic session for new TCP connections only. Expiry or process termination ends the session. Exit 77 means the necessary rights or service were unavailable. Run `python -Bu verify_windowsguard.py --apply` only on a disposable test host to exercise temporary filters against a copied loopback sender.
+
 ## Experimental Linux and Windows watches
 
 Use Python 3.9+ as the same user as the harness. These development commands need no native helper.

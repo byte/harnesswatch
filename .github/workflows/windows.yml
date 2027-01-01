@@ -1,10 +1,10 @@
-name: Windows observation
+name: Windows observation and temporary guard
 
 on:
   workflow_dispatch:
   push:
     branches: [main]
-    paths: ['*.py', '.github/workflows/windows.yml']
+    paths: ['*.py', 'windowsguard.c', 'build-windowsguard.cmd', '.github/workflows/windows.yml']
 
 permissions:
   contents: read
@@ -26,6 +26,10 @@ jobs:
         run: python -B harnesswatch.py --capabilities
       - name: Verify executable matching and private CLI review
         run: python -Bu verify_sampled_cli.py
+      - name: Build Windows Filtering Platform guard and disposable sender
+        run: .\build-windowsguard.cmd
+      - name: Check scoped TCP denial, expiry and forced exit on loopback
+        run: python -Bu verify_windowsguard.py --apply
       - name: Match held TCP sockets and unconnected UDP bindings on loopback
         run: |
           python -Bu -c "
