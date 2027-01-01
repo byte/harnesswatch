@@ -140,6 +140,83 @@ class EvidenceTests(unittest.TestCase):
         self.assertEqual([a[0] for a in self.events if a[2].startswith("Amp log")
                           and "rotated" not in a[2]], ["GAP", "RECOVER", "GAP"])
 
+    def test_log_replacement_history_and_final_old_file_read(self):
+        for app, path, record in (
+                ("Claude", "Library/Logs/Claude/main.log",
+                 b"2027-01-01 11:22:33 [info] [umber-finch] worker forked CANARY\n"),
+                ("Antigravity", "Library/Logs/Antigravity/language_server.log",
+                 b"client.go:93] Clearcut responded with HTTP code: 503 CANARY\n"),
+                ("Amp", ".cache/amp/logs/cli.log", b'{"message":"Failed to send telemetry"}\n')):
+            with self.subTest(app=app):
+                log = self.home / path
+                log.parent.mkdir(parents=True)
+                log.write_bytes(record)
+                self.reader.logs()
+                self.events.clear()
+                pinned = self.reader.handles[app + " log"]
+                old = log.rename(log.with_suffix(".old"))
+                with old.open("ab") as f:
+                    f.write(record)
+                log.write_bytes(record)
+                self.reader.logs()
+                self.assertTrue(pinned.closed)
+                for file in (old, log):
+                    with file.open("ab") as f:
+                        f.write(record)
+                self.reader.logs()
+                self.assertEqual([kind for kind, name, _ in self.events if name == app],
+                                 ["LOG", "HISTORY", "LOG"])
+                self.assertEqual(sum("rotated" in text for _, _, text in self.events), 1)
+                self.assertNotIn("CANARY", str(self.events))
+
+    def test_unsafe_log_while_open_and_recovery(self):
+        log = self.home / ".cache/amp/logs/cli.log"
+        log.parent.mkdir(parents=True)
+        record = b'{"message":"Failed to send telemetry"}\n'
+        log.write_bytes(record)
+        scan = self.reader.readers()[0]
+        scan()
+        for damage in ("alias", "shared", "unreadable"):
+            with self.subTest(damage=damage):
+                self.events.clear()
+                pinned = self.reader.handles["Amp log"]
+                with log.open("ab") as f:
+                    f.write(record)
+                if damage == "alias":
+                    os.link(log, self.home / "CANARY")
+                else:
+                    log.chmod(0o666 if damage == "shared" else 0o200)
+                scan()
+                scan()
+                self.assertTrue(pinned.closed)
+                self.assertNotIn("Amp log", self.reader.handles)
+                self.assertEqual(self.reader.health.snapshot()["Amp log"]["state"], "permission denied")
+                self.assertFalse(any(app == "Amp" for _, app, _ in self.events))
+                if damage == "alias":
+                    (self.home / "CANARY").unlink()
+                else:
+                    log.chmod(0o600)
+                scan()
+                self.assertEqual(self.reader.health.snapshot()["Amp log"]["state"], "checked")
+                self.assertEqual([kind for kind, app, _ in self.events if app == "Amp"], ["HISTORY"])
+                self.assertEqual([kind for kind, _, text in self.events if text.startswith("Amp log")],
+                                 ["GAP", "RECOVER"])
+                self.assertNotIn("CANARY", str(self.events))
+
+    def test_unsafe_old_log_cannot_hide_or_contaminate_replacement(self):
+        log = self.home / ".cache/amp/logs/cli.log"
+        log.parent.mkdir(parents=True)
+        log.touch()
+        self.reader.logs()
+        old = log.rename(log.with_suffix(".old"))
+        record = b'{"message":"Failed to send telemetry"}\n'
+        old.write_bytes(record)
+        os.link(old, self.home / "linked")
+        log.write_bytes(record)
+        self.reader.logs()
+        self.assertEqual([kind for kind, app, _ in self.events if app == "Amp"], ["HISTORY"])
+        self.assertIn("old log could not be drained safely", str(self.events))
+
     def test_corrupt_table_then_good_and_repeated_trace(self):
         folder = self.reader.claude / "Local Storage/leveldb"
         folder.mkdir(parents=True)

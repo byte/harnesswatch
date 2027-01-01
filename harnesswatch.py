@@ -741,7 +741,7 @@ class Evidence:
     """Track changes only while running. Historical records never count as live packets."""
     def __init__(self, home, send, reveal=False, detailed=False, chrome_default=False, *, opencode_only=False):
         self.opencode_only = opencode_only
-        self.log_identity = None
+        self.log_identities = {}
         self.reveal = reveal
         self.detailed = detailed
         self.home = home
@@ -874,37 +874,40 @@ class Evidence:
             return False
         state.progress = None
 
-    def opencode_log(self):
-        source = "OpenCode log"
+    def poll_log(self, app, path=None, label=None):
+        source = f"{app} log"
+        prior = self.log_identities.get(source)
         previous = self.handles.pop(source, None)
         handle = None
         try:
             # Always reopen the fixed path. Only a successful replacement
             # permits a final bounded read on the previously pinned file.
-            handle, identity = localfiles.opencode_log(self.home)
-            rotated = self.log_identity is not None and self.log_identity != identity
-            if rotated:
+            if app == "OpenCode":
+                handle, identity = localfiles.opencode_log(self.home)
+            else:
+                handle, identity = localfiles.open_log(self.home, path)
+            if prior is not None and prior != identity:
                 warning = "earlier writes may be missing"
                 if previous is not None:
                     try:
-                        if localfiles.opencode_identity(previous) != self.log_identity:
+                        if localfiles.log_identity(previous) != prior:
                             raise OSError("changed log identity")
-                        self.read_log(previous, source, "OpenCode", None, False)
+                        self.read_log(previous, source, app, label, False)
                         warning = "later old-file writes may be missed"
                     except (OSError, ValueError):
                         warning = "old log could not be drained safely"
-                self.send("GAP", "Monitor", f"OpenCode log rotated, {warning}", gap_scope="evidence")
+                self.send("GAP", "Monitor", f"{source} rotated, {warning}", gap_scope="evidence")
                 self.offsets.pop(source, None)
-            historical = self.log_identity != identity or source in self.gaps
-            self.log_identity = identity
-            self.read_log(handle, source, "OpenCode", None, historical)
+            historical = prior != identity or source in self.gaps
+            self.log_identities[source] = identity
+            self.read_log(handle, source, app, label, historical)
             self.recover(source)
             self.handles[source] = handle
             handle = None
         except logsignals.UnknownLogFormat:
-            self.gap("OpenCode log format unrecognized", source)
+            self.gap(f"{source} format unrecognized", source)
         except (OSError, ValueError) as exc:
-            self.gap("OpenCode log unavailable", source, exc)
+            self.gap(f"{source} unavailable", source, exc)
         finally:
             if previous is not None:
                 previous.close()
@@ -913,7 +916,7 @@ class Evidence:
 
     def logs(self):
         if self.opencode_only:
-            return self.opencode_log()
+            return self.poll_log("OpenCode")
         roots = self.home / "Library/Logs"
         jobs = (
             ("Claude", roots / "Claude/main.log", "Umber Finch worker started"),
@@ -921,29 +924,8 @@ class Evidence:
             ("Amp", self.home / ".cache/amp/logs/cli.log", "telemetry send failed"),
         )
         for app, path, label in jobs:
-            source = f"{app} log"
-            try:
-                active = self.handles.get(path)
-                st = localfiles.metadata(self.home, path)
-                if active:
-                    old = os.fstat(active.fileno())
-                    if (old.st_dev, old.st_ino) != (st.st_dev, st.st_ino):
-                        self.read_log(active, path, app, label, False)
-                        active.close()
-                        del self.handles[path]
-                        self.offsets.pop(path, None)
-                        self.send("GAP", "Monitor", f"{app} log rotated, later old-file writes may be missed",
-                                  gap_scope="evidence")
-                        active = None
-                if not active:
-                    active = localfiles.reader(self.home, path, st)
-                    self.handles[path] = active
-                self.read_log(active, path, app, label,
-                              source not in self.ready or source in self.gaps)
-                self.recover(source)
-            except OSError as exc:
-                self.gap(f"{app} log unavailable", source, exc)
-        self.opencode_log()
+            self.poll_log(app, path, label)
+        self.poll_log("OpenCode")
 
     def read_log(self, handle, path, app, label, historical):
         dates, metrics = {}, {}

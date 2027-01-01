@@ -11,19 +11,24 @@ def opencode_log(home):
     if os.name == "nt":
         import windowsfiles
         return windowsfiles.open_file(path, binary=True, diagnostic=True)
+    root = type(home)(home.anchor)
+    return open_log(root, path)
+
+
+def open_log(root, path):
+    """Open a same-user diagnostic log and return its checked file identity."""
     if os.getuid() != os.geteuid():
         raise PermissionError("different effective user")
-    root = type(home)(home.anchor)
     expected = metadata(root, path)
     handle = reader(root, path, expected)
     try:
-        return handle, opencode_identity(handle)
+        return handle, log_identity(handle)
     except BaseException:
         handle.close()
         raise
 
 
-def opencode_identity(handle):
+def log_identity(handle):
     """Check a pinned log again before draining it. Never follow an archive path."""
     if os.name == "nt":
         import msvcrt

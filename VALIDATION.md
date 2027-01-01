@@ -1,5 +1,11 @@
 # Platform validation
 
+## Reopening active diagnostic logs
+
+On 26af297 the Amp reader classified a pre-existing record in a replacement file as new. It also accepted another event after a second hard link appeared on the open file. The three default macOS log readers now share the OpenCode reader’s rotation procedure. They distinguish a final read of the prior handle from history in the replacement. Revoked access discards the handle. A failed check on an old file does not prevent a safe replacement from being scanned.
+
+On Intel macOS, two consecutive bounded reads of the installed Claude, Antigravity, Amp and OpenCode logs recognized ten historical groups, then no duplicate groups. All four previous handles closed. The 76 tests in `test_evidence`, `test_harnesswatch`, `test_logsignals`, `test_opencode` and `test_amp_signals` passed. Real temporary files exercised rotation, loss of owner read permission, group and other write access, new hard links and recovery. The installed logs were read without modification. A change between the final access check and a read can still escape detection.
+
 ## Amp startup and text-message evidence
 
 The macOS log reader previously recognized only an Amp telemetry failure. In each of two authorized prompt tests in separate empty folders on Intel macOS, Amp CLI 0.0.1798761652-g8d5bf2 logged both send and completion rows with the same send direction. Matching direction alone would count both. The reader now requires the exact send message, level, logger, type and supporting fields. It handles the executor's separate single-frame serialization record independently.
