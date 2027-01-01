@@ -13,6 +13,7 @@ import stat
 import sys
 import threading
 
+import amp_signals
 import change_notes
 import diagnostics
 import network_ranges
@@ -68,7 +69,7 @@ OPENCODE = {
 }
 SIGNALS = {
     "Claude": ("sift-cache", "sift-chrome", "finch-worker", "finch-record", "summit-next", "summit-last"),
-    "Amp": ("telemetry-failure",),
+    "Amp": ("telemetry-failure", *amp_signals.LABELS),
     "Codex": tuple(STATSIG.values()),
     "Antigravity": ("clearcut-response",),
     "OpenCode": tuple(OPENCODE),
@@ -887,7 +888,8 @@ class EvidenceTimes:
         if row["signal"] in SIFT_KEYS:
             self.basis = "Cache file modification times"
             low, high = row.get("oldest_file"), row.get("newest_file")
-        elif row["signal"] in STATSIG.values() or row["signal"] in OPENCODE:
+        elif (row["signal"] in STATSIG.values() or row["signal"] in OPENCODE
+              or row["signal"] in amp_signals.LABELS):
             self.basis = "Diagnostic timestamps"
             low, high = row.get("earliest_record"), row.get("latest_record")
             missing = row.get("undated", 0)
@@ -941,6 +943,8 @@ def signal_summary(row):
                 raise ValueError("invalid report Sift changes")
             parts.append("absent from reference | " + ", ".join(sorted(added)))
         return " | ".join(parts)
+    if signal in amp_signals.LABELS:
+        return amp_signals.describe(signal, row.get("amp_metrics", {}))
     if signal == "clearcut-response":
         code = row.get("response_status")
         if code is None:

@@ -1,5 +1,15 @@
 # Platform validation
 
+## Amp startup and text-message evidence
+
+The macOS log reader previously recognized only an Amp telemetry failure. In each of two authorized prompt tests in separate empty folders on Intel macOS, Amp CLI 0.0.1798761652-g8d5bf2 logged both send and completion rows with the same send direction. Matching direction alone would count both. The reader now requires the exact send message, level, logger, type and supporting fields. It handles the executor's separate single-frame serialization record independently.
+
+A bounded read of the installed CLI log, restricted for comparison to the two test intervals, produced one context send, one user text send and one serialization record per interval with zero skipped candidates. The context rows each reported 39 skills, 23 tools, environment present, no guidance files and no MCP servers. The two serialization records reported 185,214 and 185,222 bytes. Neither a receiver nor the full message bodies were available for those frames. The monitor did not join on identifiers or attribute a socket to the records.
+
+An Aqua Tk exercise fed the installed reader's three redacted historical groups into a live macOS event watch. A separate disposable client on IPv4 loopback made 100 TCP connections and the receiver confirmed 100 one-byte writes. The dashboard matched all 100 flows and bytes, rendered the three historical groups and their timestamps, and generated zero new evidence alerts from history. No new vendor prompt was needed for this check.
+
+`python3 -B -W error::ResourceWarning -m unittest -q` ran 422 tests with one Windows-only skip. Tests include nested and duplicate fields, invalid timestamps, partial lines, completion and receive rows, numeric limits, redaction, private review, pins and shareable counts. Other Amp versions and platforms remain unqualified.
+
 ## Activity file access during idle review
 
 On acd6ea6, adding a second hard link to a disposable open activity file allowed another saved graph to load. After 1.3 seconds the worker still reported Review. Rechecks now run on the open handle during idle passes, before batches, when reading rows and before clearing. They cannot detect every transient change or revoke another process’s access.

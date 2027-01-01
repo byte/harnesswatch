@@ -2,9 +2,10 @@
 from collections import Counter
 from datetime import datetime
 import hashlib
-import json
 import os
 import re
+
+import amp_signals
 
 
 READ_LIMIT = 8 * 1024 * 1024
@@ -12,7 +13,7 @@ RECORD_LIMIT = 256 * 1024
 MARKERS = {
     "Claude": b"[umber-finch] worker forked",
     "Antigravity": b"Clearcut responded with HTTP code:",
-    "Amp": b"Failed to send telemetry",
+    "Amp": amp_signals.CANDIDATE,
     "OpenCode": b" message=",
 }
 
@@ -98,24 +99,18 @@ CLEARCUT = re.compile(
     rb"Clearcut responded with HTTP code: ([1-5]\d{2})(?=\s|$)")
 
 
-def message_only(pairs):
-    # The object_pairs_hook is invoked for nested objects too. Return only
-    # a boolean so no nested value can pose as the top-level message string.
-    result = None
-    for name, value in pairs:
-        if name == "message":
-            if result is not None:
-                raise ValueError("duplicate message")
-            result = value == "Failed to send telemetry"
-    return result is True
-
-
-def signals(app, raw, start, end, dates=None):
+def signals(app, raw, start, end, dates=None, metrics=None):
     counts = Counter()
     skipped = 0
     marker = MARKERS[app]
     while start < end:
-        hit = raw.find(marker, start, end)
+        if app == "Amp":
+            found = marker.search(raw, start, end)
+            if not found:
+                break
+            hit = found.start()
+        else:
+            hit = raw.find(marker, start, end)
         if hit == -1:
             break
         begin = max(start, raw.rfind(b"\n", start, hit) + 1)
@@ -134,8 +129,16 @@ def signals(app, raw, start, end, dates=None):
             if not line.lstrip().startswith(b"{"):
                 continue
             try:
-                if json.loads(line.decode("utf-8"), object_pairs_hook=message_only) is True:
-                    counts[""] += 1
+                result = amp_signals.match(line)
+                if result is None:
+                    continue
+                signal, stamp, values = result
+                counts[signal] += 1
+                if stamp and dates is not None:
+                    first, last = dates.get(signal, (stamp, stamp))
+                    dates[signal] = min(first, stamp), max(last, stamp)
+                if values and metrics is not None:
+                    amp_signals.merge(metrics.setdefault(signal, {}), values)
             except (ValueError, RecursionError):
                 skipped += 1
         elif app == "OpenCode":
@@ -180,7 +183,7 @@ def boundary(handle, offset, secret):
     return hashlib.blake2s(fragment, key=secret, digest_size=16).digest()
 
 
-def read(handle, app, prior, secret, dates=None, *, check_format=False):
+def read(handle, app, prior, secret, dates=None, *, check_format=False, metrics=None):
     """Return the cursor, counts and explicit coverage exceptions."""
     offset, before = prior or (0, None)
     size = os.fstat(handle.fileno()).st_size
@@ -206,7 +209,7 @@ def read(handle, app, prior, secret, dates=None, *, check_format=False):
     start = data.find(b"\n") + 1 if partial else 0
     if check_format and end > start and not OPENCODE_HEADER.search(data, start, end):
         raise UnknownLogFormat
-    counts, skipped = signals(app, data, start, end, dates)
+    counts, skipped = signals(app, data, start, end, dates, metrics)
     cursor = at + end if end else offset
     tag = boundary(handle, cursor, secret) if cursor else None
     if end and read_at(handle, min(end, 128), cursor - min(end, 128)) != data[max(0, end-128):end]:

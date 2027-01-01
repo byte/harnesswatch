@@ -946,9 +946,10 @@ class Evidence:
         self.opencode_log()
 
     def read_log(self, handle, path, app, label, historical):
-        dates = {}
+        dates, metrics = {}, {}
         cursor, matches, reset, omitted, skipped = logsignals.read(
-            handle, app, self.offsets.get(path), self.log_secret, dates, check_format=app == "OpenCode")
+            handle, app, self.offsets.get(path), self.log_secret, dates,
+            check_format=app == "OpenCode", metrics=metrics)
         self.offsets[path] = cursor
         if reset:
             self.send("GAP", "Monitor", f"{app} log {reset}, earlier records may be missing",
@@ -965,12 +966,15 @@ class Evidence:
             self.recover(f"{app} log records")
         for code, n in matches.items():
             timing = {}
-            if app == "OpenCode":
-                signal, description, status = code, reports.OPENCODE[code], None
+            if app == "OpenCode" or (app == "Amp" and code):
+                signal, status = code, None
+                if code in metrics:
+                    timing["amp_metrics"] = metrics[code]
+                description = reports.signal_summary(dict(signal=code, **timing))
                 first, last = dates[code]
                 span = first if first == last else f"{first} through {last}"
                 description += f" | logged {span}"
-                timing = dict(earliest_record=first, latest_record=last)
+                timing.update(earliest_record=first, latest_record=last)
             else:
                 signal = {"Amp": "telemetry-failure", "Claude": "finch-worker",
                           "Antigravity": "clearcut-response"}[app]
