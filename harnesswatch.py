@@ -61,7 +61,8 @@ def classify(exe, replay=False):
         # A supplied path cannot establish installation or bundle membership.
         exe = exe.rsplit("/", 1)[-1]
     for app, bundle in (("Claude", "Claude"), ("Codex", "ChatGPT"),
-                        ("Codex", "Codex"), ("Antigravity", "Antigravity"),
+                        ("Codex", "Codex"), ("Codex", "Codex Computer Use"),
+                        ("Antigravity", "Antigravity"),
                         ("Antigravity", "Antigravity IDE")):
         if f"/{bundle}.app/Contents/" in exe:
             return app
@@ -85,7 +86,7 @@ REPLAY_NAMES = {
     "Codex (Aperitif Renderer)": "Codex",
     "Antigravity": "Antigravity", "Antigravity Hel": "Antigravity",
     "Antigravity IDE": "Antigravity", "Antigravity Helper": "Antigravity",
-    "codex-code-mode-host": "Codex", "SkyComputerUseS": "Codex",
+    "codex-code-mode-host": "Codex", "SkyComputerUseS": "Codex", "SkyComputerUseService": "Codex",
 }
 
 
@@ -334,7 +335,9 @@ def parse_nettop(stream, monitor, tick, samples=None):
                 monitor.loss("malformed")
                 continue
             monitor.process_rows += 1
-            candidate = classify(name, replay=True) or name == "language_server"
+            # A missing executable can leave just a numeric version. Warn, never attribute.
+            candidate = (classify(name, replay=True) or name == "language_server"
+                         or (len(name) <= 31 and re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", name)))
             if isinstance(pids, dict):
                 owner = pids.get(int(pid))
             else:

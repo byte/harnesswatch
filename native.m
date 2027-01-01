@@ -168,10 +168,7 @@ static NSString *endpoint(NSData *data, int *port, BOOL needAddress) {
     return @(buf);
 }
 
-static BOOL claudeVersion(NSString *exe) {
-    if (![exe containsString:@"/.local/share/claude/versions/"] ||
-        ![exe.stringByDeletingLastPathComponent hasSuffix:@"/.local/share/claude/versions"]) return NO;
-    NSString *name = exe.lastPathComponent;
+static BOOL versionName(NSString *name) {
     if (name.length < 5 || name.length > 31) return NO;
     NSArray *parts = [name componentsSeparatedByString:@"."];
     if (parts.count != 3) return NO;
@@ -183,12 +180,18 @@ static BOOL claudeVersion(NSString *exe) {
     return YES;
 }
 
+static BOOL claudeVersion(NSString *exe) {
+    return [exe.stringByDeletingLastPathComponent hasSuffix:@"/.local/share/claude/versions"] &&
+        versionName(exe.lastPathComponent);
+}
+
 static NSString *family(NSString *exe) {
     NSString *name = exe.lastPathComponent;
     if ([exe containsString:@"/Claude.app/Contents/"] ||
         claudeVersion(exe) ||
         [name isEqual:@"claude"]) return @"Claude";
     if ([exe containsString:@"/ChatGPT.app/Contents/"] ||
+        [exe containsString:@"/Codex Computer Use.app/Contents/"] ||
         [exe containsString:@"/Codex.app/Contents/"] || [name isEqual:@"codex"]) return @"Codex";
     if ([name isEqual:@"amp"]) return @"Amp";
     if ([name isEqual:@"opencode"]) return @"OpenCode";
@@ -334,6 +337,8 @@ static NSString *bundleFunction(NSString *path, NSRange range) {
     if (range.location == NSNotFound) return @"";
     NSString *bundle = [path substringToIndex:range.location].lastPathComponent;
     NSString *relative = [path substringFromIndex:NSMaxRange(range)];
+    if ([bundle isEqual:@"Codex Computer Use"] && [relative isEqual:@"MacOS/SkyComputerUseService"])
+        return @"Computer use helper";
     if ([bundle isEqual:@"ChatGPT"]) {
         if ([relative isEqual:@"Frameworks/Sparkle.framework/Versions/B/Updater.app/Contents/MacOS/Updater"])
             return @"Updater";
@@ -581,8 +586,10 @@ static NSDictionary *subject(NSDictionary *d, BOOL *excluded, HWImageWatch **wat
         NSDictionary *aliases = @{@"Claude":@"Claude", @"Claude Helper":@"Claude",
             @"Codex":@"Codex", @"Codex (Aperitif":@"Codex", @"ChatGPT":@"Codex",
             @"Antigravity":@"Antigravity", @"Antigravity Hel":@"Antigravity",
+            @"SkyComputerUseS":@"Codex", @"SkyComputerUseService":@"Codex",
             @"language_server":@"unknown"};
         NSString *hint = family(name) ?: (name ? aliases[name] : nil);
+        if (!path && !hint && versionName(name)) hint = @"unknown";
         if (app || hint) return @{@"app":@"unresolved", @"hint":hint ?: @"unknown", @"gap":gap};
         return nil;
     }

@@ -35,6 +35,10 @@ class Tests(unittest.TestCase):
         examples = {
             "/Applications/ChatGPT.app/Contents/Frameworks/Codex (Aperitif)": "Codex",
             "/Users/example/.amp/bin/amp": "Amp",
+            "/tmp/Codex Computer Use.app/Contents/MacOS/SkyComputerUseService": "Codex",
+            "/tmp/Codex Computer Use.app.old/Contents/MacOS/SkyComputerUseService": None,
+            "/tmp/Not Codex Computer Use.app/Contents/MacOS/SkyComputerUseService": None,
+            "/tmp/SkyComputerUseService": None,
             "/Applications/Antigravity.app/Contents/Resources/bin/language_server": "Antigravity",
             "/Applications/Claude.app/Contents/MacOS/Claude": "Claude",
             "/usr/local/bin/language_server": None,

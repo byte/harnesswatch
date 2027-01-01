@@ -50,6 +50,19 @@ class LinuxTables(unittest.TestCase):
         self.assertEqual(linuxwatch.endpoint(b"00000000000000000000000001000000:0035", True),
                          ("::1", 53))
 
+    def test_deleted_executable_keeps_identity_without_broadening_firewall_matches(self):
+        real = os.readlink
+        for image, expected in (("/bin/codex", "Codex"),
+                                ("/tmp/.local/share/claude/versions/2.1.358", "Claude"),
+                                ("/bin/codex-other", None), ("/bin/codex (deleted)", None)):
+            reported = image + " (deleted)"
+            def link(path):
+                return reported if path == self.task / "exe" else real(path)
+            with self.subTest(image=image), patch("linuxwatch.os.readlink", side_effect=link):
+                self.assertIsNone(linuxwatch.candidate(reported))
+                sample = linuxwatch.snapshot(self.root)
+                self.assertEqual([r[0] for r in sample.rows], [expected] if expected else [])
+
     def test_namespace_uid_and_descriptor_changes(self):
         real = os.readlink
         for suffix, value in (("ns/net", "net:[5]"), ("fd/4", "socket:[38]")):

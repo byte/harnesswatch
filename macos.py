@@ -161,6 +161,8 @@ def processes(classify, only=None):
             role = "bundle component"
             if app == "Antigravity" and exe.endswith("/Antigravity.app/Contents/Resources/bin/language_server"):
                 function = "Language server"
+            if app == "Codex" and exe.endswith("/Codex Computer Use.app/Contents/MacOS/SkyComputerUseService"):
+                function = "Computer use helper"
         if "/ChatGPT.app/Contents/" in exe:
             role = "Codex helper" if os.path.basename(exe) in CODEX_HELPERS else "shared ChatGPT host"
         result[pid] = Owner(app, start, role, function, identity)

@@ -30,7 +30,8 @@ def candidate(image):
 
 def identity(path, uid, namespace):
     image = os.readlink(path / "exe")
-    app = candidate(image)
+    # procfs marks an unlinked executable. Retain the raw link for identity rechecks.
+    app = candidate(image.removesuffix(" (deleted)"))
     if not app:
         return None
     if os.readlink(path / "ns/net") != namespace:

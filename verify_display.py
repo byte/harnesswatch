@@ -46,7 +46,7 @@ int main(int argc, char **argv) {
     return 0;
 }
 """
-CLIENTS = {"amp": b"Amp", "opencode": b"OpenCode"}
+CLIENTS = {"amp": b"Amp", "opencode": b"OpenCode", "computer-use": b"Codex"}
 
 
 def patterns(name):
@@ -259,6 +259,9 @@ def run(n, refused, stall_output, with_evidence=False, chrome=False, name="amp",
     print("Controlled loopback client", name, "| no vendor requests")
     with tempfile.TemporaryDirectory() as tmp:
         binary = Path(tmp) / name
+        if name == "computer-use":
+            binary = Path(tmp) / "Codex Computer Use.app/Contents/MacOS/SkyComputerUseService"
+            binary.parent.mkdir(parents=True)
         subprocess.run(["/usr/bin/clang", "-x", "c", "-", "-o", binary],
                        input=CLIENT.encode(), check=True, timeout=60)
         cli = Path(__file__).resolve().with_name("harnesswatch.py")
@@ -267,7 +270,7 @@ def run(n, refused, stall_output, with_evidence=False, chrome=False, name="amp",
         if preview:
             draft = Path(tmp) / "draft.json"
             rule = dict(app=CLIENTS[name].decode(), action="deny", profile="test", protocol="tcp4",
-                        port=[1, 65535], ip="127.0.0.1", component="cli")
+                        port=[1, 65535], ip="127.0.0.1", component="bundle" if name == "computer-use" else "cli")
             draft.write_text(json.dumps(dict(schema=1, version=1, default="allow", isolate=[], rules=[rule])))
             command.extend(["--profile", "test", "--preview-rules", draft])
         if chrome:

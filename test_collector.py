@@ -58,6 +58,13 @@ class CollectorTests(unittest.TestCase):
         self.assertEqual(self.m.losses["malformed"], 50)
         self.assertEqual(self.m.result(), 1)
 
+    def test_possible_deleted_executable_warns_without_attributing_by_name(self):
+        for name in ("SkyComputerUseS", "SkyComputerUseService", "2.1.358", "2.1.35x"):
+            hw.parse_nettop([self.header, name + ".42,0,0,", self.good], self.m, lambda: {})
+        self.assertEqual(self.m.losses["unresolved"], 3)
+        self.assertEqual(self.m.observations, 0)
+        self.assertIsNone(hw.classify("2.1.358", replay=True))
+
     def test_replay_and_csv(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "baseline.csv"
