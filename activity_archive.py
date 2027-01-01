@@ -181,7 +181,16 @@ class Archive:
         self.times[slot] = self.apps[slot] = 0
         self.used -= 1
 
+    def check_private(self):
+        # Validate the open handle even on idle passes and cached reviews.
+        if sys.platform == "win32":
+            from windowsfiles import check_history
+            check_history(self.file.fileno())
+        else:
+            check_owner(os.fstat(self.file.fileno()))
+
     def trim(self):
+        self.check_private()
         now = int(time.time())
         require(self.latest <= now)
         while self.oldest <= self.seq:
@@ -216,9 +225,8 @@ class Archive:
             self.oldest = max(self.oldest, self.seq - CAPACITY + 1)
 
     def clear(self, app):
+        self.check_private()
         if app is None:
-            if sys.platform != "win32":
-                check_owner(os.fstat(self.file.fileno()))
             self.file.truncate(SLOT)
             self.times = array("Q")
             self.apps.clear()
@@ -234,6 +242,7 @@ class Archive:
         os.fsync(self.file.fileno())
 
     def rows(self, since=0, app=None):
+        self.check_private()
         start = (self.oldest - 1) % CAPACITY
         remaining = self.seq - self.oldest + 1
         for left, right in ((start, min(CAPACITY, start + remaining)), (0, start + remaining - CAPACITY)):

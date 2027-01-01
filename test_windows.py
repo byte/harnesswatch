@@ -276,6 +276,18 @@ class WindowsTests(unittest.TestCase):
         self.assertEqual(win.identify(r"C:\apps\opencode.exe"), "OpenCode")
         self.assertIsNone(win.identify("opencode-helper.exe"))
 
+    def test_history_rechecks_existing_handle_without_reopening_path(self):
+        crt = Mock()
+        crt.get_osfhandle.return_value = 99
+        with patch.dict("sys.modules", msvcrt=crt), patch.object(windowsfiles, "Api") as api, \
+                patch.object(windowsfiles, "log_identity") as identity, \
+                patch.object(windowsfiles, "history_security", side_effect=PermissionError) as security:
+            with self.assertRaises(PermissionError):
+                windowsfiles.check_history(4)
+            crt.get_osfhandle.assert_called_once_with(4)
+            identity.assert_called_once_with(api.return_value, 99)
+            security.assert_called_once_with(api.return_value, 99)
+
     def test_history_rejects_owner_or_dacl_drift_and_frees_descriptors(self):
         api = Mock()
         expected = c.create_unicode_buffer("owner-only")

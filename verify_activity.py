@@ -30,14 +30,14 @@ def exercise(folder):
     phases = []
     start = time.monotonic()
 
-    def controlled(session, row, *args):
+    def controlled(session, row, *args, **kwargs):
         # Never include ambient application traffic in a test recording.
         ref = row["app"], row.get("flow")
         if row["event"] == "FIRST" and row["app"] in clients and (
                 row["ip"], row["port"]) == ("127.0.0.1", port):
             allowed.add(ref)
         if row["event"] in ("STATUS", "GAP", "RECOVER") or ref in allowed:
-            original_record(session, row, *args)
+            original_record(session, row, *args, **kwargs)
 
     def send(app, n):
         proc = clients[app]
@@ -64,7 +64,7 @@ def exercise(folder):
                 # The worker can publish a new graph between draw and status.
                 if state == "Review" and result and not chart.bins:
                     return root.after(50, check)
-                if failure and phase != "invalid":
+                if failure and phase not in ("invalid", "permission"):
                     raise RuntimeError(failure)
             if phase == "wait" and ui.session.ready:
                 ui.activity.invoke()
@@ -130,6 +130,21 @@ def exercise(folder):
                     chart.actions["Stop saving"].invoke()
                     phases.append("stop")
             elif phase == "stop" and result:
+                assert sum(c.get("flows", 0) for c in chart.bins) == 50
+                path.chmod(0o400)
+                phases.append("permission")
+            elif phase == "permission" and state == "Failed":
+                chart.draw()
+                assert failure == "PermissionError" and result is None
+                assert not chart.bins and not chart.detail.get("1.0", "end").strip()
+                assert "unavailable" in chart.caption.cget("text")
+                assert not ui.session.stop.is_set()
+                chart.actions["Close file"].invoke()
+                path.chmod(0o600)
+                with patch("tkinter.filedialog.askopenfilename", return_value=str(path)):
+                    chart.actions["Open history…"].invoke()
+                phases.append("recover")
+            elif phase == "recover" and result:
                 assert sum(c.get("flows", 0) for c in chart.bins) == 50
                 chart.clear_all.invoke()
                 phases.append("erase")

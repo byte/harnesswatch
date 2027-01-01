@@ -134,6 +134,12 @@ class ArchiveTests(unittest.TestCase):
         file = self.open(True)
         self.path.chmod(0o644)
         with self.assertRaises(PermissionError):
+            list(file.rows())
+        with self.assertRaises(PermissionError):
+            file.graph(None, 15, 100)
+        with self.assertRaises(PermissionError):
+            file.clear(None)
+        with self.assertRaises(PermissionError):
             file.append([sample()])
         file.close()
         with self.assertRaises(PermissionError):

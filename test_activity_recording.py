@@ -1,5 +1,6 @@
 """Writer failures, privacy boundary and collector isolation. No native sockets."""
 from contextlib import closing
+import os
 from pathlib import Path
 import tempfile
 import threading
@@ -60,6 +61,35 @@ class RecordingTests(unittest.TestCase):
             self.assertNotEqual(rows[0].watch, rows[1].watch)
         self.assertNotIn(b"canary", self.path.read_bytes())
         self.assertNotIn(b"sensitive", self.path.read_bytes())
+
+    @unittest.skipUnless(os.name == "posix", "POSIX mode and link tests")
+    def test_idle_recording_detects_mode_change_without_waiting_for_traffic(self):
+        job = self.open()
+        self.path.chmod(0o400)
+        self.wait(job, "Failed")
+        self.assertEqual(job.status()[3], "PermissionError")
+        self.assertIsNone(self.watch.history.sink)
+        self.observe(2)
+        self.assertEqual(len(self.watch.history_snapshot()[1]), 1)
+        self.assertFalse(self.watch.stop.is_set())
+        self.assertEqual(self.path.stat().st_mode & 0o777, 0o400)
+
+    @unittest.skipUnless(os.name == "posix", "POSIX mode and link tests")
+    def test_cached_review_discards_graph_on_new_hard_link(self):
+        job = self.open()
+        self.observe(1)
+        job.stop()
+        self.wait(job, "Review")
+        deadline = time.monotonic() + 3
+        while job.status((None, 15, 100))[2] is None:
+            self.assertLess(time.monotonic(), deadline)
+            time.sleep(0.01)
+        saved = self.path.read_bytes()
+        os.link(self.path, self.path.with_name("alias"))
+        self.wait(job, "Failed")
+        self.assertEqual(job.status()[2:], (None, "PermissionError"))
+        self.assertFalse(job.start())
+        self.assertEqual(self.path.read_bytes(), saved)
 
     def test_stalled_disk_does_not_take_session_lock_or_lose_stop_boundary(self):
         entered = threading.Event()

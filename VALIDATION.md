@@ -1,5 +1,13 @@
 # Platform validation
 
+## Activity file access during idle review
+
+On acd6ea6, adding a second hard link to a disposable open activity file allowed another saved graph to load. After 1.3 seconds the worker still reported Review. Rechecks now run on the open handle during idle passes, before batches, when reading rows and before clearing. They cannot detect every transient change or revoke another process’s access.
+
+On Intel macOS, `uv run --offline --python 3.13 python -Bu verify_activity.py` used two controlled clients and a loopback receiver. The first 100 one-byte connections produced 100 saved flow sightings and 73 bytes of growth matching the live graph. The remaining bytes were present in initial readings. After clearing one harness and adding ten connections for the other, changing the test file to read-only caused the Aqua window to clear the graph and details and show file unavailability. The live session remained active. Restoring the test file to mode 0600 and explicitly reopening it recovered all 50 retained flows. Clear-all, malformed input and paused review also passed. The exercise forwards the dashboard’s quiet flag and filters out unrelated traffic.
+
+`python3 -B -W error::ResourceWarning -m unittest -q` ran 418 tests with one Windows-only skip. The idle mode change and new hard link used real temporary files. Windows handle and access control checks used test doubles. Native NTFS behavior is unverified.
+
 ## Upload alerts with missing receive counters
 
 On e811b19, three TCP readings with sent counters of 0, 70 and 100 and receive counters of 20, unavailable and 25 produced 100 bytes of sent growth in both the sampled and native flow trackers. The upload threshold counted zero. Both trackers now mark only a missing receive observation with an intact send delta. Counter decreases, lost ownership and missing send measurements receive no exception. A reviewed journal must contain an explicit consistent marker. Older records retain the conservative threshold behavior.

@@ -119,6 +119,14 @@ def history_security(api, handle):
         api.free(info)
 
 
+def check_history(fd):
+    import msvcrt
+    api = Api()
+    handle = msvcrt.get_osfhandle(fd)
+    log_identity(api, handle)
+    history_security(api, handle)
+
+
 def open_file(path, *, write=False, frozen=False, binary=False, diagnostic=False, history=False):
     import msvcrt
     if history and (diagnostic or frozen or not binary):
