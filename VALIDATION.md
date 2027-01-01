@@ -1,5 +1,14 @@
 # Platform validation
 
+## Owner attribution, heartbeat continuity and watch health
+
+On Intel macOS, `python3 -B -W error::ResourceWarning -m unittest -q` ran 439 tests, with 438 passing and one skipped. Four targeted regressions first reproduced missed bundle and deleted-image attribution, missing owner warnings and the 50-byte dashboard freeze. Tests also cover both occurrences of a repeated hour, a delayed sample crossing the rollback, midnight, small and large recording clock steps, repeat blocked decisions after acknowledgement, missing sources, unsafe paths and subsequent loss. Linux process tests used substitute procfs entries. Linux and Windows reader resets were exercised in Python. Native Linux, BPF and Windows were outside this run.
+
+- `python3 -B verify_display.py --attempts 100 --client computer-use` used a disposable client in the Codex helper layout. The local receiver saw 100 attempts with 100 FIRST, ATTEMPT, CONNECTED and END records, zero extras and no notices. The installed helper was absent during the passive check. These were controlled clients, with no evidence about current vendor traffic.
+- A separate disposable helper held a single TCP loopback socket open. Both macOS path lookups labeled the helper. After 50 measured bytes, the test paused the event reader for 6.1 seconds. The feed reported one late heartbeat and resumed after 6,810 ms. A further 1,000,000 bytes reached the receiver. The peer and Activity graph both totaled 1,000,050 bytes. A warning can still indicate missed observations on other sockets.
+- A running test executable under a disposable Claude versions directory lost its path after unlinking. The sampled lookup went from one owner to zero. Four new loopback connections produced four native unverified notices with destinations withheld. Sampled unresolved rows were tested separately with parser inputs.
+- The first Activity window run timed out before readiness. After `python3 -B harnesswatch.py --prepare`, `uv run --offline --python 3.13 python -Bu verify_activity.py` completed all phases including permission failure, invalid file and offline review. The receiver got 100 bytes on 100 connections. The saved and live graphs agreed on 64 bytes of growth. Initial readings account for the remaining 36 bytes.
+
 ## Unknown log formats and recovery
 
 On 7e45e46 an unfamiliar complete line still left Claude, Antigravity and Amp checked. An invalid Amp telemetry record made its reader unavailable for just one poll on an otherwise idle file. The four log readers now check each new batch for a known header or signal. They retain the byte position and keyed boundary check across format failures. They do not retain the unknown line. Idle polls, partial writes and truncation to an empty file cannot clear a record warning. A recognizable batch can include unrecognized lines. This is a format check, not full schema validation.
