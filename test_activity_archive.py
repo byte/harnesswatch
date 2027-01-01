@@ -107,7 +107,9 @@ class ArchiveTests(unittest.TestCase):
     def test_large_clock_step_is_actionable_and_preserves_file(self):
         f = self.open(True)
         f.append([sample(200)])
+        f.close()  # Windows holds the activity file exclusively while open.
         before = self.path.read_bytes()
+        f = self.open()
         self.clock.return_value = 194
         with self.assertRaisesRegex(disk.ClockError, "Check the clock"):
             f.append([sample(194)])
