@@ -29,14 +29,15 @@ Start with a short, nonrenewing lease in memory, checked on each verdict using a
 
 Target macOS 15+ for `remoteFlowEndpoint` and both tokens. Apple [supports macOS system extensions and direct distribution](https://developer.apple.com/documentation/technotes/tn3134-network-extension-provider-deployment). Package the same-team extension inside a native app in Applications. Provision the host's System Extension installation entitlement and the appropriate Network Extension capabilities for both targets. For direct release use [Developer ID profiles with `content-filter-provider-systemextension`](https://developer.apple.com/documentation/bundleresources/entitlements/com.apple.developer.networking.networkextension), hardened runtime and [notarization](https://developer.apple.com/documentation/systemextensions). Expect system extension authorization and network filtering consent. Refusal leaves ordinary observation usable.
 
-The [offline probe](verify_filter.m) compiled with Xcode 27.3 and ran as arm64 and translated x86_64 on macOS 27.3.1. It constructs real filter settings and verdicts, checks its own process token and ad hoc signature and exercises decision inputs. It does **not** receive system callbacks, prove vendor identity, measure provider sandbox permissions or filter traffic. Reproduce from the repository root on a Mac with the SDK:
+The [offline probe](verify_filter.m) compiled with Xcode 27.3 and ran as arm64 and translated x86_64 on macOS 27.3.1. It exercises the [provider session](mac/Filter.m) over anonymous XPC with a simulated settings installer and tests the [shared decision code](mac/Rule.m) against its own audit token and ad hoc signature. It does **not** receive system callbacks, authenticate a named service, prove vendor identity, measure provider sandbox permissions or filter traffic. Reproduce from the repository root on a Mac with the SDK:
 
 ```sh
 (
   set -eu
   dir=$(mktemp -d)
   trap 'rm -rf "$dir"' EXIT
-  xcrun clang -mmacosx-version-min=15.0 -Wall -Wextra -Werror -fobjc-arc verify_filter.m \
+  xcrun clang -mmacosx-version-min=15.0 -Wall -Wextra -Werror -fobjc-arc \
+    '-DHW_TEAM=@"PREVIEW000"' mac/Rule.m mac/Filter.m verify_filter.m \
     -framework NetworkExtension -framework Network -framework Foundation -framework Security \
     -lbsm -o "$dir/probe"
   codesign --force --sign - -i org.harnesswatch.probe "$dir/probe"
