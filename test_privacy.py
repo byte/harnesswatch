@@ -3,6 +3,8 @@ import base64
 from contextlib import redirect_stderr
 import io
 import os
+import socket
+import subprocess
 import sys
 import time
 import unittest
@@ -54,6 +56,32 @@ class Launch(unittest.TestCase):
                     self.invoke(*args)
             child.assert_not_called()
         self.assertNotIn("private", log.getvalue())
+
+    def test_mac_guard_preview_and_missing_sandbox(self):
+        log = io.StringIO()
+        with redirect_stderr(log), patch("privacy.subprocess.Popen") as child:
+            with patch.object(privacy, "SANDBOX", ""):
+                with self.assertRaises(SystemExit):
+                    self.invoke("grok", "--mac-guard", "--", "private")
+                self.assertIn("no unguarded fallback", log.getvalue())
+            with patch.object(sys, "platform", "darwin"), patch.object(privacy, "SANDBOX", sys.executable):
+                self.assertEqual(self.invoke("grok", "--mac-guard", "--allow", "example.org:443",
+                                             "--preview", "--", "private"), 0)
+            child.assert_not_called()
+        self.assertIn("local IPv4", log.getvalue())
+        self.assertIn("Allow CONNECT to example.org port 443", log.getvalue())
+        self.assertNotIn("private", log.getvalue())
+
+    @unittest.skipUnless(sys.platform == "darwin", "macOS launch preflight")
+    def test_mac_guard_refuses_unrestricted_process_and_inherited_socket(self):
+        command = [sys.executable, "-ISB", "-c", privacy.GUARDED_EXEC,
+                   sys.executable, "-ISB", "-c", "print('unexpected launch')"]
+        with socket.socket() as sock:
+            for stdin, reason in [(subprocess.DEVNULL, b"guard check failed"), (sock, b"socket-backed")]:
+                result = subprocess.run(command, stdin=stdin, capture_output=True, timeout=5)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(reason, result.stderr)
+                self.assertEqual(result.stdout, b"")
 
 
 class Tunnel(unittest.IsolatedAsyncioTestCase):

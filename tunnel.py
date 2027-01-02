@@ -98,5 +98,4 @@ async def proxy(allowed):
             for task in active:
                 task.cancel()
             await asyncio.gather(*active, return_exceptions=True)
-            print(f"HarnessWatch: {opened} tunnels opened, {denied} policy denials. "
-                  "Direct traffic is not filtered.", file=sys.stderr)
+            print(f"HarnessWatch: {opened} tunnels opened, {denied} policy denials at the proxy.", file=sys.stderr)

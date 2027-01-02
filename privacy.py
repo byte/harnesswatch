@@ -25,12 +25,35 @@ SETTINGS = {
 CODEX = ("analytics.enabled=false", "feedback.enabled=false", 'otel.exporter="none"',
          'otel.metrics_exporter="none"', 'otel.trace_exporter="none"')
 
+# sandbox-exec is deprecated. Check the actual restriction in the process
+# that will exec the CLI, before any CLI code runs. Port zero cannot be a
+# listening service and normally gives EADDRNOTAVAIL, not a policy denial.
+SANDBOX = "/usr/bin/sandbox-exec"
+GUARDED_EXEC = """
+import errno, os, socket, stat, sys
+
+for fd in (0, 1, 2):
+    if stat.S_ISSOCK(os.fstat(fd).st_mode):
+        sys.exit('HarnessWatch: refusing socket-backed standard streams under macOS guard.')
+for family, address in ((socket.AF_INET, '127.0.0.1'), (socket.AF_INET6, '::1')):
+    for kind in (socket.SOCK_STREAM, socket.SOCK_DGRAM):
+        with socket.socket(family, kind) as probe:
+            probe.settimeout(1)
+            if probe.connect_ex((address, 0)) not in (errno.EPERM, errno.EACCES):
+                sys.exit('HarnessWatch: macOS guard check failed. CLI not launched.')
+print('HarnessWatch: macOS guard passed TCP and UDP denial checks.', file=sys.stderr, flush=True)
+try:
+    os.execv(sys.argv[1], sys.argv[1:])
+except OSError:
+    sys.exit('HarnessWatch: could not execute guarded CLI.')
+"""
+
 
 def notice(message):
     print("HarnessWatch:", message, file=sys.stderr, flush=True)
 
 
-async def launch(command, env, family, allowed, monitor_type, now):
+async def launch(command, env, family, allowed, guard, monitor_type, now):
     ready = threading.Event()
     stop = threading.Event()
     port = None
@@ -75,6 +98,12 @@ async def launch(command, env, family, allowed, monitor_type, now):
                     del env[key]
             for key in ("HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy"):
                 env[key] = url
+        if guard:
+            profile = "(version 1)(allow default)(deny network*)"
+            if port:
+                # Only the port allocated by our listener enters the profile.
+                profile += f'(allow network-outbound (remote tcp4 "localhost:{port}"))'
+            command = [SANDBOX, "-p", profile, sys.executable, "-ISB", "-c", GUARDED_EXEC, *command]
         worker.start()
         deadline = time.monotonic() + 30
         while not ready.is_set() and worker.is_alive() and time.monotonic() < deadline:
@@ -113,9 +142,13 @@ def main(argv, monitor_type, now):
                         help="request known opt-outs for this child only (default: strict)")
     parser.add_argument("--allow", action="append", type=tunnel.endpoint, default=[], metavar="HOST:PORT",
                         help="enable a local proxy accepting CONNECT only to these exact targets; repeatable")
+    parser.add_argument("--mac-guard", action="store_true",
+                        help="macOS only: deny direct networking for this launch; with --allow, permit the local IPv4 TCP proxy port")
     parser.add_argument("--preview", action="store_true", help="show controls without watching or launching")
     split = argv.index("--") if "--" in argv else len(argv)
     args = parser.parse_args(argv[:split])
+    if args.mac_guard and (sys.platform != "darwin" or not os.access(SANDBOX, os.X_OK)):
+        parser.error("--mac-guard requires macOS with /usr/bin/sandbox-exec; no unguarded fallback")
     child_args = argv[split + 1:]
     env = os.environ.copy()
     if args.cli == "codex":
@@ -133,7 +166,12 @@ def main(argv, monitor_type, now):
                 notice(f"{name}={value}")
     else:
         notice("No verified launch opt-out for this CLI.")
-    notice("CONNECT allowlist only. Direct sockets can bypass it." if args.allow else "No traffic blocking.")
+    if args.mac_guard:
+        notice("Requesting macOS network denial for this CLI and its descendants only.")
+        if args.allow:
+            notice("Exception: proxy TCP port on local IPv4 addresses. Only CONNECT targets below are relayed.")
+    else:
+        notice("CONNECT allowlist only. Direct sockets can bypass it." if args.allow else "No traffic blocking.")
     for host, port in args.allow:
         notice(f"Allow CONNECT to {host} port {port}")
     if args.preview:
@@ -154,7 +192,7 @@ def main(argv, monitor_type, now):
         return 127
     try:
         return asyncio.run(launch([executable, *child_args], env, portable.NAMES[args.cli],
-                                  set(args.allow), monitor_type, now))
+                                  set(args.allow), args.mac_guard, monitor_type, now))
     except KeyboardInterrupt:
         return 130
     except OSError:

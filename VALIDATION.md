@@ -1,5 +1,13 @@
 # Platform validation
 
+## macOS launch guard without Developer ID
+
+On Apple Silicon macOS 27.3.1, `python3 -Bu verify_launch.py` and `/usr/bin/python3 -Bu verify_launch.py` exercised the real launcher under an ordinary user account. With `--mac-guard --allow`, the listed tunnel returned `OK` and the unlisted one failed without reaching its receiver. Forcing the same test client to ignore the proxy reached the unlisted receiver without the guard. With the guard, curl exited 7 and the receiver accepted nothing.
+
+In each run, a disposable CLI and its child each tried TCP connect, UDP connect and UDP sendto using IPv4, IPv6 and IPv4-mapped IPv6, both with and without a proxy exception. All 36 attempts returned permission errors. No receiver saw traffic, the CLI's exit status 37 survived, and independent senders delivered to all four receivers. Separate checks refused an unrestricted bootstrap and socket-backed stdin.
+
+The proxy listens on IPv4 loopback only. A separate local test found that the sandbox's `localhost` exception also permitted the same port on another IPv4 address assigned to the Mac. These tests do not establish vendor compatibility, DNS isolation or control over traffic delegated to other services.
+
 ## Launch-only controls and CONNECT filtering
 
 `python3 -Bu verify_launch.py` ran on Apple Silicon macOS and x86-64 Linux. It copies the system client under a test name and uses only loopback. The listed receiver got the expected request without proxy credentials and the child returned the response on stdout. The unlisted receiver accepted no connection through the tunnel. An intentional direct request to that same receiver succeeded and produced a possible bypass warning with zero tunnels. The check holds connections for two seconds to cross a sampling interval.

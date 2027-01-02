@@ -14,7 +14,7 @@ python3 harnesswatch.py run codex --privacy strict
 python3 harnesswatch.py run claude --allow api.anthropic.com:443 --preview
 ```
 
-`strict` is the default opt-out profile, **not a network lockdown**. HarnessWatch changes only the child arguments and environment. The CLI can still save settings or send data. Older releases, managed configurations and client overrides may behave differently. Test with non-sensitive input first.
+`strict` is the default opt-out profile, **not a network lockdown**. By itself it changes only the child arguments and environment. The CLI can still save settings or send data. Older releases, managed configurations and client overrides may behave differently. Test with non-sensitive input first.
 
 | CLI | Launch request |
 |---|---|
@@ -22,15 +22,30 @@ python3 harnesswatch.py run claude --allow api.anthropic.com:443 --preview
 | [codex](https://developers.openai.com/codex/config-advanced) | Disable analytics, feedback and OpenTelemetry log, trace and metric exporters. Additional `-c` and `--config` arguments are refused. |
 | [grok](https://github.com/xai-org/grok-build/blob/main/crates/codegen/xai-grok-pager/docs/user-guide/05-configuration.md) | Disable product analytics, Mixpanel, trace uploads and external OpenTelemetry. |
 | [opencode](https://opencode.ai/docs/troubleshooting/) | Remove `OTEL_EXPORTER_OTLP_ENDPOINT` from the environment only. This does not disable sharing. |
-| `amp`, `agy`, `cursor-agent` | Observation and optional proxy only. No verified launch opt-out. |
+| `amp`, `agy`, `cursor-agent` | No verified launch opt-out. The proxy and macOS guard are still available. |
+
+### Experimental macOS launch guard
+
+Use `--mac-guard` to deny direct TCP and UDP (including QUIC) for **one new CLI and its descendants**. This uses Apple's built-in `/usr/bin/sandbox-exec`. It needs no Developer ID, administrator access, third-party firewall or system extension. It leaves other sessions and system network settings alone.
+
+```sh
+python3 harnesswatch.py run claude --mac-guard -- --version
+python3 harnesswatch.py run claude --mac-guard --allow api.anthropic.com:443 --preview
+```
+
+The first command allows no network exception. The second previews a launch with the built-in proxy. Remove `--preview` to run it. Repeat `--allow` for each required endpoint. Clients that ignore the proxy cannot connect directly to remote servers. Authentication callbacks, tools and local communication may break.
+
+**The proxy exception is wider than its listener.** HarnessWatch listens only on `127.0.0.1`, but the macOS sandbox permits the selected TCP port on the Mac's other local IPv4 addresses too. Another local service on that port could receive traffic outside the proxy. Descendants can retain the exception after the listener closes. Omit `--allow` if this is unacceptable.
+
+Apple deprecated `sandbox-exec`. Before executing the CLI, the launcher checks that macOS denies IPv4 and IPv6 TCP and UDP probes. If the sandbox is unavailable, the checks fail or a standard stream is a socket, the CLI does not run. A preview never tests enforcement. The guard cannot guarantee DNS privacy, stop requests delegated to other apps or system services, or separate telemetry from inference on an allowed host. It does not isolate files or protect against hostile code. Run `python3 -Bu verify_launch.py` to check the behavior with disposable loopback clients.
 
 ### Optional CONNECT allowlist
 
-Without `--allow` there is no filtering. Repeat `--allow HOST:PORT` to allow several exact destinations, including any required login or model endpoints. Use brackets around IPv6 literals. The example above is illustrative, not a working login list. Remove `--preview` to actually launch. The authenticated loopback proxy accepts HTTP CONNECT only, checks the requested host and port before DNS, and relays opaque TCP bytes. It cannot separate requests to the same host, authenticate the upstream service or inspect TLS. It denies unlisted authorities and plain HTTP requests. No certificate or system proxy is installed.
+Without `--allow` there is no proxy. Repeat `--allow HOST:PORT` to allow several exact destinations, including any required login or model endpoints. Use brackets around IPv6 literals. The example above is illustrative, not a working login list. Remove `--preview` to actually launch. The authenticated loopback proxy accepts HTTP CONNECT only, checks the requested host and port before DNS, and relays opaque TCP bytes. It cannot separate requests to the same host, authenticate the upstream service or inspect TLS. It denies unlisted authorities and plain HTTP requests. No certificate or system proxy is installed.
 
 The child and its descendants inherit HTTP(S) proxy variables with a temporary password. The launcher clears `NO_PROXY` for that launch and refuses to replace an existing HTTP(S) or ALL proxy environment. Do not use this to override a required network proxy. Clients can expose their environment or ignore it. When the main CLI exits, the listener and tunnels close. Detached helpers can outlive the launch.
 
-**Direct sockets, DNS and UDP can bypass the proxy.** The independent observer prints same-family peer addresses to stderr, including local ones, and warns about possible bypasses. These can be other sessions or inbound sockets. Shared runtimes, short flows and some UDP sends can be missed. A silent watch or zero tunnels proves nothing about delivery. The launcher does not persist traffic, arguments or proxy credentials. Keep terminal output private.
+**The proxy alone cannot stop direct sockets, DNS or UDP.** The independent observer prints same-family peer addresses to stderr, including local ones, and warns about possible bypasses. These can be other sessions or inbound sockets. Shared runtimes, short flows and some UDP sends can be missed. A silent watch or zero tunnels proves nothing about delivery. The launcher does not persist traffic, arguments or proxy credentials. Keep terminal output private.
 
 ## Live desktop dashboard
 

@@ -1,5 +1,7 @@
 # macOS enforcement design
 
+For a new CLI launch without Developer ID, use the [experimental macOS launch guard](README.md#experimental-macos-launch-guard). It restricts the launched process tree and optionally allows a local proxy port. The design below covers a separate signed-executable filter for apps that run independently of the launcher.
+
 **The native companion and system extension build on macOS 15+ SDKs. Live enforcement is unverified.** The default build is an ad hoc preview with installation and trial controls disabled. The separate Developer ID build limits trials to loopback, even if the companion sends a public address. Neither build changes the Python observer.
 
 The first useful promise is narrow: stop a verified executable running as the enrolled user from sending application data over a new TCP connection to an exact IP and port. A block can also interrupt inference or authentication on the same endpoint. It cannot distinguish two requests in one encrypted connection. It does not hide DNS lookups, guarantee that no handshake packet leaves, stop existing streams or cover retries to another IP, helper, proxy or QUIC destination.
